@@ -1,0 +1,66 @@
+diff --git a/dist/index.mjs b/dist/index.mjs
+index c868a7bfbe974e0d72512b6ee93e40c45974db75..79df8cc4707a31a247be5bdd3d5c34c3340676a9 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -1564,7 +1564,7 @@ const AUTOMATOR_VALUE_OPTIONS = /* @__PURE__ */ new Set([
+ 	"--ticket"
+ ]);
+ const AUTOMATOR_FLAG_OPTIONS = /* @__PURE__ */ new Set(["--trust-project"]);
+-function resolveWechatDevtoolsBootstrapArgs(args) {
++function resolveWechatDevtoolsExtraArgs(args) {
+ 	const bootstrapArgs = [];
+ 	for (let index = 0; index < args.length; index += 1) {
+ 		const arg = args[index];
+@@ -1575,7 +1575,6 @@ function resolveWechatDevtoolsBootstrapArgs(args) {
+ 		if (AUTOMATOR_FLAG_OPTIONS.has(arg) || arg === "auto") continue;
+ 		bootstrapArgs.push(arg);
+ 	}
+-	bootstrapArgs.push("islogin");
+ 	return bootstrapArgs;
+ }
+ // src/launcher/process.ts
+@@ -1608,10 +1607,9 @@ function spawnWechatCli(cliPath, args, cwd, scope) {
+ 		output: "",
+ 		outputTruncated: false
+ 	};
+-	const bootstrapArgs = resolveWechatDevtoolsBootstrapArgs(args);
+-	const target = shouldUseWindowsCommandShell(cliPath) ? resolveWindowsBatchSpawn(cliPath, bootstrapArgs) : {
++	const target = shouldUseWindowsCommandShell(cliPath) ? resolveWindowsBatchSpawn(cliPath, args) : {
+ 		file: cliPath,
+-		args: bootstrapArgs
++		args
+ 	};
+ 	const child = spawn(target.file, target.args, {
+ 		stdio: [
+@@ -4227,7 +4225,16 @@ var Launcher = class {
+ 			let httpFallbackAttempted = false;
+ 			let httpFallbackError = null;
+ 			let targetPort = port;
+-			const cli = spawnWechatCli(cliPath, args, cwd, scope);
++			const useNativeAuto = process.platform === "darwin";
++			const extraArgs = resolveWechatDevtoolsExtraArgs(args);
++			const cliArgs = useNativeAuto ? [
++				"auto", "--project", resolvedProjectPath, "--auto-port", String(port),
++				...account ? ["--auto-account", account] : [],
++				...ticket ? ["--ticket", ticket] : [],
++				...trustProject ? ["--trust-project"] : [],
++				...extraArgs
++			] : [...extraArgs, "islogin"];
++			const cli = spawnWechatCli(cliPath, cliArgs, cwd, scope);
+ 			diagnoseFailure = (error) => attachCliDiagnostics(error, cli, [ticket, account]);
+ 			releaseChild = cli.release;
+ 			let miniProgram = null;
+@@ -4238,7 +4245,12 @@ var Launcher = class {
+ 				try {
+ 					if (cli.error) return true;
+ 					if (cli.success && readWechatLoginState(cli.output) === false) throw Object.assign(/* @__PURE__ */ new Error("DEVTOOLS_LOGIN_REQUIRED: need re-login"), { code: 10 });
+-					if (cli.success && !httpFallbackAttempted) {
++					if (useNativeAuto) {
++						if (!cli.success) return false;
++						const reportedPort = Number(cli.output.match(/"autoPort"\s*:\s*(\d+)/)?.[1]);
++						if (!Number.isInteger(reportedPort) || reportedPort < 1 || reportedPort > 65535) throw new Error("WeChat DevTools CLI auto did not report a valid automation port");
++						targetPort = reportedPort;
++					} else if (cli.success && !httpFallbackAttempted) {
+ 						const servicePort = extractWechatDevtoolsServicePort(cli.output);
+ 						if (servicePort) {
+ 							httpFallbackAttempted = true;

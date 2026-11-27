@@ -1,0 +1,53 @@
+# dependencies
+node_modules
+.pnpm-store/
+.pnp
+.pnp.js
+
+# testing
+coverage
+
+# next.js
+.next/
+out/
+build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# 本地环境变量
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# turbo
+.turbo
+
+dist
+vite.config.ts.timestamp-*.mjs
+dist-web
+.weapp-vite/
+
+dist-plugin
+dist/web
+
+# 微信开发者工具私有配置和本地验收产物
+/project.private.config.json
+/.tmp/
+*.tsbuildinfo
+
+# 本地代理配置和生成的共享技能
+/AGENTS.local.md
+/rulesync.local.jsonc
+/.claude/settings.local.json
+/.claude/skills/
+/.agents/skills/
+/.rulesync/skills/.curated/

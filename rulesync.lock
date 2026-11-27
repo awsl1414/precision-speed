@@ -1,0 +1,193 @@
+{
+  "lockfileVersion": 1,
+  "sources": {
+    "sonofmagic/skills": {
+      "requestedRef": "main",
+      "resolvedRef": "16f0bcec4cb844ff8d4f360f593f35e122344ed6",
+      "resolvedAt": "2026-11-27T17:13:09.374Z",
+      "skills": {
+        "weapp-vite-best-practices": {
+          "integrity": "sha256-105461365bf6a17cd755796291acc59581079842f400a09e05ea7803e3881dc8"
+        },
+        "weapp-vite-vue-sfc-best-practices": {
+          "integrity": "sha256-0515c77db29f705757e4e7c79405912e8a26b91be9264a0df2c2709c097703f9"
+        },
+        "wevu-best-practices": {
+          "integrity": "sha256-eb51fd56edf6df5a1207f4b7ae8a2e51a516c8c167fe44fc3fa1032154361543"
+        }
+      },
+      "skillSelection": [
+        "weapp-vite-best-practices",
+        "weapp-vite-vue-sfc-best-practices",
+        "wevu-best-practices"
+      ],
+      "skillsPath": "skills/weapp-vite"
+    },
+    "fission-ai/openspec": {
+      "requestedRef": "v2.2.0",
+      "resolvedRef": "f1cd852f4edce22b8df9548a4df889172ca8ff25",
+      "resolvedAt": "2026-11-27T17:13:17.327Z",
+      "skills": {
+        "openspec": {
+          "integrity": "sha256-99cd5782eeec84487cbdfe0bbaa2bc79af2bff8f3d815ab0ea44d9188882c8af"
+        },
+        "openspec-apply-change": {
+          "integrity": "sha256-c8d136d433dc95cb4554b8203626362d021939ecb52a7c6585065a087db1a2ed"
+        },
+        "openspec-archive-change": {
+          "integrity": "sha256-d38f1f1ab8f4a174b2b83cf4c3ab7dc78519c2cfc817870d0873b0a213a72aee"
+        },
+        "openspec-explore": {
+          "integrity": "sha256-1f695f83b99da42b7ce9a37e77cd8b54b4f43b8851b11e5a577b7462ed996f01"
+        },
+        "openspec-propose": {
+          "integrity": "sha256-cca16e4ffba0118017287836a8f5da9bbc33bb8d85913cd0f3ead136ddaca0fe"
+        },
+        "openspec-sync-specs": {
+          "integrity": "sha256-4095e57c6eeb06d946107aab2a362d9bbf67fd1fd4fb2c3ae1fe13ef0b726c1f"
+        },
+        "openspec-update-change": {
+          "integrity": "sha256-1635c25d84aea224b0ee7d2137edea352feec81e92642106eab478ce829032a2"
+        }
+      },
+      "skillSelection": [
+        "openspec",
+        "openspec-apply-change",
+        "openspec-archive-change",
+        "openspec-explore",
+        "openspec-propose",
+        "openspec-sync-specs",
+        "openspec-update-change"
+      ],
+      "skillsPath": "skills"
+    },
+    "posthog/posthog": {
+      "requestedRef": "master",
+      "resolvedRef": "cbbe618f3f3f9453f7b44d340d9e4c7b56822722",
+      "resolvedAt": "2026-11-27T17:13:38.987Z",
+      "skills": {
+        "writing-code-comments": {
+          "integrity": "sha256-e38c6fd6cbcb01a56b143c099d4dedf20099b8e05cb61885cf9ec3b200186d0c"
+        }
+      },
+      "skillSelection": [
+        "writing-code-comments"
+      ],
+      "skillsPath": ".agents/skills"
+    },
+    "dyoshikawa/rulesync": {
+      "requestedRef": "main",
+      "resolvedRef": "ab36ba0e00f07920d0aaa8e82d1fbf716da2d650",
+      "resolvedAt": "2026-11-27T17:13:47.124Z",
+      "skills": {
+        "rulesync": {
+          "integrity": "sha256-658851f4f3b4c432820cc1ed54bd294a699f171ee28d1da9a3c89e5a3b26a96f"
+        }
+      },
+      "skillSelection": [
+        "rulesync"
+      ],
+      "skillsPath": "skills"
+    },
+    "blader/humanizer": {
+      "requestedRef": "main",
+      "resolvedRef": "a32f24407364c74c812b43c15926d638bee1e072",
+      "resolvedAt": "2026-11-27T17:13:53.451Z",
+      "skills": {
+        "humanizer": {
+          "integrity": "sha256-6d1e6a73e27ae5841567561d98ac80b30389c8d661dc7585da7d98483a70d32f"
+        }
+      },
+      "skillSelection": [
+        "humanizer"
+      ],
+      "skillsPath": "."
+    },
+    "southleft/figma-console-mcp-skills": {
+      "requestedRef": "main",
+      "resolvedRef": "807fcc1c4ca4b12176be7633b70db5849e54de60",
+      "resolvedAt": "2026-11-27T17:17:55.591Z",
+      "skills": {
+        "figjam-create-content": {
+          "integrity": "sha256-aaf1e05ca2c4e3ea0fcf53bed1d5b9974208f4729f5a4558f6e2aef69a6d6564"
+        },
+        "figma-analyze-component-set": {
+          "integrity": "sha256-078609ea5ca0a59d13cc99c02af529e47a41cfa37429fa6dc76869234f601b41"
+        },
+        "figma-annotations": {
+          "integrity": "sha256-ae7cbf2f4e943237b27ba88c0f0fb507715a625390c148d20a1a17967d3bbfd2"
+        },
+        "figma-arrange-component-set": {
+          "integrity": "sha256-e4401dff4a77213bd35e92a422ddb1950009433bff72809eb66dba94da877cca"
+        },
+        "figma-audit-accessibility": {
+          "integrity": "sha256-01ac5cd7d997d32523adefbde76bd93190569a448ca81e91097c6f6e6aa43741"
+        },
+        "figma-check-design-parity": {
+          "integrity": "sha256-9589a869c7f3636e548da21a446b04945b55cbe3437f1eb4c5d3e4cd97db9aac"
+        },
+        "figma-component-properties": {
+          "integrity": "sha256-e312726de7b0482bbece81acfebf303dbbd9540453174d84fe15cd1f4c898c16"
+        },
+        "figma-deep-component": {
+          "integrity": "sha256-86fb0533b7215ef494c5bdbecc5f030dbf4713b344694a12dfe4c4aeef506cee"
+        },
+        "figma-design-system-inventory": {
+          "integrity": "sha256-d2d9839d9fe4d9e31251e13040eb2cbc9b8670a818bea044fd20f5188154d916"
+        },
+        "figma-export-tokens": {
+          "integrity": "sha256-7a4e96328adb391655a38f7b72b53f7640604c1ab495d7ce9c2cb4473e57c6d8"
+        },
+        "figma-extract-design-system": {
+          "integrity": "sha256-d6e36365cebd571462efad3226e3a20c4d1d11bf1b5cd59968878790c112c74a"
+        },
+        "figma-generate-component-doc": {
+          "integrity": "sha256-812d0923582fe050490e75d959f2c1fa4be8612e831914818470fbf8a93d30dc"
+        },
+        "figma-import-tokens": {
+          "integrity": "sha256-a7385883add89001fa0679ca8c6d965add360609233a5b7235aa49692b157617"
+        },
+        "figma-library-variables": {
+          "integrity": "sha256-d5e0c4a8dbf17fb5212dc989c5e72f40562e6bc8616a52100863d3b1ae89f0d3"
+        },
+        "figma-lint-design": {
+          "integrity": "sha256-ea10814a71b0bd10d66c0e4f532332453d547fb6f047397ba7e164f4710ecaec"
+        },
+        "figma-manage-variables": {
+          "integrity": "sha256-ece3f6941dd74bd3d3d8100a9d64067df31f685fdda4101f8bf0d18ee44517a8"
+        },
+        "figma-scan-code-accessibility": {
+          "integrity": "sha256-6e645e3a757ca07dbdc3db812582373c7576c1035a35985a6fe0dedffe35754e"
+        },
+        "figma-setup-design-tokens": {
+          "integrity": "sha256-a537fc2edc9cd6d384e488a052bdd62aa5327a189e1006363881d4beaf9e4711"
+        },
+        "figma-slides": {
+          "integrity": "sha256-5bf1cb751a30e7a95764d52c7ef3ff1262261e2815071b1ed97843f8917f3dba"
+        }
+      },
+      "skillSelection": [
+        "figjam-create-content",
+        "figma-analyze-component-set",
+        "figma-annotations",
+        "figma-arrange-component-set",
+        "figma-audit-accessibility",
+        "figma-check-design-parity",
+        "figma-component-properties",
+        "figma-deep-component",
+        "figma-design-system-inventory",
+        "figma-export-tokens",
+        "figma-extract-design-system",
+        "figma-generate-component-doc",
+        "figma-import-tokens",
+        "figma-library-variables",
+        "figma-lint-design",
+        "figma-manage-variables",
+        "figma-scan-code-accessibility",
+        "figma-setup-design-tokens",
+        "figma-slides"
+      ],
+      "skillsPath": "skills"
+    }
+  }
+}

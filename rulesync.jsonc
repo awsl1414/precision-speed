@@ -1,0 +1,87 @@
+{
+  "$schema": "https://github.com/dyoshikawa/rulesync/releases/latest/download/config-schema.json",
+  "targets": {
+    "claudecode": {
+      "rules": true,
+      "skills": true,
+      "mcp": true
+    },
+    "codexcli": {
+      "rules": true,
+      "skills": true,
+      "mcp": true
+    },
+    // Pi 直接读取 AGENTS.md 和 .agents/skills/。
+    "pi": {
+      "rules": false,
+      "skills": false,
+      "mcp": true
+    }
+  },
+  "sources": [
+    {
+      "source": "https://github.com/sonofmagic/skills.git",
+      "transport": "git",
+      "path": "skills/weapp-vite",
+      "skills": ["weapp-vite-best-practices", "weapp-vite-vue-sfc-best-practices", "wevu-best-practices"]
+    },
+    {
+      "source": "https://github.com/Fission-AI/OpenSpec.git",
+      "transport": "git",
+      "ref": "v2.2.0",
+      "skills": [
+        "openspec",
+        "openspec-apply-change",
+        "openspec-archive-change",
+        "openspec-explore",
+        "openspec-propose",
+        "openspec-sync-specs",
+        "openspec-update-change"
+      ]
+    },
+    {
+      "source": "https://github.com/PostHog/posthog.git",
+      "transport": "git",
+      "path": ".agents/skills",
+      "skills": ["writing-code-comments"]
+    },
+    {
+      "source": "https://github.com/dyoshikawa/rulesync.git",
+      "transport": "git",
+      "skills": ["rulesync"]
+    },
+    {
+      "source": "https://github.com/blader/humanizer.git",
+      "transport": "git",
+      "path": ".",
+      "skills": ["humanizer"]
+    },
+    {
+      "source": "https://github.com/southleft/figma-console-mcp-skills.git",
+      "transport": "git",
+      "skills": [
+        "figjam-create-content",
+        "figma-analyze-component-set",
+        "figma-annotations",
+        "figma-arrange-component-set",
+        "figma-audit-accessibility",
+        "figma-check-design-parity",
+        "figma-component-properties",
+        "figma-deep-component",
+        "figma-design-system-inventory",
+        "figma-export-tokens",
+        "figma-extract-design-system",
+        "figma-generate-component-doc",
+        "figma-import-tokens",
+        "figma-library-variables",
+        "figma-lint-design",
+        "figma-manage-variables",
+        "figma-scan-code-accessibility",
+        "figma-setup-design-tokens",
+        "figma-slides"
+      ]
+    }
+  ],
+  "outputRoots": ["."],
+  "delete": false
+}

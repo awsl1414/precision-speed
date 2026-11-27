@@ -1,0 +1,116 @@
+diff --git a/dist/action-DyeDD7Px.mjs b/dist/action-DyeDD7Px.mjs
+index ccbcecc4bb36122cde7f142fa7571cf9d8e04206..6cb860da0946ce25d459f40054b75ece30c89fa0 100644
+--- a/dist/action-DyeDD7Px.mjs
++++ b/dist/action-DyeDD7Px.mjs
+@@ -86,7 +86,6 @@ async function runIdeDoctor(projectPath, options) {
+ 	if (projectPath) try {
+ 		const miniProgram = await connectOpenedAutomator({
+ 			projectPath,
+-			port: resolveProjectAutomatorPort(projectPath),
+ 			timeout: 3e3
+ 		});
+ 		automatorCheck = {
+diff --git a/dist/doctor.mjs b/dist/doctor.mjs
+index 25520218d7441b12cdb67e1255217745371b2325..37fcd6b50d0cdaa1c60bc596b84c6e08bdd0bd29 100644
+--- a/dist/doctor.mjs
++++ b/dist/doctor.mjs
+@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
+ import { decodeAttribute } from "@weapp-vite/wxml/core";
+ import postcss from "postcss";
+ import valueParser from "postcss-value-parser";
+-import { connectOpenedAutomator, queryWechatIdeLogin, resolveProjectAutomatorPort } from "weapp-ide-cli";
++import { connectOpenedAutomator, queryWechatIdeLogin } from "weapp-ide-cli";
+ import { fork } from "node:child_process";
+ import { createConnection } from "node:net";
+ import { miniProgramRuntimePlugin, wevuCompatibilityPlugin } from "@weapp-vite/eslint";
+@@ -620,7 +620,7 @@ async function probeDoctorRuntime(cwd, target, port, options = {}) {
+ 				session = await probeStep(scope, "project-connection", 3e3, async (signal, timeout) => await connectOpenedAutomator({
+ 					projectPath: cwd,
+ 					cliPath: options.cliPath,
+-					port: port ?? resolveProjectAutomatorPort(cwd),
++					port,
+ 					timeout,
+ 					signal
+ 				}), (session) => session.disconnect());
+diff --git a/dist/openIde-C0zUCnnh.mjs b/dist/openIde-C0zUCnnh.mjs
+index 882c584b4f0c356f042d6b0945b91b8dfbe42ed1..01be2533a5ac46c5424acc3aea97991cef86ce71 100644
+--- a/dist/openIde-C0zUCnnh.mjs
++++ b/dist/openIde-C0zUCnnh.mjs
+@@ -5,7 +5,7 @@ import { i as resolveRuntimeTargets, t as createInlineConfig } from "./runtime-B
+ import process from "node:process";
+ import path from "pathe";
+ import fs from "node:fs";
+-import { RETRY_CONFIRM_KEYS, bootstrapWechatDevtoolsSettings, clearWechatIdeCache, clearWechatIdeCacheByAutomator, closeWechatIdeProject, compileWechatIdeByAutomator, connectOpenedAutomator, createWechatIdeLoginRequiredExitError, formatAutomatorLoginError, isAutomatorLoginError, isWechatIdeEngineBuildEndpointMissingError, isWechatIdeLoginRequiredError, isWechatIdeLoginRequiredExitError, launchAutomator, parse, promptRetryKeypress, promptWechatIdeLoginRetry, quitWechatIde, resetWechatIdeFileUtilsByHttp, resolveProjectAutomatorPort, runRetryableCommand, runWechatIdeEngineBuild, runWithSuspendedSharedInput, withWechatDevtoolsSelection, withWechatDevtoolsSelectionArgs } from "weapp-ide-cli";
++import { RETRY_CONFIRM_KEYS, assertWechatDevtoolsPort, bootstrapWechatDevtoolsSettings, clearWechatIdeCache, clearWechatIdeCacheByAutomator, closeWechatIdeProject, compileWechatIdeByAutomator, connectOpenedAutomator, createWechatIdeLoginRequiredExitError, formatAutomatorLoginError, getActiveWechatDevtoolsTarget, isAutomatorLoginError, isWechatIdeEngineBuildEndpointMissingError, isWechatIdeLoginRequiredError, isWechatIdeLoginRequiredExitError, launchAutomator, parse, persistOpenedAutomatorSession, promptRetryKeypress, promptWechatIdeLoginRetry, quitWechatIde, resetWechatIdeFileUtilsByHttp, resolveProjectAutomatorPort, runRetryableCommand, runWechatIdeEngineBuild, runWithSuspendedSharedInput, withWechatDevtoolsSelection, withWechatDevtoolsSelectionArgs } from "weapp-ide-cli";
+ // src/cli/openIde/execute.ts
+ function readArgOption(argv, ...names) {
+ 	for (let index = 0; index < argv.length; index += 1) {
+@@ -243,7 +243,6 @@ async function connectOpenedProject(projectPath) {
+ 	try {
+ 		miniProgram = await connectOpenedAutomator({
+ 			projectPath,
+-			port: resolveProjectAutomatorPort(projectPath),
+ 			timeout: 3e3
+ 		});
+ 	} catch {
+@@ -440,13 +439,37 @@ async function prepareOpenedWechatIdeAutomatorSession(projectPath, options) {
+ 		};
+ 	}
+ }
+-async function connectOpenedWechatIdeAutomatorSession(projectPath) {
++async function registerListeningProjectAutomator(projectPath) {
++	const target = getActiveWechatDevtoolsTarget();
++	const appid = readProjectConfigObject(projectPath)?.appid;
++	if (!target || typeof appid !== "string" || !appid || appid === "touristappid" || process.env.WEAPP_IDE_MANAGED_PROJECT_JOURNAL?.trim()) return;
++	const port = resolveProjectAutomatorPort(projectPath);
++	const wsEndpoint = `ws://127.0.0.1:${port}`;
++	const signal = AbortSignal.timeout(3e3);
+ 	try {
+-		(await connectOpenedAutomator({
++		await assertWechatDevtoolsPort(target, port, { signal });
++		const { Launcher } = await import("@weapp-vite/miniprogram-automator");
++		const miniProgram = await new Launcher().connect({ wsEndpoint, signal });
++		try {
++			const account = await miniProgram.callWxMethodWithTimeout("getAccountInfoSync", 1e3);
++			if (account?.miniProgram?.appId !== appid) return;
++			await persistOpenedAutomatorSession({ projectPath, target, wsEndpoint, signal });
++		} finally {
++			await miniProgram.disconnect();
++		}
++	} catch (error) {
++		if (shouldLogAutomatorFallbackError()) logger_default.debug(error);
++	}
++}
++async function connectOpenedWechatIdeAutomatorSession(projectPath, options = {}) {
++	try {
++		await registerListeningProjectAutomator(projectPath);
++		const miniProgram = await connectOpenedAutomator({
+ 			projectPath,
+-			port: resolveProjectAutomatorPort(projectPath),
+-			timeout: PREPARE_AUTOMATOR_SESSION_TIMEOUT
+-		})).disconnect?.();
++			timeout: 3e4,
++			trustProject: options.trustProject !== false
++		});
++		await miniProgram.disconnect();
+ 		return { ok: true };
+ 	} catch (error) {
+ 		logger_default.warn("连接当前项目的微信开发者工具自动化会话失败，截图、MCP 或 IDE 联动命令首次运行时将重新连接。");
+@@ -463,7 +486,7 @@ async function connectOpenedWechatIdeAutomatorSession(projectPath) {
+ 	}
+ }
+ async function prepareWechatIdeAutomatorSession(projectPath, options) {
+-	if (options.prepareAutomatorSession === "connect-opened") return await connectOpenedWechatIdeAutomatorSession(projectPath);
++	if (options.prepareAutomatorSession === "connect-opened") return await connectOpenedWechatIdeAutomatorSession(projectPath, options);
+ 	return await prepareOpenedWechatIdeAutomatorSession(projectPath, options);
+ }
+ async function stabilizeOpenedWechatIdeProject(projectPath, servicePortEnabled, options = {}) {
+@@ -529,7 +552,7 @@ async function stabilizeOpenedWechatIdeProject(projectPath, servicePortEnabled,
+ async function verifyOpenedWechatIdeProject(projectPath, servicePortEnabled, options) {
+ 	const stabilizeResult = await stabilizeOpenedWechatIdeProject(projectPath, servicePortEnabled, options);
+ 	if (!stabilizeResult.ok) return stabilizeResult;
+-	if (options.useAutomatorOpen === false && servicePortEnabled !== false) return await connectOpenedWechatIdeAutomatorSession(projectPath);
++	if (options.useAutomatorOpen === false && servicePortEnabled !== false) return await connectOpenedWechatIdeAutomatorSession(projectPath, options);
+ 	return stabilizeResult;
+ }
+ function formatWechatIdeOpenHealthReason(result) {

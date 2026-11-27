@@ -1,0 +1,4 @@
+# Orca 新建 worktree 时复制共享技能和 RuleSync 下载缓存。
+.agents/skills
+.claude/skills
+.rulesync/skills/.curated

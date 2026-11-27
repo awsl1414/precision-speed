@@ -1,0 +1,22 @@
+diff --git a/dist/cli-CklNvV9c.js b/dist/cli-CklNvV9c.js
+index 3d655106daf10281aaf62984fc2b7c176312f8d2..d95bef6e96a613dc33283f977309fd70e1e9613a 100644
+--- a/dist/cli-CklNvV9c.js
++++ b/dist/cli-CklNvV9c.js
+@@ -1612,7 +1612,7 @@ async function waitForWechatDevtoolsPort(target, port, options, waitForPortMs) {
+ 	while (true) try {
+ 		await assertWechatDevtoolsPort(target, port, {
+ 			signal: options.signal,
+-			timeout: Math.min(options.timeoutMs ?? 1e3, Math.max(1, deadline - Date.now()))
++			timeout: options.timeoutMs ?? 1e3
+ 		});
+ 		return;
+ 	} catch (error) {
+@@ -1697,7 +1697,7 @@ async function resetWechatIdeFileUtilsByHttp(projectPath, options = {}) {
+ * @description 通过微信开发者工具 HTTP 服务端口触发 engine build。
+ */
+ async function startWechatIdeEngineBuildByHttp(projectPath, options = {}) {
+-	return { body: await requestWechatDevtoolsHttp("/engine/build", { projectpath: path.resolve(projectPath) }, options) };
++	return { body: await requestWechatDevtoolsHttpWithPortWait("/engine/build", { projectpath: path.resolve(projectPath) }, options, 2e3) };
+ }
+ /**
+ * @description 轮询微信开发者工具 engine build 状态。

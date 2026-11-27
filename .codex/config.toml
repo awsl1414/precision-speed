@@ -1,0 +1,16 @@
+[mcp_servers.weapp-vite]
+command = "node"
+args = [ "--input-type=module", "--eval", "import { startWeappViteMcpServer } from 'weapp-vite/mcp'; await startWeappViteMcpServer({ transport: 'stdio', workspaceRoot: process.cwd() })" ]
+
+[mcp_servers.vue-devtools]
+command = "pnpm"
+args = [ "--config.verify-deps-before-run=false", "exec", "vue-devtools-agent", "connect", "--instances-dir", ".tmp/devframe-instances" ]
+
+[mcp_servers.figma-console]
+command = "pnpm"
+args = [ "--config.verify-deps-before-run=false", "exec", "figma-console-mcp" ]
+
+[mcp_servers.figma-console.env]
+FIGMA_ACCESS_TOKEN = ""
+FIGMA_MCP_HTTP_PORT = ""
+FIGMA_WS_HOST = "localhost"

@@ -1,0 +1,30 @@
+packages: []
+
+# 仅允许模板依赖中需要的安装脚本，新增依赖仍需单独审批。
+allowBuilds:
+  '@swc/core': true
+  '@weapp-tailwindcss/merge': true
+  oxc-resolver: true
+  rolldown: true
+
+  # 使用 registry 内的预编译包，避免额外下载或本机源码编译。
+  '@parcel/watcher': false
+  esbuild: false
+  weapp-tailwindcss: false
+
+# 项目技能通过 RuleSync sources 安装。
+permissions:
+  figma-console-mcp:
+    skills: false
+  weapp-vite:
+    skills: false
+  wevu:
+    skills: false
+
+minimumReleaseAgeExclude:
+  - figma-console-mcp@2.1.1
+
+patchedDependencies:
+  '@weapp-vite/miniprogram-automator@1.5.7': patches/@weapp-vite__miniprogram-automator@1.5.7.patch
+  weapp-ide-cli@6.4.7: patches/weapp-ide-cli@6.4.7.patch
+  weapp-vite@7.12.2: patches/weapp-vite@7.12.2.patch
