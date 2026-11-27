@@ -19,6 +19,11 @@ Precision Speed 是使用 weapp-vite、wevu 和 Vue SFC 的微信网络测速小
 - Pi 直接读取根目录 `AGENTS.md` 和 `.agents/skills/`。Orca 按 `.worktreeinclude` 复制共享技能和 RuleSync 下载缓存。
 - 项目 MCP 统一维护在 `.rulesync/mcp.jsonc`，用 `pnpm rulesync` 生成客户端配置。
 
+## 弃用功能
+
+- 项目维护的代码、配置和脚本禁止使用已弃用的功能和写法，包括 API、语法、配置项和命令参数。发现弃用用法时，迁移到上游仍支持的替代方案。
+- 仅当弃用由第三方依赖内部触发且项目侧无法消除时，才允许保留。
+
 ## 代码注释
 
 - 代码注释使用中文，以接手和维护代码的开发者为读者。代码已经表达清楚的行为省略注释。
