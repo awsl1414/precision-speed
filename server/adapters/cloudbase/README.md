@@ -67,4 +67,34 @@ ADR 的公开 AppID 配置 `WX_APPID` 在函数中以 `PRECISION_WX_APPID` 注�
 
 待授权人员在环境中验证微信端直达上下文、非直达来源拒绝、登录后账号绑定及换号、同号并发登录、冲突后事务回滚、撤销与维护去权。用客户端 SDK 验证四个集合的读写拒绝，并核对函数规则和会话索引。会话读取按 7 天截止即时拒绝，物理清理由 ADR 中单独的维护入口接续。
 
-当前锁文件的 npm 审计报告 5 项高危和 1 项中危，计入受影响的依赖链，涉及 SDK 引入的 `axios`、`lodash.set` 和 `lodash.unset`。审计给出的整体修复方案会将微信 SDK 降级到 `2.5.3`。发布前需要评估上游修复及这些公告对当前入口的适用性。[npm 审计说明](https://docs.npmjs.com/cli/v11/commands/npm-audit/)
+## 生产依赖审计
+
+2026-11-28 使用 npm 11.20.0 和公共 registry 执行 `npm audit --omit=dev`。基线 `dev@bb4e1d8` 报告 5 项高危和 1 项中危，包含上游依赖链条目。npm 的整树修复建议将 `wx-server-sdk` 降到 2.5.3。微信 SDK 的稳定版仍为 4.0.2，升级到测试版也仍会引入受影响的 Axios。本包保留 `wx-server-sdk@4.0.2 → @cloudbase/node-sdk@3.17.2`，仅对该 Node SDK 的两个子依赖应用定版本覆盖。更新后生产审计为 0 项，实际打包依赖从 100 个减至 95 个。[npm 审计说明](https://docs.npmjs.com/cli/v11/commands/npm-audit/) · [微信 SDK 发布记录](https://github.com/wechat-miniprogram/wx-server-sdk#wx-server-sdk-%E6%9B%B4%E6%96%B0%E6%97%A5%E5%BF%97)
+
+| 基线依赖链 | 公告和处理 |
+| --- | --- |
+| `@cloudbase/node-sdk → axios@0.27.2` | 受影响范围涉及代理、请求配置、资源限制和浏览器 XSRF 等。覆盖到仍获上游安全维护的 0.x 分支中的 0.34.0，这是本次审计命中的公告均已修复的最低 0.x 版本。[支持策略](https://github.com/axios/axios/security#supported-versions) · [0.34.0 发布说明](https://github.com/axios/axios/releases/tag/v0.34.0) · [GHSA-9fr6-4gfg-395g](https://github.com/advisories/GHSA-9fr6-4gfg-395g) |
+| `@cloudbase/node-sdk → @cloudbase/database@1.4.3 → lodash.set@4.3.2 / lodash.unset@4.5.2` | 两个独立包均命中原型污染公告。独立 `lodash.unset` 已在 4.18.0 修复，独立 `lodash.set` 尚无修复版。覆盖到数据库 1.x 的 1.5.1，发布包已移除这两个依赖，并将 BSON 由 4.7.2 升到 6.10.4。数据库 1.5.1 在 npm 标为 `next`，当前入口的兼容依据为发布包源码核对和本地验证。[数据库 1.5.1 清单](https://registry.npmjs.org/@cloudbase/database/1.5.1) · [lodash.set 公告](https://github.com/advisories/GHSA-p6mc-m468-83gw) · [lodash.unset 公告](https://github.com/advisories/GHSA-xxjr-mmjv-4gpg) · [数组路径公告](https://github.com/advisories/GHSA-f23m-r3pf-42rh) |
+
+身份入口使用 `getWXContext()` 读取微信上下文，使用 `init({ env: DYNAMIC_CURRENT_ENV })` 和 `database({ throwOnNotFound: false })` 连接当前环境。三个身份操作只使用按主键读取、单条插入、更新撤销时间和 `runTransaction(callback, 0)`。数据库请求经 Node SDK 自带的 HTTP 请求层发出，V1 SCF 的临时凭证由环境变量提供。Axios 仍由 SDK 加载，也供非 SCF 环境探测元数据使用。数据库 1.4.3 中两个 Lodash 包的调用位于实时监听的变更合并路径。1.5.1 的监听机制依赖注入的 WebSocket 客户端，3.17.2 的服务端数据库初始化只注入请求类。引入 `watch()` 前须重新核对 SDK 组合并验证监听。
+
+基线和更新后的函数 ZIP 均通过真实依赖安装、Vite 构建和 ZIP 完整性检查。使用禁网的 Node.js 24.11.1 加载解包后的 CommonJS 入口，替换最外层 HTTP 传输，以合成环境变量和响应验证 SDK 读取上下文、动态环境、临时凭证签名、缺失文档返回 `null`、单条插入与更新、事务提交和冲突回滚重试。两版的数据库动作序列和会话毫秒值的 EJSON 编码一致，Axios 元数据读取也通过内存适配器验证。现有服务端和客户端身份用例在禁网环境中通过 25 项。
+
+在仓库根目录运行以下命令复查，基线审计预期退出码为 1。已缓存锁定依赖时可为构建设置 `npm_config_offline=true`。身份用例使用 Node.js 24.11.1，构建使用本地构建一节的 Node 26。
+
+```sh
+runtime=server/adapters/cloudbase/business/runtime
+baseline=$(mktemp -d)
+for file in package.json package-lock.json; do
+  git show "bb4e1d8:$runtime/$file" > "$baseline/$file"
+done
+(cd "$baseline" && npm audit --omit=dev --json --registry=https://registry.npmjs.org)
+(cd "$runtime" && npm audit --omit=dev --json --registry=https://registry.npmjs.org)
+node server/adapters/cloudbase/business/build.mjs
+unzip -tq server/adapters/cloudbase/dist/precision_business.zip
+npm --prefix server/adapters/cloudbase/dist/precision_business ls --omit=dev \
+  wx-server-sdk @cloudbase/node-sdk @cloudbase/database axios bson lodash.set lodash.unset
+node24 --test tests/cloud-identity/*.test.ts tests/identity-client/*.test.ts
+```
+
+将 `node24` 换成本机 Node.js 24.11.1 的可执行路径。发布前重跑锁文件审计，并由获授权人员在目标 V1 环境完成上文验收，重点核对平台注入的临时凭证、实际文档读写以及冲突后的事务回滚。后续仅在上游稳定 SDK 的锁定依赖已通过同样的审计、包装和身份验收后移除覆盖。
