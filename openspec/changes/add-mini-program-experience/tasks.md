@@ -14,7 +14,7 @@
 
 ## 3. 社区和广告
 
-- [ ] 3.1 接入两个讨论主题、列表、帖子和回复，验证字段校验、草稿保留、附件替换或移除，以及本人删除。纯文字读写已在 DevTools 用云调用替身验收，附件替换与清除有本地测试。待补公开详情附件字段及目标云联验。 [文字写入测试](../../../tests/community-client-write/write.test.ts) · [附件草稿测试](../../../tests/community-author-client/client.test.ts) · [社区业务包冒烟](../../../tests/cloud-community-route/package-smoke.mjs)
+- [ ] 3.1 接入两个讨论主题、列表、帖子和回复，验证字段校验、草稿保留、附件替换或移除，以及本人删除。纯文字读写已在 DevTools 用云调用替身验收，附件替换、清除及公开详情显示已通过本地回归。待目标云联验。 [文字写入测试](../../../tests/community-client-write/write.test.ts) · [附件草稿测试](../../../tests/community-author-client/client.test.ts) · [公开附件展示测试](../../../tests/community-client/client.test.ts) · [社区业务包冒烟](../../../tests/cloud-community-route/package-smoke.mjs)
 - [ ] 3.2 接入帖子与回复举报和维护权限，验证重复举报、提交失败、下架和不同用户所见状态。已有客户端和 SDK 替身覆盖，待目标环境验收账号赋权、去权及可见性。 [举报交互测试](../../../tests/moderation/client-interaction.test.ts) · [云举报测试](../../../tests/cloud-moderation/moderation.test.ts)
 - [x] 3.3 接入首版广告位。测速首页在主操作、网络和历史之后接入，排行在第三条公开成绩之后接入，社区列表和说明页沿用已有宿主。本地验证主内容优先、素材失败收起、分页门槛和测速期间暂停。 [列表回归](../../../tests/advertising/inline-ad-list.test.ts) · [平台宿主测试](../../../tests/advertising/inline-ad-host.test.ts) · [广告接入规则](../../../src/features/advertising/README.md)
 

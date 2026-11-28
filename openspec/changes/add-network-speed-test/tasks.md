@@ -5,7 +5,7 @@
 - [x] 1.1 实现并用固定样本验证既有核心的中位数、Mbps、单轮状态和终止语义。
 - [x] 1.2 将同步开通道改为读取当前连接后的可取消选点。用时钟和请求替身验证排序与降级、有限探测、节点锁定、旧回调隔离、线上空名单及 30 秒全轮截止。对照 [公开接口](transport-decision.md#核心接口与可用替身)。
 - [x] 1.3 实现版本化清单、出口查询及微信请求适配。用内存响应验证来源解析、合法 origin、轻量响应和传输的长度/回执、错误与取消，确认固定 10 MiB 和回执为空的协议进不了启用池。
-- [ ] 1.4 映射成功结果、历史和云业务的成绩字段。用替身验证口径隔离、同轮去重、用户分享标识、旧记录仅本机可用，以及提交非法或冲突附件时保留草稿。成绩映射、冲突、草稿和云端快照已有本地覆盖。公开帖子详情的附件仍缺「用户分享」标识、来源说明和网络类型。 [排行契约测试](../../../tests/ranking-client/client.test.ts) · [附件草稿测试](../../../tests/community-author-client/client.test.ts) · [社区业务包冒烟](../../../tests/cloud-community-route/rich-sdk-smoke.mjs) · [公开帖子详情](../../../src/pages/community/detail.vue)
+- [x] 1.4 映射成功结果、历史和云业务的成绩字段。用替身验证口径隔离、同轮去重、用户分享标识、旧记录仅本机可用，以及提交非法或冲突附件时保留草稿。公开帖附件已显示「用户分享」、读数说明和网络类型。 [排行契约测试](../../../tests/ranking-client/client.test.ts) · [附件草稿测试](../../../tests/community-author-client/client.test.ts) · [社区业务包冒烟](../../../tests/cloud-community-route/rich-sdk-smoke.mjs) · [公开附件展示测试](../../../tests/community-client/client.test.ts)
 
 ## 2. 小程序测速流程
 

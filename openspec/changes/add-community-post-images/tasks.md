@@ -3,7 +3,7 @@
 ## 1. 发帖与上传
 
 - [x] 1.1 接入选图及草稿预览，验证 0–9 张、移除、设为首图、权限取消及无效文件反馈。发布构建已接入配图开关，草稿替身回归和 DevTools 沙箱文件实测通过。双端相册、相机和权限纳入 3.1 真机验收。 [草稿测试](../../../tests/community-media/selection.test.ts) · [微信平台验收](../../../tests/community-media-wechat/README.md#开发者工具实测) · [构建接线测试](../../../tests/community-author-client/images.test.ts)
-- [ ] 1.2 接入登录后的私有上传及进度显示，验证登录回跳、停止上传、单图失败重试和重复提交。发布构建已读取云环境、读图 HTTPS origin 和 COS 上传 origin，本地回归通过。待注入三个实际值后验证私有 COS 上传和慢网进度。 [上传和回跳测试](../../../tests/community-author-client/images.test.ts) · [小程序配图构建配置](../../../server/adapters/cloudbase/README.md#小程序配图构建配置)
+- [ ] 1.2 接入登录后的私有上传及进度显示，验证登录回跳、停止上传、单图失败重试和重复提交。发布构建已读取云环境、读图 HTTPS origin 和 COS 上传 origin，本地回归通过。待注入三个实际值后验证私有 COS 上传和慢网进度。 [上传和回跳测试](../../../tests/community-author-client/images.test.ts) · [小程序构建配置](../../../server/adapters/cloudbase/README.md#小程序构建配置)
 
 ## 2. 审核和浏览
 
