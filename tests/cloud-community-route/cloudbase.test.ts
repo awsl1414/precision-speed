@@ -195,6 +195,63 @@ function seedPost(id: string, time = initialTime, category = draft.category, sta
   return { _id: id, publishedAtMs: time, submittedAtMs: time, category, state, replyCount: 0, revision: 1, ownerId: 'hashed-user', nickname: '测速用户', title: '标题', body: '正文' }
 }
 
+test('业务入口将下架联动交给原事务，按案件调用图片授权端口', async () => {
+  const sdk = cloudbaseFixture()
+  const postId = 'image-post'
+  const topicWorkId = 'topic-cleanup'
+  sdk.records.set(`posts/${postId}`, { ...seedPost(postId), imageIds: ['denied', 'allowed'] })
+  const handler = createCloudbaseBusinessHandler(sdk.cloud, environment, {
+    now: sdk.now,
+    moderation: {
+      async stageRelatedEffects(transaction, removal) {
+        assert.equal(sdk.inTransaction(), true)
+        assert.equal(removal.targetId, postId)
+        await transaction.collection('work_items').add({ data: { _id: topicWorkId, targetRevision: removal.targetRevision } })
+      },
+      async readEvidenceImageIds(context, evidence) {
+        assert.equal(sdk.inTransaction(), false)
+        assert.equal(context.openId, contextA.OPENID)
+        assert.equal(evidence.postId, postId)
+        assert.equal(evidence.targetRevision, 1)
+        assert.deepEqual(evidence.imageIds, ['denied', 'allowed'])
+        return ['allowed', 'unrelated']
+      },
+    },
+  })
+  const { sessionToken } = await data(handler(open))
+  const user = [...sdk.records].find(([key]) => key.startsWith('users/'))?.[1]
+  assert.ok(user)
+  sdk.records.set(`maintainers/${user._id}`, { _id: user._id, enabled: true })
+  const { reportId } = await data(handler({
+    v: 1,
+    op: 'community.report',
+    input: { targetType: 'post', targetId: postId, reason: 'other' },
+    sessionToken,
+    mutation: sdk.mutation('report'),
+  }))
+  const detail = await data(handler({ v: 1, op: 'moderation.report', input: { reportId }, sessionToken }))
+  assert.deepEqual(detail.imageIds, ['allowed'])
+
+  const action = {
+    v: 1,
+    op: 'moderation.takeDown',
+    input: { reportId, expectedTargetRevision: 1 },
+    sessionToken,
+    mutation: sdk.mutation('take-down'),
+  } as const
+  const before = [...sdk.records]
+  sdk.hooks.operation = ({ collection, operation }) => {
+    if (collection === 'mutation_receipts' && operation === 'add') {
+      throw new Error('receipt unavailable')
+    }
+  }
+  await failure(handler(action), 'UNAVAILABLE', true)
+  assert.deepEqual([...sdk.records], before)
+  sdk.hooks.operation = undefined
+  assert.equal((await data(handler(action))).outcome, 'takenDown')
+  assert.deepEqual(sdk.records.get(`work_items/${topicWorkId}`), { _id: topicWorkId, targetRevision: 1 })
+})
+
 test('投影候选以时间和主键严格翻页，点读以当前状态判定可见性', async () => {
   const { sdk, handler } = fixture()
   const store = createCloudbaseCommunityStore(() => sdk.database)

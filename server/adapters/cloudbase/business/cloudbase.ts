@@ -1,7 +1,10 @@
+import type { CommunityTransaction } from '../../../modules/community/index.ts'
 import type { IdentitySessionRecord, IdentityStore, IdentityTransaction } from '../../../modules/identity/index.ts'
+import type { ModerationDependencies } from '../../../modules/moderation/index.ts'
 import type { RankingService } from '../../../modules/ranking/index.ts'
 import type { CommunityCloudbaseDatabase } from './community-store.ts'
 import type { BusinessHandler, BusinessHandlerWithCommunity, BusinessHandlerWithRanking } from './index.ts'
+import type { ModerationCloudbaseDatabase, ModerationCloudbaseTransaction, StageRelatedModerationEffects } from './moderation-store.ts'
 import type { RankingCloudbaseDatabase } from './ranking-store.ts'
 import { Buffer } from 'node:buffer'
 import { createHmac } from 'node:crypto'
@@ -9,8 +12,10 @@ import { setTimeout } from 'node:timers/promises'
 import { createCommunityService } from '../../../modules/community/index.ts'
 import { createIdentityService } from '../../../modules/identity/index.ts'
 import { createWechatTextReviewer } from './community-review.ts'
-import { cloudbaseCommunityTransaction, createCloudbaseCommunityStore } from './community-store.ts'
+import { createCloudbaseCommunityStore } from './community-store.ts'
 import { createBusinessHandler } from './index.ts'
+import { createCloudbaseModerationService } from './moderation-assembly.ts'
+import { cloudbaseCommunityTransactionWithModeration } from './moderation-store.ts'
 import { createCloudbaseRankingService } from './ranking-assembly.ts'
 
 type IdentityCollection = 'users' | 'nickname_claims' | 'sessions' | 'maintainers'
@@ -38,7 +43,7 @@ export interface WechatCloud {
   getWXContext: () => unknown
 }
 
-type BusinessDatabase = CloudbaseDatabase & CommunityCloudbaseDatabase
+type BusinessDatabase = CloudbaseDatabase & CommunityCloudbaseDatabase & ModerationCloudbaseDatabase
 
 export interface WechatBusinessCloud extends WechatCloud {
   database: (options: { throwOnNotFound: false }) => BusinessDatabase
@@ -51,6 +56,9 @@ export interface WechatRankingCloud extends WechatBusinessCloud {
 interface CloudbaseBusinessOptions {
   fetch?: typeof globalThis.fetch
   now?: () => number
+  moderation?: Pick<ModerationDependencies, 'readEvidenceImageIds'> & {
+    stageRelatedEffects?: StageRelatedModerationEffects<ModerationCloudbaseTransaction>
+  }
 }
 
 function requiredEnv(environment: NodeJS.ProcessEnv, name: string): string {
@@ -201,7 +209,7 @@ export function createCloudbaseBusinessHandler(cloud: WechatCloud, environment: 
 export function createCloudbaseBusinessHandler(
   cloud: WechatCloud,
   environment: NodeJS.ProcessEnv,
-  { fetch, now = Date.now }: CloudbaseBusinessOptions = {},
+  { fetch, now = Date.now, moderation: moderationEffects }: CloudbaseBusinessOptions = {},
 ): BusinessHandlerWithRanking {
   const appId = requiredEnv(environment, 'PRECISION_WX_APPID')
   const environmentId = requiredEnv(environment, 'CLOUDBASE_ENV')
@@ -223,12 +231,23 @@ export function createCloudbaseBusinessHandler(
     return database
   }
 
-  function getCommunityDatabase(): CommunityCloudbaseDatabase {
+  function getCommunityDatabase(): BusinessDatabase {
     const database = getDatabase()
     if (!('command' in database)) {
       throw new Error('微信 SDK 未提供社区数据库查询接口')
     }
     return database as BusinessDatabase
+  }
+
+  function getModerationDatabase(): ModerationCloudbaseDatabase {
+    return getCommunityDatabase()
+  }
+
+  function runCommunityTransaction<T>(work: (transaction: CommunityTransaction) => Promise<T>) {
+    return runCloudbaseTransaction(
+      getModerationDatabase(),
+      transaction => work(cloudbaseCommunityTransactionWithModeration(transaction)),
+    )
   }
 
   function getRankingDatabase(): RankingCloudbaseDatabase {
@@ -245,6 +264,16 @@ export function createCloudbaseBusinessHandler(
   const cursorSigningKey = readKey(environment.CURSOR_SIGNING_KEY ?? '') ?? createHmac('sha256', identityHashKey).update(cursorScope).digest()
   const reviewText = createWechatTextReviewer({ appId, appSecret: environment.WX_APP_SECRET, fetch, now })
   const communityStore = createCloudbaseCommunityStore(getCommunityDatabase)
+  const moderation = createCloudbaseModerationService({
+    scope: { appId, environmentId },
+    getDatabase: getModerationDatabase,
+    runTransaction: work => runCloudbaseTransaction(getModerationDatabase(), work),
+    identity,
+    now,
+    cursorSigningKey,
+    stageRelatedEffects: moderationEffects?.stageRelatedEffects,
+    readEvidenceImageIds: moderationEffects?.readEvidenceImageIds,
+  })
   let ranking: RankingService | undefined
   function rankingForRequest() {
     if (environment.SCORE_CATALOG_REVISION !== undefined) {
@@ -268,15 +297,13 @@ export function createCloudbaseBusinessHandler(
     identity,
     communityForRequest: openId => createCommunityService({
       store: communityStore,
-      runTransaction: work => runCloudbaseTransaction(
-        getCommunityDatabase(),
-        transaction => work(cloudbaseCommunityTransaction(transaction)),
-      ),
+      runTransaction: runCommunityTransaction,
       now,
       cursorSigningKey,
       reviewText: (_actor, input) => reviewText(openId, input),
     }),
     rankingForRequest,
+    moderation,
     now,
   })
 }

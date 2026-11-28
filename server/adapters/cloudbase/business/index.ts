@@ -1,11 +1,14 @@
 import type { CommunityDataByOperation, CommunityRequestV1, CommunityResponseV1 } from '../../../../shared/cloud/community.ts'
 import type { CloudErrorCode, CloudFailureV1, CloudIssueV1, CloudRequestV1, CloudResponseV1, IdentityDataByOperation, IdentityOperation, IdentityRequestV1, IdentityResponseV1 } from '../../../../shared/cloud/index.ts'
+import type { ModerationDataByOperation, ModerationRequestV1, ModerationResponseV1 } from '../../../../shared/cloud/moderation.ts'
 import type { IdentityPort, IdentityResult, TrustedIdentityContext } from '../../../modules/identity/index.ts'
 import type { RankingService } from '../../../modules/ranking/index.ts'
 import type { CommunityPort } from './community.ts'
+import type { ModerationPort } from './moderation.ts'
 import type { RankingRouteData, RankingRouteDataByOperation, RankingRouteOperation } from './ranking.ts'
 import { randomUUID } from 'node:crypto'
 import { handleCommunityRequest, isCommunityRequest } from './community.ts'
+import { handleModerationRequest, isModerationRequest } from './moderation.ts'
 import { handleRankingRequest, isRankingRequest } from './ranking.ts'
 import { parseRequest } from './request.ts'
 
@@ -20,14 +23,15 @@ export interface BusinessHandlerOptions {
   community?: CommunityPort
   communityForRequest?: (openId: string | null) => CommunityPort
   rankingForRequest?: () => RankingService | undefined
+  moderation?: ModerationPort
   now?: () => number
 }
 
 export type BusinessHandler = (event: unknown) => Promise<IdentityResponseV1>
 
-type BusinessResponse = IdentityResponseV1 | CommunityResponseV1
-type BusinessRequest = IdentityRequestV1 | CommunityRequestV1
-type BusinessDataByOperation = IdentityDataByOperation & CommunityDataByOperation
+type BusinessResponse = IdentityResponseV1 | CommunityResponseV1 | ModerationResponseV1
+type BusinessRequest = IdentityRequestV1 | CommunityRequestV1 | ModerationRequestV1
+type BusinessDataByOperation = IdentityDataByOperation & CommunityDataByOperation & ModerationDataByOperation
 
 export interface BusinessHandlerWithCommunity {
   <Request extends BusinessRequest>(event: Request): Promise<CloudResponseV1<BusinessDataByOperation[Request['op']]>>
@@ -53,7 +57,7 @@ type IdentityRoutes = {
   [Op in IdentityOperation]: (context: TrustedIdentityContext, sessionToken?: string) => Promise<IdentityResult<IdentityDataByOperation[Op]>>
 }
 
-export function createBusinessHandler(options: BusinessHandlerOptions & { community?: undefined, communityForRequest?: undefined, rankingForRequest?: undefined }): BusinessHandler
+export function createBusinessHandler(options: BusinessHandlerOptions & { community?: undefined, communityForRequest?: undefined, rankingForRequest?: undefined, moderation?: undefined }): BusinessHandler
 export function createBusinessHandler(options: BusinessHandlerOptions & { rankingForRequest?: undefined }): BusinessHandlerWithCommunity
 export function createBusinessHandler(options: BusinessHandlerOptions): BusinessHandlerWithRanking
 export function createBusinessHandler({
@@ -65,6 +69,7 @@ export function createBusinessHandler({
   community,
   communityForRequest,
   rankingForRequest,
+  moderation,
   now = Date.now,
 }: BusinessHandlerOptions): (event: unknown) => Promise<RankedBusinessResponse> {
   if (!appId || appId.trim() !== appId || !environmentId || environmentId.trim() !== environmentId) {
@@ -146,6 +151,10 @@ export function createBusinessHandler({
       }
       if (rankingForRequest && isRankingRequest(decoded.request)) {
         const result = await handleRankingRequest(decoded.request, context, rankingForRequest())
+        return { ...result, requestId, serverTimeMs }
+      }
+      if (moderation && isModerationRequest(decoded.request)) {
+        const result = await handleModerationRequest(decoded.request, context, moderation)
         return { ...result, requestId, serverTimeMs }
       }
       const { op, input, sessionToken } = decoded.request

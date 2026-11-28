@@ -1,6 +1,6 @@
 # `precision_business` 云函数
 
-事件入口处理微信会话、纯文字社区和排行 V1。微信会话和社区的数据库、审核配置见下文。排行的启用条件、集合索引和配套的小程序构建输入见[排行 CloudBase 接入](business/ranking-integration.md)。 [微信云开发业务交付 ADR](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md)
+事件入口处理微信会话、纯文字社区、举报和排行 V1。微信会话和社区的数据库、审核配置见下文。 [举报 CloudBase 接入](business/moderation-integration.md) · [排行 CloudBase 接入](business/ranking-integration.md) · [微信云开发业务交付 ADR](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md)
 
 ## 本地构建
 
@@ -109,7 +109,7 @@ node24 --test tests/cloud-identity/*.test.ts tests/identity-client/*.test.ts
 - `replies` 的 `_id` 为确定性回复 ID。字段为 `postId`、`ownerId`、`nickname`、`body`、`publishedAtMs`、`state`，删除时附 `deletedAtMs`。创建普通组合索引 `(postId ASC, state ASC, publishedAtMs ASC, _id ASC)`。
 - `mutation_receipts` 的 `_id` 为用户、操作和请求号的摘要。字段为 `payloadDigest`、`purgeAtMs` 和 `result`，结果记录目标 ID 或规范化审核失败。创建普通组合索引 `(purgeAtMs ASC, _id ASC)` 供后续按期限清理。业务入口保留 30 天回执所需的清理时间为 Unix 整毫秒，物理清理由维护入口接续。
 
-发布环境在函数服务端注入 `CURSOR_SIGNING_KEY` 和 `WX_APP_SECRET`。`CURSOR_SIGNING_KEY` 使用稳定的 32 个随机字节并编码为无填充 base64url，同一环境的各函数实例使用相同值。缺失或格式无效时，函数会从 `IDENTITY_HASH_KEY` 按 AppID 和环境分域派生备用游标密钥，供公开浏览使用。切换密钥会使旧游标失效，用户从第一页恢复。
+发布环境在函数服务端注入 `CURSOR_SIGNING_KEY` 和 `WX_APP_SECRET`。`CURSOR_SIGNING_KEY` 使用稳定的 32 个随机字节并编码为无填充 base64url，同一环境的各函数实例使用相同值。缺失或格式无效时，函数会从 `IDENTITY_HASH_KEY` 按 AppID 和环境分域派生备用游标密钥，供社区浏览和举报分页使用。举报分页另从该密钥派生独立用途密钥。切换密钥会使旧游标失效，用户从第一页恢复。
 
 待开通审核时可省略 `WX_APP_SECRET`，保持公开浏览可用。新的文本提交返回可重试的 `REVIEW_UNAVAILABLE`，领域服务照常保存私有审核状态或回执，已确认的请求可按幂等契约重放，作者仍可删除。启用发布时由密钥持有人注入 `WX_APP_SECRET`，并给函数配置固定公网出口，将出口 IP 登记到微信接口白名单。HTTPS 稳定凭据在函数实例内按返回期限缓存。每次 HTTPS 请求的超时为 2.5 秒，凭据失效时重新取证并重试一次。运维诊断仅保留脱敏信息，关闭日志中的审核请求体、URL 查询参数和凭据。 [微信稳定凭据](https://developers.weixin.qq.com/miniprogram/dev/server/API/mp-access-token/api_getstableaccesstoken.html) · [微信文本审核 V2](https://developers.weixin.qq.com/miniprogram/dev/server/API/sec-center/sec-check/api_msgseccheck.html)
 
@@ -121,3 +121,20 @@ node --permission --allow-fs-read='*' tests/cloud-community-route/package-smoke.
 ```
 
 以上验收使用 SDK 或请求替身。实际环境待授权人员验证集合权限和组合索引命中、缺失键并发创建与回滚、分页时的删除可见性、微信账号近期访问要求以及固定出口下的稳定凭据刷新和审核额度。
+
+## 举报与下架 V1
+
+`precision_business` 提供 `community.report`、`moderation.reports`、`moderation.report` 和 `moderation.takeDown`。每次请求使用微信上下文绑定会话，维护操作重新读取 `maintainers.enabled`。上线前创建举报所需集合并应用访问规则与组合索引。社区作者删除同样需要 `report_cases`，删除目标、关闭对应待处理案件和写入回执在同一事务内提交。 [举报集合与权限](business/moderation-integration.md#集合权限与索引)
+
+下架事务写入内容状态、可见回复数、案件、审计、回执和 `moderation.cleanup` 工作项。提交结果不明时，重发原 `mutation` 以读取已提交结论。话题和媒体接入可通过装配参数 `moderation.stageRelatedEffects` 在原 SDK 事务中登记存储变更，通过 `moderation.readEvidenceImageIds` 接入案件图片授权。 [下架联动与清理工作](business/moderation-integration.md#下架联动与清理工作)
+
+SDK 替身用例覆盖举报授权、并发、删除和下架回滚。禁网 ZIP 冒烟使用 Node.js 24.11.1 加载解包后的 CommonJS 入口，在实际锁定 SDK 的 HTTP 传输层使用替身，覆盖身份、社区、排行、四条举报路由和提交结果不明后的回执重放。
+
+```sh
+node24 --test tests/cloud-{identity,community-route,moderation,ranking}/*.test.ts tests/moderation/*.test.ts
+snapshot=$(mktemp -d)
+unzip -q server/adapters/cloudbase/dist/precision_business.zip -d "$snapshot"
+node24 --permission --allow-fs-read='*' tests/cloud-community-route/package-smoke.mjs "$snapshot"
+```
+
+将 `node24` 换成本机 Node.js 24.11.1 的可执行路径，在系统禁止网络访问的环境中执行冒烟命令。目标环境由授权人员另行验证索引、集合和函数权限、并发写入隔离、回滚及跨实例提交可见性。 [举报验证范围](business/moderation-integration.md#验证范围)

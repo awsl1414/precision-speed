@@ -1,9 +1,10 @@
 import type { CloudbaseCollections, WechatBusinessCloud } from '../../server/adapters/cloudbase/business/cloudbase.ts'
 import type { CommunityCloudbaseCollections, CommunityCloudbaseDatabase } from '../../server/adapters/cloudbase/business/community-store.ts'
+import type { ModerationCloudbaseCollections } from '../../server/adapters/cloudbase/business/moderation-store.ts'
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-type Collection = Parameters<CloudbaseCollections['collection'] | CommunityCloudbaseCollections['collection']>[0]
+type Collection = Parameters<CloudbaseCollections['collection'] | CommunityCloudbaseCollections['collection'] | ModerationCloudbaseCollections['collection']>[0]
 type Document = Record<string, unknown> & { _id: string }
 type Database = ReturnType<WechatBusinessCloud['database']>
 type Direction = 'asc' | 'desc'

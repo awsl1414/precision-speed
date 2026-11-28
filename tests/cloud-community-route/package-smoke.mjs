@@ -40,6 +40,9 @@ let documents = new Map()
 let transactionId = 0
 let conflict = false
 let rankQueryError = false
+let rejectReceipt = false
+let loseCommitResponse = false
+let unknownCommitId
 
 function match(document, query) {
   return Object.entries(query).every(([key, value]) => {
@@ -71,6 +74,10 @@ transport.request = async ({ params }) => {
     return { transactionId: id }
   }
   if (action === 'database.abortTransaction') {
+    if (id === unknownCommitId) {
+      unknownCommitId = undefined
+      return { code: 'DATABASE_TRANSACTION_NOT_FOUND', message: 'fixture transaction already committed' }
+    }
     assert.ok(active.delete(id))
     return {}
   }
@@ -83,6 +90,11 @@ transport.request = async ({ params }) => {
     }
     documents = next
     active.delete(id)
+    if (loseCommitResponse) {
+      loseCommitResponse = false
+      unknownCommitId = id
+      return { code: 'FIXTURE_COMMIT_RESPONSE_LOST', message: 'fixture commit response lost' }
+    }
     return {}
   }
 
@@ -111,19 +123,25 @@ transport.request = async ({ params }) => {
       }
       return { data: { list: [] } }
     }
-    assert.deepEqual(Object.entries(sort), [['publishedAtMs', -1], ['_id', -1]])
-    assert.deepEqual(EJSON.parse(projection), { _id: 1, publishedAtMs: 1 })
+    assert.ok(collectionName === 'posts' || collectionName === 'reports')
+    const timeField = collectionName === 'reports' ? 'reportedAtMs' : 'publishedAtMs'
+    assert.deepEqual(Object.entries(sort), [[timeField, -1], ['_id', -1]])
+    assert.deepEqual(EJSON.parse(projection), { _id: 1, [timeField]: 1 })
     assert.equal(limit, 6)
     queries.push(filter)
     const rows = [...working.entries()]
       .filter(([key, document]) => key.startsWith(`${collectionName}/`) && match(document, filter))
       .map(([, document]) => document)
-      .sort((a, b) => b._id.localeCompare(a._id))
-      .map(({ _id, publishedAtMs }) => EJSON.stringify({ _id, publishedAtMs }))
+      .sort((a, b) => b[timeField] - a[timeField] || b._id.localeCompare(a._id))
+      .slice(0, limit)
+      .map(document => EJSON.stringify({ _id: document._id, [timeField]: document[timeField] }))
     return { data: { list: rows } }
   }
   assert.ok(id)
   if (action === 'database.insertDocument') {
+    if (collectionName === 'mutation_receipts' && rejectReceipt) {
+      return { code: 'DATABASE_PERMISSION_DENIED', message: 'fixture receipt write denied' }
+    }
     const [document] = data.map(value => EJSON.parse(value))
     const key = `${collectionName}/${document._id}`
     assert.ok(!working.has(key))
@@ -288,6 +306,120 @@ async function smokeRanking(sessionToken) {
   await fail(event('ranking.status', status, { sessionToken }), { code: 'AUTH_REQUIRED', retryable: false })
 }
 
+async function smokeModeration(first, second, replyId) {
+  delete process.env.SCORE_CATALOG_REVISION
+  main = loadEntrypoint()
+  const author = await call('identity.open', {})
+  const maintainerOpenId = 'fixture-maintainer-openid'
+  process.env.WX_OPENID = maintainerOpenId
+  const { sessionToken } = await call('identity.open', {})
+  const sessionHash = createHash('sha256').update('precision.identity.session.v1\0').update(sessionToken).digest('hex')
+  const { userId } = documents.get(`sessions/${sessionHash}`)
+  const roleKey = `maintainers/${userId}`
+  const setRole = enabled => documents.set(roleKey, { _id: userId, enabled })
+  const auth = { sessionToken }
+  const mutation = (requestId, token = sessionToken) => ({ sessionToken: token, mutation: { requestId, startedAtMs: now } })
+  const forbidden = { code: 'FORBIDDEN', retryable: false }
+  const unavailable = { code: 'UNAVAILABLE', retryable: true }
+  const notFound = { code: 'NOT_FOUND', retryable: false }
+
+  const reportInput = { targetType: 'post', targetId: second.postId, reason: 'spam' }
+  await fail(event('community.report', reportInput, auth), { code: 'BAD_REQUEST', retryable: false, issues: [{ field: 'mutation', reason: 'required' }] })
+  await fail(event('community.report', { ...reportInput, targetId: 2 }, mutation('malformed')), {
+    code: 'BAD_REQUEST',
+    retryable: false,
+    issues: [{ field: 'targetId', reason: 'invalid' }],
+  })
+  const report = await call('community.report', reportInput, mutation('report-post'))
+  assert.equal(report.result, 'submitted')
+  assert.deepEqual(await call('community.report', reportInput, mutation('report-post')), report)
+  assert.deepEqual(await call('community.report', reportInput, mutation('report-post-again')), { ...report, result: 'duplicate' })
+  const authorPost = await call('community.report', { ...reportInput, targetId: first.postId }, mutation('report-author-post'))
+  const authorReply = await call('community.report', { targetType: 'reply', targetId: replyId, reason: 'other' }, mutation('report-author-reply'))
+
+  const listInput = { state: 'pending', limit: 1 }
+  const detail = { reportId: report.reportId }
+  const takeDown = { ...detail, expectedTargetRevision: second.revision }
+  await fail(event('moderation.reports', listInput, auth), forbidden)
+  setRole(true)
+  const page = await call('moderation.reports', listInput, auth)
+  const expectedIds = [report, authorPost, authorReply].map(({ reportId }) => reportId).sort().reverse()
+  assert.equal(page.items[0].reportId, expectedIds[0])
+  assert.ok(page.nextCursor)
+  assert.equal((await call('moderation.reports', { ...listInput, cursor: page.nextCursor }, auth)).items[0].reportId, expectedIds[1])
+  process.env.WX_OPENID = OPENID
+  await fail(event('moderation.report', detail, { ...auth, OPENID: maintainerOpenId, userInfo: { openId: maintainerOpenId } }), { code: 'AUTH_REQUIRED', retryable: false })
+  process.env.WX_OPENID = maintainerOpenId
+  assert.deepEqual(await call('moderation.report', detail, auth), {
+    ...detail,
+    reason: 'spam',
+    targetType: 'post',
+    preview: '网络体验',
+    reportedAtMs: now,
+    state: 'pending',
+    postId: second.postId,
+    category: 'networkExperience',
+    title: '网络体验',
+    body: '文字正文',
+    targetRevision: second.revision,
+    imageIds: [],
+  })
+  setRole(false)
+  await fail(event('moderation.report', detail, auth), forbidden)
+  await fail(event('moderation.takeDown', takeDown, mutation('take-down')), forbidden)
+  setRole(true)
+
+  const beforeTakeDown = [...documents]
+  rejectReceipt = true
+  await fail(event('moderation.takeDown', takeDown, mutation('take-down')), unavailable)
+  rejectReceipt = false
+  assert.deepEqual([...documents], beforeTakeDown)
+  assert.equal(active.size, 0)
+
+  loseCommitResponse = true
+  const start = actions.length
+  await fail(event('moderation.takeDown', takeDown, mutation('take-down')), unavailable)
+  assert.equal(actions.slice(start).filter(action => action === 'database.commitTransaction').length, 1)
+  assert.equal(unknownCommitId, undefined)
+  const processed = { ...detail, state: 'processed', outcome: 'takenDown', processedAtMs: now }
+  assert.deepEqual(await call('moderation.takeDown', takeDown, mutation('take-down')), processed)
+  assert.equal((await call('moderation.report', detail, auth)).outcome, 'takenDown')
+  await fail(event('community.post', { postId: second.postId }), notFound)
+  assert.deepEqual((await call('community.list', { limit: 1 })).items.map(({ postId }) => postId), [first.postId])
+  for (const [collection, fields] of [
+    ['moderation_actions', { actorId: userId, requestId: 'take-down' }],
+    ['work_items', { kind: 'moderation.cleanup', nextRunAtMs: now + 86_400_000 }],
+  ]) {
+    const rows = [...documents].filter(([key]) => key.startsWith(`${collection}/`))
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0][1].targetId, second.postId)
+    for (const [key, expected] of Object.entries(fields)) {
+      assert.equal(rows[0][1][key], expected)
+    }
+  }
+
+  process.env.WX_OPENID = OPENID
+  const deleteReply = mutation('delete-author-reply', author.sessionToken)
+  const beforeDelete = [...documents]
+  rejectReceipt = true
+  await fail(event('community.deleteReply', { replyId }, deleteReply), unavailable)
+  rejectReceipt = false
+  assert.deepEqual([...documents], beforeDelete)
+  assert.deepEqual(await call('community.deleteReply', { replyId }, deleteReply), { removed: true })
+  assert.deepEqual(await call('community.deleteReply', { replyId }, deleteReply), { removed: true })
+  assert.equal((await call('community.post', { postId: first.postId })).replyCount, 0)
+  assert.deepEqual(await call('community.deletePost', { postId: first.postId, expectedRevision: first.revision }, mutation('delete-author-post', author.sessionToken)), { removed: true })
+  await fail(event('community.replies', { postId: first.postId }), notFound)
+  process.env.WX_OPENID = maintainerOpenId
+  for (const { reportId } of [authorPost, authorReply]) {
+    const removed = await call('moderation.report', { reportId }, auth)
+    assert.equal(removed.outcome, 'targetRemoved')
+    assert.equal(removed.targetRevision, 1)
+  }
+  assert.equal(active.size, 0)
+  process.env.WX_OPENID = OPENID
+}
+
 async function smoke() {
   const { sessionToken } = await call('identity.open', {})
   const mutation = requestId => ({ sessionToken, mutation: { requestId, startedAtMs: now } })
@@ -321,6 +453,7 @@ async function smoke() {
   assert.equal(checks, 5)
   assert.equal(active.size, 0)
   await smokeRanking(sessionToken)
+  await smokeModeration(first, second, reply.reply.replyId)
   assert.ok(!JSON.stringify([...documents]).includes(OPENID))
   process.stdout.write('precision_business package smoke passed\n')
 }
