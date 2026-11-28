@@ -2,6 +2,7 @@ import type { CloudPageV1, CloudRequestV1 } from '../../../shared/cloud/index.ts
 import type { createWechatCloud } from '../../platform/wechat/cloud.ts'
 import type { PostSummary } from '../community/contracts.ts'
 import type { ExistingTopicSelection } from './draft-topics.ts'
+import { hasCommunityImageCover } from '../community-media/image-projection.ts'
 import { CommunityReadError, hasFields, hasPostSummaryData, hasPostSummaryTopics, isInteger, isText, isTimestamp, isTopicId, isTopicName, postSummaryFields } from '../community/index.ts'
 
 export interface PublicTopic extends ExistingTopicSelection {
@@ -13,10 +14,7 @@ export interface TopicSearchResult {
   exactTopicId?: string
 }
 
-export interface TopicPostSummary extends Omit<PostSummary, 'imageCount'> {
-  imageCount: number
-  coverImageId?: string
-}
+export type TopicPostSummary = PostSummary
 
 export interface TopicPostPage extends CloudPageV1<TopicPostSummary> {
   topic: PublicTopic
@@ -45,7 +43,7 @@ function isTopicPost(value: unknown): value is TopicPostSummary {
     && hasPostSummaryData(value)
     && hasPostSummaryTopics(value.topics, value.moreTopics)
     && isInteger(value.imageCount) && value.imageCount <= 9
-    && (!('coverImageId' in value) || (value.imageCount > 0 && isText(value.coverImageId)))
+    && (!('coverImageId' in value) || hasCommunityImageCover(value.imageCount, value.coverImageId))
 }
 
 function isTopicPage(value: unknown, topicId: string, limit: number): value is TopicPostPage {

@@ -1,3 +1,4 @@
+import type { AuthorScoreAttachment } from '../../../shared/cloud/community-author.ts'
 import type { CloudPageV1 } from '../../../shared/cloud/index.ts'
 import type { TopicReference } from '../../../shared/cloud/topics.ts'
 
@@ -18,14 +19,16 @@ export interface PostSummary {
   replyCount: number
   topics: readonly TopicReference[]
   moreTopics: number | false
-  imageCount: 0
+  imageCount: number
+  coverImageId?: string
   mine?: true
 }
 
 export interface PostDetail extends PostSummary {
   body: string
-  imageIds: readonly []
+  imageIds: readonly string[]
   revision: number
+  attachment?: AuthorScoreAttachment
 }
 
 export interface ReplyItem {

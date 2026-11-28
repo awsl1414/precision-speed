@@ -3,21 +3,25 @@ import type { ReportTarget } from '../../../shared/cloud/moderation'
 import type { PostDetail, ReplyItem } from '../../features/community/index'
 import type { CommunityPageState } from '../../features/community/pager'
 import type { IdentityPrompt } from '../../features/identity/index'
-import { computed, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
+import { computed, onHide, onLoad, onResize, onShow, onUnload, ref, watch } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
 import BottomActionBar from '../../components/BottomActionBar.vue'
 import CommunityTopicTags from '../../features/community-hashtags/CommunityTopicTags.vue'
 import { openCommunityTopic } from '../../features/community-hashtags/public-runtime'
+import CommunityPostImages from '../../features/community-media/CommunityPostImages.vue'
+import { useCommunityImageGroup } from '../../features/community-media/read-runtime'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
 import { categoryLabels, describeReadError, formatCommunityTime, isMissingPost } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
+import { removePublicPost, useRemovedPublicPosts } from '../../features/community/remove-public-post'
 import { community, createCommunityConfirmation } from '../../features/community/runtime'
 import { textLimits, validateReplyDraft } from '../../features/community/text-draft'
 import { communityCommand } from '../../features/community/write'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
 import ReportPrompt from '../../features/moderation/ReportPrompt.vue'
+import { formatLatency, formatSpeed } from '../../features/speed-units/index'
 import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
 import { goBack, selectTab, syncTabBar, tabPaths } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
@@ -29,6 +33,9 @@ type Deletion
     | { kind: 'reply', key: string, command: ReturnType<typeof communityCommand<'community.deleteReply'>> }
 
 const { identity } = cloudRuntime
+const images = useCommunityImageGroup()
+const { tiles } = images
+const removed = useRemovedPublicPosts()
 const layout = ref(readWindowLayout())
 const post = ref<PostDetail | null>(null)
 const postStatus = ref<'loading' | 'ready' | 'error' | 'missing'>('loading')
@@ -58,6 +65,7 @@ const deleteDescription = computed(() => deleteKind.value === 'post'
 
 let postId = ''
 let unloaded = false
+let previouslyVisible = false
 let readVersion = 0
 let pager: ReturnType<typeof createCommunityPager<ReplyItem>> | undefined
 let replyCommand: ReturnType<typeof communityCommand<'community.createReply'>> | undefined
@@ -80,6 +88,7 @@ function closeReport() {
 function markMissing() {
   readVersion++
   pager?.dispose()
+  images.leave()
   post.value = null
   ownershipAvailable.value = false
   postStatus.value = 'missing'
@@ -87,7 +96,7 @@ function markMissing() {
 }
 
 async function loadForViewer(sessionToken: string | undefined, keepContent = false) {
-  if (!postId.trim()) {
+  if (!postId.trim() || removed.value.has(postId)) {
     markMissing()
     return
   }
@@ -95,6 +104,7 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
   const version = ++readVersion
   pager?.dispose()
   if (!keepContent) {
+    images.leave()
     postStatus.value = 'loading'
     ownershipAvailable.value = false
   }
@@ -108,6 +118,12 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
       return
     }
     post.value = detail
+    images.setSource({
+      postId,
+      revision: detail.revision,
+      imageIds: detail.imageIds,
+      scope: detail.mine && ownScope ? { view: 'mine', sessionToken } : { view: 'public' },
+    })
     postStatus.value = 'ready'
     ownershipAvailable.value = ownScope
 
@@ -133,6 +149,7 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
       markMissing()
     }
     else {
+      images.leave()
       ownershipAvailable.value = false
       postError.value = describeReadError(error, '请稍后重试。')
       postStatus.value = 'error'
@@ -147,6 +164,12 @@ const viewer = bindCommunityOwnership(identity, (sessionToken) => {
   }
 })
 
+watch(removed, (ids) => {
+  if (ids.has(postId) && postStatus.value !== 'missing') {
+    markMissing()
+  }
+})
+
 function loadPost(keepContent = false) {
   return loadForViewer(viewer.token(), keepContent)
 }
@@ -157,8 +180,14 @@ onLoad((options) => {
 })
 onShow(() => {
   layout.value = readWindowLayout()
+  const returnedFromPreview = images.show()
   viewer.refresh()
+  if (previouslyVisible && !returnedFromPreview && postStatus.value === 'ready') {
+    void loadPost(true)
+  }
+  previouslyVisible = true
 })
+onHide(images.hide)
 onResize(() => {
   layout.value = readWindowLayout()
 })
@@ -327,6 +356,7 @@ async function deleteContent() {
     closeDelete()
     wx.showToast({ title: target.kind === 'post' ? '帖子已删除' : '回复已删除', icon: 'none' })
     if (target.kind === 'post') {
+      removePublicPost(target.command.input.postId)
       markMissing()
     }
     else {
@@ -354,6 +384,7 @@ async function back() {
   if (busy.value) {
     return
   }
+  images.closePreview()
   try {
     const pages = getCurrentPages()
     if (postStatus.value === 'missing' && pages[pages.length - 2]?.route !== tabPaths.community) {
@@ -369,6 +400,7 @@ async function back() {
 }
 
 async function openTopic(topicId: string) {
+  images.closePreview()
   try {
     await openCommunityTopic(topicId)
   }
@@ -415,6 +447,13 @@ async function openTopic(topicId: string) {
           </view>
           <text class="community-detail__body">{{ post.body }}</text>
           <CommunityTopicTags :topics="post.topics" @select="openTopic" />
+          <CommunityPostImages v-if="tiles.length" :tiles="tiles" @open="images.open" @render-error="images.failedToRender" />
+          <view v-if="post.attachment" class="community-detail__attachment">
+            <text>{{ post.attachment.nodeLabel }}</text>
+            <text class="community-detail__meta">
+              下载 {{ formatSpeed(post.attachment.downloadBps / 1000000) }} · 上传 {{ formatSpeed(post.attachment.uploadBps / 1000000) }} · 延迟 {{ formatLatency(post.attachment.latencyMs) }}
+            </text>
+          </view>
 
           <text class="community-detail__reply-count">回复 · {{ post.replyCount }}</text>
           <CommunityStatus
@@ -560,6 +599,17 @@ async function openTopic(topicId: string) {
   font-size: 14px;
   line-height: 24px;
   white-space: pre-wrap;
+}
+
+.community-detail__attachment {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  margin: 12px 0;
+  font-size: 14px;
+  background: var(--ps-color-panel);
+  border-radius: 12px;
 }
 
 .community-detail__reply-count {

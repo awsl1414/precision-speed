@@ -1,12 +1,12 @@
-import type { AuthorDraftPost, AuthorPostDetail, AuthorPostSummary, AuthorScoreAttachment } from '../../../shared/cloud/community-author.ts'
+import type { AuthorDraftPost, AuthorPostDetail, AuthorPostSummary } from '../../../shared/cloud/community-author.ts'
 import type { CloudIssueV1, CloudPageV1 } from '../../../shared/cloud/index.ts'
-import { hasFields, isInteger, isText, isTimestamp } from '../community/index.ts'
+import { hasCommunityImageCover, isCommunityImageIds } from '../community-media/image-projection.ts'
+import { hasFields, isInteger, isPostScoreAttachment, isText, isTimestamp } from '../community/index.ts'
 
 const versionFields = ['postId', 'revision', 'state', 'submittedAtMs']
 const summaryFields = [...versionFields, 'title', 'imageCount']
 const contentFields = [...summaryFields, 'category', 'body', 'imageIds', 'topics']
 const knownStates = ['published', 'pending', 'rejected', 'reviewUnavailable', 'takenDown']
-const networkTypes = ['wifi', '2g', '3g', '4g', '5g', 'unknown']
 
 export const authorStateLabels: Record<AuthorDraftPost['state'], string> = {
   published: '已发布',
@@ -36,13 +36,8 @@ export function isAuthorDraftPost(value: unknown): value is AuthorDraftPost {
   return value.state === 'published' ? hasPublicationTime(value) : !('publishedAtMs' in value)
 }
 
-function isImageId(value: unknown): value is string {
-  return typeof value === 'string' && /^[\w-]{1,128}$/.test(value)
-}
-
 function hasImageSummary(value: Record<string, unknown>): boolean {
-  return isInteger(value.imageCount) && value.imageCount <= 9
-    && (value.imageCount === 0 ? !('coverImageId' in value) : isImageId(value.coverImageId))
+  return hasCommunityImageCover(value.imageCount, value.coverImageId)
 }
 
 function isSummary(value: unknown): value is AuthorPostSummary {
@@ -80,18 +75,6 @@ function isTopic(value: unknown, published: boolean): boolean {
     && (!('name' in value) || isText(value.name))
 }
 
-function positiveFinite(value: unknown): boolean {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
-}
-
-function isAttachment(value: unknown): value is AuthorScoreAttachment {
-  return hasFields(value, ['nodeLabel', 'source', 'downloadBps', 'uploadBps', 'latencyMs', 'networkType'])
-    && value.source === 'userShared' && isText(value.nodeLabel)
-    && positiveFinite(value.downloadBps) && positiveFinite(value.uploadBps)
-    && typeof value.latencyMs === 'number' && value.latencyMs >= 0 && value.latencyMs <= 30_000
-    && typeof value.networkType === 'string' && networkTypes.includes(value.networkType)
-}
-
 function isIssue(value: unknown, imageCount: number, topicCount: number): value is CloudIssueV1 {
   return hasFields(value, ['field', 'reason'], ['index']) && isText(value.reason)
     && ((value.field === 'title' || value.field === 'body')
@@ -110,12 +93,11 @@ export function isAuthorDetail(value: unknown): value is AuthorPostDetail {
     || !hasVersion(value) || value.state === 'takenDown' || !hasImageSummary(value)
     || !isText(value.title) || !isText(value.body)
     || (value.category !== 'networkExperience' && value.category !== 'broadbandPlan')
-    || ('attachment' in value && !isAttachment(value.attachment))) {
+    || ('attachment' in value && !isPostScoreAttachment(value.attachment))) {
     return false
   }
   const { imageIds, topics, state, issues } = value
-  if (!Array.isArray(imageIds) || imageIds.length !== value.imageCount || imageIds[0] !== value.coverImageId
-    || !Array.from(imageIds).every(isImageId) || new Set(imageIds).size !== imageIds.length
+  if (!isCommunityImageIds(imageIds) || imageIds.length !== value.imageCount || imageIds[0] !== value.coverImageId
     || !Array.isArray(topics) || !Array.from(topics).every(topic => isTopic(topic, state === 'published'))) {
     return false
   }

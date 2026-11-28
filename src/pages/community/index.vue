@@ -12,6 +12,7 @@ import CommunityStatus from '../../features/community/CommunityStatus.vue'
 import { categoryLabels, describeReadError } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
+import { useRemovedPublicPosts } from '../../features/community/remove-public-post'
 import { community } from '../../features/community/runtime'
 import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
 import { openPage, syncTabBar } from '../../platform/wechat/navigation'
@@ -29,6 +30,7 @@ const filters: { key: Filter, label: string }[] = [
 const layout = ref(readWindowLayout())
 const selected = ref<Filter>('all')
 const feed = ref<CommunityPageState<PostSummary>>({ items: [], status: 'loading', hasMore: false })
+const coverRevision = ref(0)
 const errorDescription = ref('')
 const canOpenMine = ref(false)
 const openingMine = ref(false)
@@ -50,18 +52,23 @@ const {
 } = useInlineAdPlacement('community', '.community-page__scroll', () => feed.value)
 
 const { count: adAfter } = getAdvertisingPlacement('community')
+const removed = useRemovedPublicPosts()
+const visiblePosts = computed(() => feed.value.items.filter(post => !removed.value.has(post.postId)))
 const postGroups = computed(() => adEnabled
   ? [
-      { key: 'before-ad', posts: feed.value.items.slice(0, adAfter), followedByAd: true },
-      { key: 'after-ad', posts: feed.value.items.slice(adAfter), followedByAd: false },
+      { key: 'before-ad', posts: visiblePosts.value.slice(0, adAfter), followedByAd: true },
+      { key: 'after-ad', posts: visiblePosts.value.slice(adAfter), followedByAd: false },
     ]
-  : [{ key: 'posts', posts: feed.value.items, followedByAd: false }])
+  : [{ key: 'posts', posts: visiblePosts.value, followedByAd: false }])
 const adContentReady = computed(() => feed.value.status !== 'loading' && feed.value.status !== 'refreshing' && feed.value.status !== 'first-error')
 
 const pager = createCommunityPager(
   cursor => community.list({ category: selected.value === 'all' ? undefined : selected.value, cursor }),
   item => item.postId,
   (state, error) => {
+    if (state.status === 'loading' || state.status === 'refreshing') {
+      coverRevision.value++
+    }
     feed.value = state
     errorDescription.value = describeReadError(error, '请稍后重试。')
   },
@@ -190,7 +197,7 @@ async function openMine() {
           @action="refresh"
         />
         <CommunityStatus
-          v-else-if="feed.status === 'ready' && feed.items.length === 0 && !feed.hasMore"
+          v-else-if="feed.status === 'ready' && visiblePosts.length === 0 && !feed.hasMore"
           title="暂无帖子"
           description="发帖分享你的网络体验或宽带套餐。"
           action="发帖"
@@ -202,6 +209,8 @@ async function openMine() {
             v-for="post in group.posts"
             :key="post.postId"
             :post="post"
+            :cover-revision="coverRevision"
+            :pause-cover="feed.status === 'refreshing' || feed.status === 'first-error'"
             @open="openPost"
             @topic="openTopic"
           />

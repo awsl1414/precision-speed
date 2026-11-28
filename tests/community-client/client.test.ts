@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 复用项目的 Node 内置测试运行器。
 import { test } from 'node:test'
+import { createCommunityAuthorClient } from '../../src/features/community-author/client.ts'
 import { createCommunityTopicClient } from '../../src/features/community-hashtags/public-client.ts'
 import { openCommunityTopic } from '../../src/features/community-hashtags/public-runtime.ts'
 import { createCommunityClient, isMissingPost } from '../../src/features/community/index.ts'
+import { createModerationClient } from '../../src/features/moderation/client.ts'
 import { createWechatCloudRuntime } from '../../src/platform/wechat/cloud-runtime.ts'
 import { goBack, openPage } from '../../src/platform/wechat/navigation.ts'
 import { cloudHost, failure, page, postDetail, postSummary, reply, success } from './fixture.ts'
@@ -166,6 +168,8 @@ test('严格校验社区 DTO、时间锚点、分类及详情 ID', async () => {
     { ...page([]), unknown: 1 },
     page([summary], null, 999),
     page([{ ...summary, imageCount: 1 }]),
+    page([{ ...summary, imageCount: 0, coverImageId: 'cover-id' }]),
+    page([{ ...summary, imageCount: 1, coverImageId: 'https://private.test/asset' }]),
     page([{ ...summary, topics: ['测速'] }]),
     page([{ ...summary, topics: null }]),
     page([{ ...summary, topics: orderedTopics.slice(0, 3) }]),
@@ -201,6 +205,10 @@ test('严格校验社区 DTO、时间锚点、分类及详情 ID', async () => {
     { ...postDetail, topics: orderedTopics, moreTopics: 2 },
     { ...postDetail, topics: [orderedTopics[0], orderedTopics[0]] },
     { ...postDetail, imageIds: ['image'] },
+    { ...postDetail, imageCount: 2, imageIds: ['image', 'image'] },
+    { ...postDetail, imageCount: 1, imageIds: ['image'], coverImageId: 'different-image' },
+    { ...postDetail, imageCount: 1, imageIds: ['image\n'] },
+    { ...postDetail, imageCount: 1, imageIds: ['image'], rawObjectKey: 'private/key' },
     { ...postDetail, revision: 0 },
     { ...postDetail, attachment: {} },
   ]) {
@@ -211,6 +219,78 @@ test('严格校验社区 DTO、时间锚点、分类及详情 ID', async () => {
   await assert.rejects(client.replies({ postId: 'post-1' }), invalid)
   response = page([{ ...reply, mine: true }])
   assert.deepEqual(await client.replies({ postId: 'post-1' }), response)
+})
+
+test('公共列表、话题、详情、作者及举报读取接受带图投影并保留顺序和权限边界', async () => {
+  const [first, second] = ['ordered-b', 'ordered-a']
+  const summary = postSummary('post-1', { imageCount: 2, coverImageId: first, topics: [orderedTopics[0]] })
+  const detail = {
+    ...summary,
+    body: '测速截图和现场照片',
+    revision: 2,
+    imageIds: [first, second],
+    attachment: {
+      nodeLabel: '测速节点',
+      source: 'userShared',
+      downloadBps: 500_000_000,
+      uploadBps: 50_000_000,
+      latencyMs: 15,
+      networkType: 'wifi',
+    },
+  }
+  const publicTopic = { ...orderedTopics[0], publicPostCount: 1 }
+  const authorRow = {
+    postId: summary.postId,
+    state: 'pending',
+    title: summary.title,
+    revision: detail.revision,
+    submittedAtMs: 1000,
+    imageCount: detail.imageCount,
+    coverImageId: first,
+  }
+  const authorPost = { ...authorRow, body: detail.body, category: summary.category, imageIds: detail.imageIds, topics: [] }
+  const report = {
+    reportId: 'report-1',
+    targetType: 'post',
+    postId: summary.postId,
+    reportedAtMs: 1500,
+    reason: 'other',
+    state: 'pending',
+    preview: summary.excerpt,
+    targetRevision: detail.revision,
+    imageIds: detail.imageIds,
+  }
+  const cloud = cloudHost(({ op }) => {
+    switch (op) {
+      case 'identity.session': return success({ expiresAtMs: 4_102_444_800_000, nickname: '测试维护者', canModerate: true })
+      case 'community.list': return success(page([summary, postSummary('no-image')]))
+      case 'community.post': return success(detail)
+      case 'community.topicPosts': return success({ ...page([summary]), topic: publicTopic })
+      case 'community.mine': return success(page([authorRow]))
+      case 'community.myPost': return success(authorPost)
+      case 'moderation.report': return success(report)
+      default: throw new Error(op)
+    }
+  })
+  const runtime = createWechatCloudRuntime('local-test', cloud.host)
+  const publicReads = createCommunityClient(runtime.call)
+  const topic = createCommunityTopicClient(runtime.call)
+  const author = createCommunityAuthorClient(runtime)
+  const moderation = createModerationClient(runtime.call)
+
+  const list = await publicReads.list()
+  assert.deepEqual(list.items.map(post => [post.coverImageId, post.imageCount]), [[first, 2], [undefined, 0]])
+  assert.deepEqual((await topic.topicPosts({ topicId: publicTopic.topicId })).items, [summary])
+  assert.deepEqual(await publicReads.post({ postId: summary.postId }), detail)
+  assert.equal(cloud.calls.every(call => !('sessionToken' in call.data)), true)
+
+  await assert.rejects(author.myPost(summary.postId, 'guest'), { code: 'AUTH_REQUIRED' })
+  await runtime.identity.refreshSession()
+  const token = 'local-fixture-session'
+  assert.deepEqual((await author.mine({}, token)).items, [authorRow])
+  assert.deepEqual(await author.myPost(summary.postId, token), authorPost)
+  assert.deepEqual(await moderation.detail(report.reportId, token), report)
+  await assert.rejects(moderation.detail('report-other', token), { reason: 'invalid-response' })
 })
 
 test('不可见主帖和回复请求映射为同一不可用状态，传输错误可区分', async () => {

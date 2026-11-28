@@ -1,9 +1,11 @@
+import type { AuthorScoreAttachment } from '../../../shared/cloud/community-author.ts'
 import type { CloudErrorCode, CloudPageV1, CloudRequestV1 } from '../../../shared/cloud/index.ts'
 import type { TopicReference } from '../../../shared/cloud/topics.ts'
 import type { createWechatCloud } from '../../platform/wechat/cloud.ts'
 import type { CommunityCategory, CommunityClient, PostDetail, PostSummary, ReplyItem } from './contracts.ts'
 import { validateTopicName } from '../../../shared/community/topic-name.ts'
 import { WechatCloudError } from '../../platform/wechat/cloud.ts'
+import { hasCommunityImageCover, isCommunityImageIds } from '../community-media/image-projection.ts'
 
 export type { CommunityCategory, CommunityClient, PostDetail, PostSummary, ReplyItem } from './contracts.ts'
 
@@ -17,11 +19,11 @@ export class CommunityReadError extends Error {
 }
 
 export const postSummaryFields = ['postId', 'category', 'title', 'excerpt', 'nickname', 'publishedAtMs', 'replyCount']
-const optionalTextPostFields = ['mine', 'topics', 'moreTopics', 'imageCount']
+const optionalPostFields = ['mine', 'topics', 'moreTopics', 'imageCount', 'coverImageId']
 
 type LegacyPostFields = 'topics' | 'moreTopics' | 'imageCount'
 type SummaryPayload = Omit<PostSummary, LegacyPostFields> & Partial<Pick<PostSummary, LegacyPostFields>>
-type DetailPayload = SummaryPayload & Pick<PostDetail, 'body' | 'revision'> & Partial<Pick<PostDetail, 'imageIds'>>
+type DetailPayload = SummaryPayload & Pick<PostDetail, 'body' | 'revision' | 'attachment'> & Partial<Pick<PostDetail, 'imageIds'>>
 
 export function hasFields(value: unknown, required: string[], optional: string[] = []): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -41,10 +43,6 @@ export function isInteger(value: unknown): value is number {
 
 export function isTimestamp(value: unknown): value is number {
   return isInteger(value) && value <= 8_640_000_000_000_000
-}
-
-function isEmptyArray(value: unknown): value is readonly [] {
-  return Array.isArray(value) && value.length === 0
 }
 
 function hasOwnership(value: Record<string, unknown>): boolean {
@@ -92,15 +90,26 @@ export function hasPostSummaryTopics(topics: unknown, moreTopics: unknown): bool
 }
 
 function isSummary(value: unknown): value is SummaryPayload {
-  if (!hasFields(value, postSummaryFields, optionalTextPostFields)) {
+  if (!hasFields(value, postSummaryFields, optionalPostFields)) {
     return false
   }
   const { topics = [], moreTopics = false, imageCount = 0 } = value
-  return hasPostSummaryData(value) && imageCount === 0 && hasPostSummaryTopics(topics, moreTopics)
+  return hasPostSummaryData(value) && hasCommunityImageCover(imageCount, value.coverImageId) && hasPostSummaryTopics(topics, moreTopics)
+}
+
+export function isPostScoreAttachment(value: unknown): value is AuthorScoreAttachment {
+  if (!hasFields(value, ['nodeLabel', 'source', 'downloadBps', 'uploadBps', 'latencyMs', 'networkType'])) {
+    return false
+  }
+  const { source, nodeLabel, downloadBps, uploadBps, latencyMs, networkType } = value
+  const positive = (rate: unknown) => typeof rate === 'number' && Number.isFinite(rate) && rate > 0
+  return source === 'userShared' && isText(nodeLabel) && positive(downloadBps) && positive(uploadBps)
+    && typeof latencyMs === 'number' && latencyMs >= 0 && latencyMs <= 30_000
+    && typeof networkType === 'string' && ['wifi', '2g', '3g', '4g', '5g', 'unknown'].includes(networkType)
 }
 
 function isDetail(value: unknown): value is DetailPayload {
-  if (!hasFields(value, [...postSummaryFields, 'body', 'revision'], [...optionalTextPostFields, 'imageIds'])) {
+  if (!hasFields(value, [...postSummaryFields, 'body', 'revision'], [...optionalPostFields, 'imageIds', 'attachment'])) {
     return false
   }
   const { topics = [], moreTopics = false, imageCount = 0, imageIds = [] } = value
@@ -108,12 +117,14 @@ function isDetail(value: unknown): value is DetailPayload {
     && isPostTopics(topics, 5)
     && (moreTopics === false || moreTopics === 0 || (topics.length > 2 && moreTopics === topics.length - 2))
     && isText(value.body)
-    && imageCount === 0 && isEmptyArray(imageIds)
+    && isCommunityImageIds(imageIds) && imageCount === imageIds.length
+    && (!('coverImageId' in value) || (imageIds.length > 0 && value.coverImageId === imageIds[0]))
+    && (!('attachment' in value) || isPostScoreAttachment(value.attachment))
     && isInteger(value.revision) && value.revision > 0
 }
 
 function withPostDefaults<Post extends SummaryPayload>(post: Post): Post & PostSummary {
-  return { ...post, topics: post.topics ?? [], moreTopics: post.moreTopics ?? false, imageCount: 0 }
+  return { ...post, topics: post.topics ?? [], moreTopics: post.moreTopics ?? false, imageCount: post.imageCount ?? 0 }
 }
 
 export function isReply(value: unknown): value is ReplyItem {

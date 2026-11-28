@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import type { CloudMutationV1 } from '../../../shared/cloud/index.ts'
 import type { ReportDetail } from '../../../shared/cloud/moderation.ts'
-import { onLoad, onResize, onShow, onUnload, ref } from 'wevu'
+import { onHide, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
+import CommunityPostImages from '../../features/community-media/CommunityPostImages.vue'
+import { useCommunityImageGroup } from '../../features/community-media/read-runtime.ts'
 import { categoryLabels } from '../../features/community/index.ts'
+import { bindCommunityOwnership } from '../../features/community/ownership.ts'
+import { removePublicPost } from '../../features/community/remove-public-post.ts'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
 import { ModerationError } from '../../features/moderation/client.ts'
 import ModerationGate from '../../features/moderation/ModerationGate.vue'
@@ -13,12 +17,16 @@ import { createModerationMutation } from '../../features/moderation/mutation.ts'
 import { describeModerationError, reportReasonLabel, reportStatusLabel } from '../../features/moderation/presentation.ts'
 import { moderation } from '../../features/moderation/runtime.ts'
 import { useModerationAccess } from '../../features/moderation/use-moderation-access.ts'
+import { cloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
 import { goBack, openPage, selectTab } from '../../platform/wechat/navigation.ts'
 import { readWindowLayout } from '../../platform/wechat/window-layout.ts'
 
 definePageJson({ navigationBarTitleText: '举报详情', disableScroll: true })
 
 const layout = ref(readWindowLayout())
+const { identity } = cloudRuntime
+const images = useCommunityImageGroup()
+const { tiles } = images
 const { state: access, login, run, confirmLogin, cancelLogin } = useModerationAccess()
 const report = ref<ReportDetail>()
 const loading = ref(false)
@@ -31,7 +39,34 @@ const saveError = ref('')
 const canRetrySave = ref(true)
 let reportId = ''
 let unloaded = false
+let reportToken: string | undefined
 let attempt: { revision: number, mutation: CloudMutationV1 } | undefined
+
+function clearReport() {
+  reportToken = undefined
+  images.leave()
+  report.value = undefined
+}
+
+function resetIfUnauthorized(phase: 'login' | 'forbidden') {
+  if (reportToken) {
+    clearReport()
+    access.value = { phase }
+    confirming.value = false
+    attempt = undefined
+  }
+}
+
+const viewer = bindCommunityOwnership(identity, (token) => {
+  if (token !== reportToken) {
+    resetIfUnauthorized('login')
+  }
+})
+const unsubscribe = identity.subscribe(({ session }) => {
+  if (session.status === 'valid' && !session.identity.canModerate) {
+    resetIfUnauthorized('forbidden')
+  }
+})
 
 async function loadDetail() {
   if (loading.value || saving.value) {
@@ -40,23 +75,43 @@ async function loadDetail() {
   loading.value = true
   confirming.value = false
   detailError.value = ''
-  report.value = undefined
+  clearReport()
   access.value = { phase: 'checking' }
+  let loadedFor: string | undefined
   try {
     const data = await run((token) => {
       if (!reportId) {
         throw new ModerationError({ code: 'NOT_FOUND', retryable: false })
       }
+      loadedFor = token
       return moderation.detail(reportId, token)
     })
-    if (!unloaded && data) {
+    if (!unloaded && data && loadedFor && viewer.matches(loadedFor)
+      && data.reportId === reportId) {
+      const session = identity.currentSession()
+      if (session.status !== 'valid' || !session.identity.canModerate) {
+        access.value = { phase: 'forbidden' }
+        return
+      }
       if (data.state !== 'pending' || (attempt && attempt.revision !== data.targetRevision)) {
         attempt = undefined
         saveError.value = ''
         canRetrySave.value = true
       }
+      reportToken = loadedFor
       report.value = data
       missing.value = false
+      if (data.targetType === 'post' && data.postId && data.imageIds.length) {
+        images.setSource({
+          postId: data.postId,
+          imageIds: data.imageIds,
+          revision: data.targetRevision,
+          scope: { view: 'report', reportId, sessionToken: loadedFor },
+        })
+      }
+    }
+    else if (!unloaded && data) {
+      access.value = { phase: 'login' }
     }
   }
   catch (error) {
@@ -77,13 +132,25 @@ onLoad((options) => {
 })
 onShow(() => {
   layout.value = readWindowLayout()
-  void loadDetail()
+  if (images.show()) {
+    viewer.refresh()
+  }
+  else {
+    void loadDetail()
+  }
+})
+onHide(() => {
+  if (!images.hide()) {
+    images.leave()
+  }
 })
 onResize(() => {
   layout.value = readWindowLayout()
 })
 onUnload(() => {
   unloaded = true
+  viewer.dispose()
+  unsubscribe()
 })
 
 function askToTakeDown() {
@@ -109,13 +176,20 @@ async function takeDown() {
       return
     }
     if (result) {
-      report.value = { ...current, state: result.state, outcome: result.outcome }
+      if (current.targetType === 'post' && current.postId) {
+        images.leave()
+        removePublicPost(current.postId)
+        reload = true
+      }
+      if (report.value === current && viewer.matches(reportToken)) {
+        report.value = { ...current, state: result.state, outcome: result.outcome }
+      }
       confirming.value = false
       attempt = undefined
       notice.value = ''
     }
     else if (access.value.phase !== 'ready') {
-      report.value = undefined
+      clearReport()
       confirming.value = false
     }
   }
@@ -148,6 +222,7 @@ async function back() {
   if (saving.value || login.value) {
     return
   }
+  images.closePreview()
   try {
     await goBack('community')
   }
@@ -157,6 +232,7 @@ async function back() {
 }
 
 async function returnToList() {
+  images.closePreview()
   try {
     const pages = getCurrentPages()
     if (pages[pages.length - 2]?.route === 'pages/moderation/index') {
@@ -172,6 +248,7 @@ async function returnToList() {
 }
 
 async function returnToCommunity() {
+  images.closePreview()
   try {
     await selectTab('community')
   }
@@ -205,9 +282,10 @@ async function returnToCommunity() {
             <text v-if="report.title" class="moderation-detail__title">{{ report.title }}</text>
             <text class="moderation-detail__body" selectable>{{ report.body ?? (report.preview || '原内容已不可用。') }}</text>
           </view>
-          <view v-if="report.imageIds.length" class="moderation-detail__notice">
-            被举报帖子的图片暂不可用。
-          </view>
+          <template v-if="tiles.length">
+            <text class="moderation-detail__image-title">被举报帖子的图片</text>
+            <CommunityPostImages :tiles="tiles" evidence @open="images.open" @render-error="images.failedToRender" />
+          </template>
           <view v-if="notice" class="moderation-detail__notice" aria-live="polite">{{ notice }}</view>
           <button v-if="report.state === 'pending'" class="moderation-detail__action moderation-detail__action--danger" @tap="askToTakeDown">
             下架内容
@@ -311,6 +389,12 @@ async function returnToCommunity() {
   line-height: 1.7;
   color: var(--ps-color-muted);
   white-space: pre-wrap;
+}
+
+.moderation-detail__image-title {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
 }
 
 .moderation-detail__action {

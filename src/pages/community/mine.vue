@@ -8,6 +8,9 @@ import { describeAuthorReadError } from '../../features/community-author/client'
 import { authorStateLabels } from '../../features/community-author/contracts'
 import { authorAccount, canContinueTextPost } from '../../features/community-author/draft'
 import { authorDrafts, communityAuthor } from '../../features/community-author/runtime'
+import CommunityPostCover from '../../features/community-media/CommunityPostCover.vue'
+import CommunityPostImages from '../../features/community-media/CommunityPostImages.vue'
+import { useCommunityImageGroup } from '../../features/community-media/read-runtime'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
 import { categoryLabels, CommunityReadError, formatCommunityTime } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
@@ -20,6 +23,8 @@ import { readWindowLayout } from '../../platform/wechat/window-layout'
 definePageJson({ navigationBarTitleText: '我的发帖', disableScroll: true })
 
 const { identity } = cloudRuntime
+const images = useCommunityImageGroup()
+const { tiles } = images
 const layout = ref(readWindowLayout())
 const target = ref('')
 const view = ref<'loading' | 'ready' | 'login' | 'missing' | 'error'>('loading')
@@ -40,6 +45,7 @@ let pager: ReturnType<typeof createCommunityPager<AuthorPostSummary>> | undefine
 
 function clear() {
   version++
+  images.leave()
   token = undefined
   pager?.dispose()
   pager = undefined
@@ -82,6 +88,9 @@ async function load() {
       const post = await communityAuthor.myPost(postId, sessionToken)
       if (isCurrent()) {
         detail.value = post
+        if (post.state !== 'takenDown') {
+          images.setSource({ postId, revision: post.revision, imageIds: post.imageIds, scope: { view: 'mine', sessionToken } })
+        }
         mayContinue.value = canContinueTextPost(post) && !!authorDrafts.forPost(authorAccount(identity), postId, post.revision)
         view.value = 'ready'
       }
@@ -114,15 +123,22 @@ onLoad((options) => {
 onShow(() => {
   visible = true
   layout.value = readWindowLayout()
-  void load()
+  if (images.show()) {
+    viewer.refresh()
+  }
+  else {
+    void load()
+  }
 })
 onResize(() => {
   layout.value = readWindowLayout()
 })
 onHide(() => {
   visible = false
-  clear()
-  view.value = 'loading'
+  if (!images.hide()) {
+    clear()
+    view.value = 'loading'
+  }
 })
 onUnload(() => {
   visible = false
@@ -142,6 +158,7 @@ function issueLabel(issue: CloudIssueV1) {
 }
 
 async function navigate(path: 'pages/community/mine' | 'pages/community/detail' | 'pages/community/compose', query?: Record<string, string>) {
+  images.closePreview()
   try {
     await openPage({ path, query })
   }
@@ -174,6 +191,7 @@ function compose() {
 }
 
 async function back() {
+  images.closePreview()
   try {
     await goBack('community')
   }
@@ -210,6 +228,7 @@ async function back() {
             <text class="author-body">{{ content.body }}</text>
             <text v-if="topicNames.length" class="author-meta">{{ topicNames.join(' · ') }}</text>
             <text v-if="content.imageCount" class="author-meta">{{ content.imageCount }} 张图片</text>
+            <CommunityPostImages v-if="tiles.length" :tiles="tiles" @open="images.open" @render-error="images.failedToRender" />
             <view v-if="content.attachment" class="author-attachment">
               <text>{{ content.attachment.nodeLabel }}</text>
               <text class="author-meta">
@@ -239,18 +258,28 @@ async function back() {
             action="去发帖"
             @action="compose"
           />
-          <button
+          <view
             v-for="item in feed.items"
             :key="item.postId"
-            class="author-card author-row"
-            @tap="openPost(item.postId)"
+            class="author-card author-row-layout"
           >
-            <text class="author-state">{{ authorStateLabels[item.state] }}</text>
-            <text class="author-title">{{ item.title }}</text>
-            <text class="author-meta">
-              {{ formatCommunityTime(item.submittedAtMs) }}<text v-if="item.state !== 'takenDown' && item.imageCount"> · {{ item.imageCount }} 张图片</text>
-            </text>
-          </button>
+            <button class="author-row" @tap="openPost(item.postId)">
+              <text class="author-state">{{ authorStateLabels[item.state] }}</text>
+              <text class="author-title">{{ item.title }}</text>
+              <text class="author-meta">
+                {{ formatCommunityTime(item.submittedAtMs) }}<text v-if="item.state !== 'takenDown' && item.imageCount"> · {{ item.imageCount }} 张图片</text>
+              </text>
+            </button>
+            <CommunityPostCover
+              v-if="item.state !== 'takenDown' && item.imageCount"
+              :post-id="item.postId"
+              :image-id="item.coverImageId"
+              :revision="item.revision"
+              :count="item.imageCount"
+              mine
+              @open="openPost"
+            />
+          </view>
           <CommunityStatus v-if="feed.status === 'loading-more'" title="正在加载更多…" />
           <CommunityStatus v-else-if="feed.status === 'more-error'" title="暂时无法加载更多" :description="feedback" action="重试" @action="more" />
           <button v-else-if="feed.hasMore" class="community-more" @tap="more">
@@ -281,9 +310,20 @@ async function back() {
   border-radius: 12px;
 }
 
+.author-row-layout {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
 .author-row {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  color: var(--ps-color-text);
   text-align: left;
+  background: transparent;
 }
 
 .author-row::after {

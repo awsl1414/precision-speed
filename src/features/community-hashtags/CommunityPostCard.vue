@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import type { TopicPostSummary } from './public-client'
 import { computed } from 'wevu'
+import CommunityPostCover from '../community-media/CommunityPostCover.vue'
 import { categoryLabels, formatCommunityTime } from '../community/index'
 import CommunityTopicTags from './CommunityTopicTags.vue'
 
 const props = defineProps<{
   post: TopicPostSummary
-  coverUrl?: string
+  pauseCover?: boolean
+  coverRevision?: number
 }>()
 
 const emit = defineEmits<{
@@ -20,27 +22,32 @@ const replyLabel = computed(() => props.post.replyCount === 0 ? '暂无回复' :
 
 <template>
   <view class="community-post-card">
-    <button
-      class="community-post-card__entry"
-      hover-class="community-post-card__entry--pressed"
-      @tap="emit('open', post.postId)"
-    >
-      <text class="community-post-card__category">{{ categoryLabels[post.category] }}</text>
-      <view class="community-post-card__body">
+    <view class="community-post-card__row">
+      <button
+        class="community-post-card__entry"
+        hover-class="community-post-card__entry--pressed"
+        @tap="emit('open', post.postId)"
+      >
+        <text class="community-post-card__category">{{ categoryLabels[post.category] }}</text>
         <view class="community-post-card__copy">
           <text class="community-post-card__title">{{ post.title }}</text>
           <text class="community-post-card__excerpt">{{ post.excerpt }}</text>
         </view>
-        <view v-if="post.imageCount" class="community-post-card__media">
-          <image v-if="coverUrl" class="community-post-card__cover" :src="coverUrl" mode="aspectFill" lazy-load />
-          <text class="community-post-card__image-count">{{ post.imageCount }} 张</text>
+        <view class="community-post-card__meta">
+          <text class="community-post-card__author">{{ post.nickname }} · {{ publishedAt }}</text>
+          <text class="community-post-card__replies">{{ replyLabel }}</text>
         </view>
-      </view>
-      <view class="community-post-card__meta">
-        <text class="community-post-card__author">{{ post.nickname }} · {{ publishedAt }}</text>
-        <text class="community-post-card__replies">{{ replyLabel }}</text>
-      </view>
-    </button>
+      </button>
+      <CommunityPostCover
+        v-if="post.imageCount"
+        :post-id="post.postId"
+        :image-id="post.coverImageId"
+        :count="post.imageCount"
+        :revision="coverRevision"
+        :paused="pauseCover"
+        @open="emit('open', $event)"
+      />
+    </view>
     <CommunityTopicTags :topics="post.topics" :more-topics="post.moreTopics" @select="emit('topic', $event)" />
   </view>
 </template>
@@ -54,7 +61,8 @@ const replyLabel = computed(() => props.post.replyCount === 0 ? '暂无回复' :
 .community-post-card__entry {
   box-sizing: border-box;
   display: block;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   min-height: 44px;
   padding: 0;
   margin: 0;
@@ -84,16 +92,14 @@ const replyLabel = computed(() => props.post.replyCount === 0 ? '暂无回复' :
   border-radius: 4px;
 }
 
-.community-post-card__body {
+.community-post-card__row {
   display: flex;
   gap: 12px;
   align-items: center;
-  margin-top: 6px;
 }
 
 .community-post-card__copy {
-  flex: 1;
-  min-width: 0;
+  margin-top: 6px;
 }
 
 .community-post-card__title,
@@ -112,36 +118,6 @@ const replyLabel = computed(() => props.post.replyCount === 0 ? '暂无回复' :
   margin-top: 4px;
   font-size: 13px;
   color: var(--ps-color-muted);
-}
-
-.community-post-card__media {
-  position: relative;
-  flex: none;
-  overflow: hidden;
-  background: var(--ps-color-neutral);
-  border-radius: 8px;
-}
-
-.community-post-card__cover {
-  display: block;
-  width: 68px;
-  height: 68px;
-}
-
-.community-post-card__image-count {
-  display: block;
-  padding: 2px 6px;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--ps-color-muted);
-  background: var(--ps-color-neutral);
-}
-
-.community-post-card__cover + .community-post-card__image-count {
-  position: absolute;
-  right: 3px;
-  bottom: 3px;
-  border-radius: 4px;
 }
 
 .community-post-card__meta {

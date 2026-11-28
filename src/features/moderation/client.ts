@@ -1,6 +1,7 @@
 import type { CloudFailureV1, CloudMutationV1, CloudPageV1 } from '../../../shared/cloud/index.ts'
 import type { ModerationDataByOperation, ModerationInputByOperation, ModerationRequestV1, ReportDetail, ReportItem } from '../../../shared/cloud/moderation.ts'
 import type { createWechatCloud } from '../../platform/wechat/cloud.ts'
+import { isCommunityImageId, isCommunityImageIds } from '../community-media/image-projection.ts'
 import { CommunityReadError } from '../community/index.ts'
 
 const itemFields = ['reportId', 'targetType', 'preview', 'reason', 'reportedAtMs', 'state', 'outcome']
@@ -64,8 +65,8 @@ function isReportDetail(value: unknown): value is ReportDetail {
     && (category === undefined || (value.targetType === 'post' && (category === 'networkExperience' || category === 'broadbandPlan')))
     && (title === undefined || (value.targetType === 'post' && typeof title === 'string'))
     && (body === undefined || typeof body === 'string')
-    && Array.isArray(imageIds) && imageIds.length <= 9 && Array.from(imageIds).every(isId)
-    && (imageIds.length === 0 || (value.targetType === 'post' && !!postId && new Set(imageIds).size === imageIds.length))
+    && isCommunityImageIds(imageIds)
+    && (imageIds.length === 0 || (value.targetType === 'post' && isCommunityImageId(postId) && isCommunityImageId(value.reportId)))
 }
 
 export function createModerationClient(call: ReturnType<typeof createWechatCloud>['call']) {

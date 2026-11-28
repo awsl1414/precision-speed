@@ -8,6 +8,7 @@ import { createTopicFeed, filterTopicPosts } from '../../features/community-hash
 import { topicIdFromRoute } from '../../features/community-hashtags/topic-routing'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
 import { categoryLabels, describeReadError } from '../../features/community/index'
+import { useRemovedPublicPosts } from '../../features/community/remove-public-post'
 import { goBack, openPage } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
@@ -22,9 +23,11 @@ const filters: { key: TopicFeedFilter, label: string }[] = [
 const layout = ref(readWindowLayout())
 const selected = ref<TopicFeedFilter>('all')
 const feed = ref<TopicFeedState>({ status: 'loading', topic: null, items: [], hasMore: false })
+const coverRevision = ref(0)
 const errorDescription = ref('')
 const composing = ref(false)
-const visiblePosts = computed(() => filterTopicPosts(feed.value.items, selected.value))
+const removed = useRemovedPublicPosts()
+const visiblePosts = computed(() => filterTopicPosts(feed.value.items, selected.value).filter(post => !removed.value.has(post.postId)))
 const title = computed(() => feed.value.topic ? `#${feed.value.topic.name}` : '话题')
 const countLabel = computed(() => feed.value.status === 'first-error'
   ? '暂时无法获取帖子数'
@@ -32,6 +35,9 @@ const countLabel = computed(() => feed.value.status === 'first-error'
 const hasPublicPosts = computed(() => (feed.value.topic?.publicPostCount ?? 0) > 0)
 
 const pager = createTopicFeed(readCommunityTopicPosts, (state, error) => {
+  if (state.status === 'loading' || state.status === 'refreshing') {
+    coverRevision.value++
+  }
   feed.value = state
   errorDescription.value = describeReadError(error, '你可以重新加载这个话题。')
 })
@@ -179,6 +185,8 @@ async function back() {
           v-for="post in visiblePosts"
           :key="post.postId"
           :post="post"
+          :cover-revision="coverRevision"
+          :pause-cover="feed.status === 'refreshing' || feed.status === 'first-error'"
           @open="openPost"
           @topic="openTopic"
         />

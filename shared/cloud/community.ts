@@ -1,3 +1,4 @@
+import type { AuthorScoreAttachment } from './community-author.ts'
 import type { CloudMutationV1, CloudPageV1, CloudRequestV1, CloudResponseV1 } from './index.ts'
 import type { TopicReference, TopicSubmission } from './topics.ts'
 
@@ -27,7 +28,8 @@ interface PostSummaryData {
   replyCount: number
   topics: readonly TopicReference[]
   moreTopics: false | number
-  imageCount: 0
+  imageCount: number
+  coverImageId?: string
   mine?: true
 }
 
@@ -51,7 +53,7 @@ export interface CommunityInputByOperation {
 
 export interface CommunityDataByOperation {
   'community.list': CloudPageV1<PostSummaryData>
-  'community.post': PostSummaryData & { body: string, imageIds: readonly [], revision: number }
+  'community.post': PostSummaryData & { body: string, imageIds: readonly string[], revision: number, attachment?: AuthorScoreAttachment }
   'community.replies': CloudPageV1<ReplyData>
   'community.submitPost': { postId: string, revision: number, state: 'published', submittedAtMs: number, publishedAtMs: number }
   'community.createReply': { reply: ReplyData, replyCount: number }
