@@ -2,6 +2,7 @@ import type { MediaStore } from '../../server/modules/community-media/index.ts'
 import type { PostRecord } from '../../server/modules/community/contracts.ts'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+// eslint-disable-next-line test/no-import-node-test -- 审核事务契约须在云函数目标版本的 Node.js 上直接复验。
 import test from 'node:test'
 import { cloudbaseCommunityTransaction } from '../../server/adapters/cloudbase/business/community-store.ts'
 import { objectState, storageKey } from '../../server/adapters/cloudbase/business/media-records.ts'
