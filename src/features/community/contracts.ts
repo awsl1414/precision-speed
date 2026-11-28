@@ -37,6 +37,6 @@ export interface ReplyItem {
 
 export interface CommunityClient {
   list: (input?: PageInput & { category?: CommunityCategory }) => Promise<CloudPageV1<PostSummary>>
-  post: (input: { postId: string }) => Promise<PostDetail>
-  replies: (input: PageInput & { postId: string }) => Promise<CloudPageV1<ReplyItem>>
+  post: (input: { postId: string }, sessionToken?: string) => Promise<PostDetail>
+  replies: (input: PageInput & { postId: string }, sessionToken?: string) => Promise<CloudPageV1<ReplyItem>>
 }

@@ -16,7 +16,7 @@ export class CommunityReadError extends Error {
 
 const summaryFields = ['postId', 'category', 'title', 'excerpt', 'nickname', 'publishedAtMs', 'replyCount', 'topics', 'moreTopics', 'imageCount']
 
-function hasFields(value: unknown, required: string[], optional: string[] = []): value is Record<string, unknown> {
+export function hasFields(value: unknown, required: string[], optional: string[] = []): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false
   }
@@ -24,15 +24,15 @@ function hasFields(value: unknown, required: string[], optional: string[] = []):
   return required.every(key => keys.includes(key)) && keys.every(key => required.includes(key) || optional.includes(key))
 }
 
-function isText(value: unknown): value is string {
+export function isText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-function isInteger(value: unknown): value is number {
+export function isInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
-function isTimestamp(value: unknown): value is number {
+export function isTimestamp(value: unknown): value is number {
   return isInteger(value) && value <= 8_640_000_000_000_000
 }
 
@@ -70,7 +70,7 @@ function isDetail(value: unknown): value is PostDetail {
     && isInteger(value.revision) && value.revision > 0
 }
 
-function isReply(value: unknown): value is ReplyItem {
+export function isReply(value: unknown): value is ReplyItem {
   return hasFields(value, ['replyId', 'nickname', 'body', 'publishedAtMs'], ['mine'])
     && isText(value.replyId)
     && isText(value.nickname)
@@ -98,8 +98,9 @@ export function createCommunityClient(call: ReturnType<typeof createWechatCloud>
     op: `community.${keyof CommunityClient}`,
     input: CloudRequestV1['input'],
     validate: (value: unknown) => value is Data,
+    sessionToken?: string,
   ): Promise<Data> {
-    const response = await call({ v: 1, op, input }, validate)
+    const response = await call({ v: 1, op, input, ...(sessionToken ? { sessionToken } : {}) }, validate)
     if (!response.ok) {
       throw new CommunityReadError(response.error.code)
     }
@@ -118,16 +119,16 @@ export function createCommunityClient(call: ReturnType<typeof createWechatCloud>
           && (category === undefined || value.items.every(item => item.category === category))
       })
     },
-    post({ postId }) {
-      return read('community.post', { postId }, (value): value is PostDetail => isDetail(value) && value.postId === postId)
+    post({ postId }, sessionToken) {
+      return read('community.post', { postId }, (value): value is PostDetail => isDetail(value) && value.postId === postId, sessionToken)
     },
-    replies({ postId, cursor, limit }) {
+    replies({ postId, cursor, limit }, sessionToken) {
       const input = {
         postId,
         ...(cursor === undefined ? {} : { cursor }),
         ...(limit === undefined ? {} : { limit }),
       }
-      return read('community.replies', input, (value): value is CloudPageV1<ReplyItem> => isPage(value, isReply, limit ?? 20))
+      return read('community.replies', input, (value): value is CloudPageV1<ReplyItem> => isPage(value, isReply, limit ?? 20), sessionToken)
     },
   }
 }

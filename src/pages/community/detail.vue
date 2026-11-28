@@ -1,71 +1,140 @@
 <script setup lang="ts">
 import type { PostDetail, ReplyItem } from '../../features/community/index'
 import type { CommunityPageState } from '../../features/community/pager'
-import { onLoad, onResize, onShow, onUnload, ref } from 'wevu'
+import type { IdentityPrompt } from '../../features/identity/index'
+import { computed, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
+import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
 import BottomActionBar from '../../components/BottomActionBar.vue'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
 import { categoryLabels, describeReadError, formatCommunityTime, isMissingPost } from '../../features/community/index'
+import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
-import { community } from '../../features/community/runtime'
-import { goBack, selectTab, tabPaths } from '../../platform/wechat/navigation'
+import { community, createCommunityConfirmation } from '../../features/community/runtime'
+import { textLimits, validateReplyDraft } from '../../features/community/text-draft'
+import { communityCommand } from '../../features/community/write'
+import IdentityLogin from '../../features/identity/IdentityLogin.vue'
+import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
+import { goBack, selectTab, syncTabBar, tabPaths } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
 definePageJson({ navigationBarTitleText: '帖子详情', disableScroll: true })
 
+type Deletion
+  = { kind: 'post', key: string, command: ReturnType<typeof communityCommand<'community.deletePost'>> }
+    | { kind: 'reply', key: string, command: ReturnType<typeof communityCommand<'community.deleteReply'>> }
+
+const { identity } = cloudRuntime
 const layout = ref(readWindowLayout())
 const post = ref<PostDetail | null>(null)
 const postStatus = ref<'loading' | 'ready' | 'error' | 'missing'>('loading')
 const postError = ref('')
 const replies = ref<CommunityPageState<ReplyItem>>({ items: [], status: 'loading', hasMore: false })
 const replyError = ref('')
+const ownershipAvailable = ref(false)
+const replyOpen = ref(false)
+const replyDraft = ref('')
+const replyFeedback = ref('')
+const replyRetryOriginal = ref(false)
+const replyExpired = ref(false)
+const replyRejected = ref(false)
+const deleteKind = ref<Deletion['kind'] | ''>('')
+const deleteFeedback = ref('')
+const deleteBlocked = ref(false)
+const busy = ref(false)
+const prompt = ref<IdentityPrompt | null>(null)
+
+const canDeletePost = computed(() => ownershipAvailable.value && post.value?.mine === true)
+const deleteTitle = computed(() => deleteKind.value === 'post' ? '删除帖子？' : '删除回复？')
+const deleteDescription = computed(() => deleteKind.value === 'post'
+  ? '删除后，帖子与所属回复将从社区移除。'
+  : '删除后，这条回复将从帖子中移除。')
+
 let postId = ''
 let unloaded = false
+let readVersion = 0
+let pager: ReturnType<typeof createCommunityPager<ReplyItem>> | undefined
+let replyCommand: ReturnType<typeof communityCommand<'community.createReply'>> | undefined
+let deletion: Deletion | undefined
+const pendingDeletions = new Map<string, Deletion>()
+
+const confirmation = createCommunityConfirmation((state) => {
+  busy.value = state.busy
+  prompt.value = state.prompt
+  syncTabBar(replyOpen.value || !!deleteKind.value)
+})
 
 function markMissing() {
+  readVersion++
+  pager?.dispose()
   post.value = null
+  ownershipAvailable.value = false
   postStatus.value = 'missing'
 }
 
-const pager = createCommunityPager(
-  cursor => community.replies({ postId, cursor }),
-  item => item.replyId,
-  (state, error) => {
-    if (isMissingPost(error)) {
-      markMissing()
-      return
-    }
-    replies.value = state
-    replyError.value = describeReadError(error, '请稍后重试。')
-  },
-)
-
-async function loadPost() {
+async function loadForViewer(sessionToken: string | undefined, keepContent = false) {
   if (!postId.trim()) {
     markMissing()
     return
   }
-  postStatus.value = 'loading'
+
+  const version = ++readVersion
+  pager?.dispose()
+  if (!keepContent) {
+    postStatus.value = 'loading'
+    ownershipAvailable.value = false
+  }
   try {
-    const detail = await community.post({ postId })
-    if (!unloaded) {
-      post.value = detail
-      postStatus.value = 'ready'
-      void pager.reset()
+    const detail = await community.post({ postId }, sessionToken)
+    if (unloaded || version !== readVersion) {
+      return
     }
+    const ownScope = sessionToken !== undefined && identity.currentCredential()?.sessionToken === sessionToken
+    if (version !== readVersion) {
+      return
+    }
+    post.value = detail
+    postStatus.value = 'ready'
+    ownershipAvailable.value = ownScope
+
+    pager = createCommunityPager(
+      cursor => community.replies({ postId, cursor }, sessionToken),
+      item => item.replyId,
+      (state, error) => {
+        if (isMissingPost(error)) {
+          markMissing()
+          return
+        }
+        replies.value = state
+        replyError.value = describeReadError(error, '请稍后重试。')
+      },
+    )
+    void pager.reset()
   }
   catch (error) {
-    if (unloaded) {
+    if (unloaded || version !== readVersion) {
       return
     }
     if (isMissingPost(error)) {
       markMissing()
     }
     else {
+      ownershipAvailable.value = false
       postError.value = describeReadError(error, '请稍后重试。')
       postStatus.value = 'error'
     }
   }
+}
+
+const viewer = bindCommunityOwnership(identity, (sessionToken) => {
+  ownershipAvailable.value = false
+  if (!unloaded && postId && postStatus.value !== 'missing') {
+    void loadForViewer(sessionToken)
+  }
+})
+
+function loadPost(keepContent = false) {
+  return loadForViewer(viewer.token(), keepContent)
 }
 
 onLoad((options) => {
@@ -74,17 +143,20 @@ onLoad((options) => {
 })
 onShow(() => {
   layout.value = readWindowLayout()
+  viewer.refresh()
 })
 onResize(() => {
   layout.value = readWindowLayout()
 })
 onUnload(() => {
   unloaded = true
-  pager.dispose()
+  confirmation.dispose()
+  viewer.dispose()
+  pager?.dispose()
 })
 
 function retryReplies() {
-  void pager.refresh()
+  void pager?.refresh()
 }
 
 function retryPost() {
@@ -94,7 +166,7 @@ function retryPost() {
 }
 
 function loadMore() {
-  void pager.loadMore()
+  void pager?.loadMore()
 }
 
 function reachBottom() {
@@ -103,7 +175,164 @@ function reachBottom() {
   }
 }
 
+function openReply() {
+  if (postStatus.value === 'ready' && !deleteKind.value && !busy.value) {
+    replyOpen.value = true
+    syncTabBar(true)
+  }
+}
+
+function editReply(event: { detail: { value: string } }) {
+  if (!busy.value && !replyRetryOriginal.value) {
+    replyDraft.value = event.detail.value
+    replyFeedback.value = ''
+  }
+}
+
+function closeReply() {
+  if (!busy.value) {
+    replyOpen.value = false
+    syncTabBar()
+  }
+}
+
+async function sendReply() {
+  if (!replyOpen.value || !post.value || postStatus.value !== 'ready' || busy.value || replyExpired.value) {
+    return
+  }
+
+  const result = validateReplyDraft(postId, replyDraft.value)
+  if ('error' in result) {
+    replyFeedback.value = result.error
+    return
+  }
+  if (replyCommand?.input.body !== result.input.body) {
+    replyRejected.value = false
+    replyCommand = communityCommand('community.createReply', result.input)
+  }
+  if (replyRejected.value) {
+    replyFeedback.value = '请先修改未通过审核的回复。'
+    return
+  }
+
+  const command = replyCommand
+  const outcome = await confirmation.confirm(command)
+  if (outcome.status === 'saved') {
+    replyDraft.value = ''
+    replyFeedback.value = ''
+    replyRetryOriginal.value = false
+    replyCommand = undefined
+    closeReply()
+    if (post.value) {
+      post.value = { ...post.value, replyCount: outcome.data.replyCount }
+    }
+    wx.showToast({ title: '回复已发送', icon: 'none' })
+    void loadPost(true)
+  }
+  if (outcome.status === 'failed') {
+    replyFeedback.value = outcome.message
+    replyRetryOriginal.value = command.attempt?.uncertain === true
+    replyExpired.value = outcome.error?.code === 'REQUEST_EXPIRED' || outcome.error?.code === 'CONFLICT'
+    replyRejected.value = outcome.error?.code === 'CONTENT_REJECTED'
+    if (outcome.error?.code === 'NOT_FOUND') {
+      void loadPost(true)
+    }
+  }
+}
+
+function ownsContent(sessionToken: string | undefined): boolean {
+  return ownershipAvailable.value && viewer.matches(sessionToken)
+}
+
+function openDelete(target: Deletion) {
+  deletion = target
+  deleteKind.value = target.kind
+  deleteFeedback.value = ''
+  deleteBlocked.value = false
+  syncTabBar(true)
+}
+
+function offerDeletePost() {
+  const current = post.value
+  if (current?.mine && ownsContent(identity.currentCredential()?.sessionToken) && !replyOpen.value && !deleteKind.value && !busy.value) {
+    const key = `post:${current.postId}:${current.revision}`
+    openDelete(pendingDeletions.get(key) ?? {
+      kind: 'post',
+      key,
+      command: communityCommand('community.deletePost', { postId: current.postId, expectedRevision: current.revision }),
+    })
+  }
+}
+
+function offerDeleteReply(reply: ReplyItem) {
+  if (reply.mine && ownsContent(identity.currentCredential()?.sessionToken) && !replyOpen.value && !deleteKind.value && !busy.value) {
+    const key = `reply:${reply.replyId}`
+    openDelete(pendingDeletions.get(key) ?? {
+      kind: 'reply',
+      key,
+      command: communityCommand('community.deleteReply', { replyId: reply.replyId }),
+    })
+  }
+}
+
+function closeDelete() {
+  if (!busy.value) {
+    deletion = undefined
+    deleteKind.value = ''
+    syncTabBar()
+  }
+}
+
+async function deleteContent() {
+  const target = deletion
+  if (!target || !deleteKind.value || deleteBlocked.value || busy.value) {
+    return
+  }
+  const authorize = (token: string) => {
+    if (!ownsContent(token) || postStatus.value !== 'ready') {
+      return '暂时无法确认内容归属，请稍后重试。'
+    }
+    if (target.kind === 'post' && (!post.value?.mine || post.value.revision !== target.command.input.expectedRevision)) {
+      return '帖子状态或归属已变化，请返回查看最新状态。'
+    }
+    if (target.kind === 'reply' && !replies.value.items.some(item => item.replyId === target.command.input.replyId && item.mine)) {
+      return '暂时无法确认回复归属，请返回查看最新状态。'
+    }
+  }
+
+  const outcome = await confirmation.confirm(target.command, authorize)
+  if (outcome.status === 'saved') {
+    pendingDeletions.delete(target.key)
+    closeDelete()
+    wx.showToast({ title: target.kind === 'post' ? '帖子已删除' : '回复已删除', icon: 'none' })
+    if (target.kind === 'post') {
+      markMissing()
+    }
+    else {
+      const { replyId } = target.command.input
+      replies.value = { ...replies.value, items: replies.value.items.filter(reply => reply.replyId !== replyId) }
+      void loadPost(true)
+    }
+  }
+  if (outcome.status === 'failed') {
+    deleteFeedback.value = outcome.message
+    if (outcome.error?.code === 'CONFLICT' || outcome.error?.code === 'NOT_FOUND' || outcome.error?.code === 'REQUEST_EXPIRED') {
+      deleteBlocked.value = true
+      void loadPost(true)
+    }
+    if (target.command.attempt?.uncertain && !deleteBlocked.value) {
+      pendingDeletions.set(target.key, target)
+    }
+    else {
+      pendingDeletions.delete(target.key)
+    }
+  }
+}
+
 async function back() {
+  if (busy.value) {
+    return
+  }
   try {
     const pages = getCurrentPages()
     if (postStatus.value === 'missing' && pages[pages.length - 2]?.route !== tabPaths.community) {
@@ -147,7 +376,11 @@ async function back() {
           <view class="community-detail__heading">
             <text class="community-detail__category">{{ categoryLabels[post.category] }}</text>
             <text class="community-detail__title">{{ post.title }}</text>
-            <text class="community-detail__meta">{{ post.nickname }} · {{ formatCommunityTime(post.publishedAtMs) }}</text>
+            <view class="community-detail__byline">
+              <text class="community-detail__meta">{{ post.nickname }} · {{ formatCommunityTime(post.publishedAtMs) }}</text>
+              <text v-if="canDeletePost" class="community-detail__mine">本人</text>
+              <button v-if="canDeletePost" class="community-detail__delete" @tap="offerDeletePost">删除帖子</button>
+            </view>
           </view>
           <text class="community-detail__body">{{ post.body }}</text>
 
@@ -161,7 +394,17 @@ async function back() {
             title="暂无回复"
           />
           <view v-for="reply in replies.items" :key="reply.replyId" class="community-reply">
-            <text class="community-detail__meta">{{ reply.nickname }} · {{ formatCommunityTime(reply.publishedAtMs) }}</text>
+            <view class="community-detail__byline">
+              <text class="community-detail__meta">{{ reply.nickname }} · {{ formatCommunityTime(reply.publishedAtMs) }}</text>
+              <text v-if="ownershipAvailable && reply.mine" class="community-detail__mine">本人</text>
+              <button
+                v-if="ownershipAvailable && reply.mine"
+                class="community-detail__delete"
+                @tap="offerDeleteReply(reply)"
+              >
+                删除回复
+              </button>
+            </view>
             <text class="community-detail__body community-reply__body">{{ reply.body }}</text>
           </view>
 
@@ -187,11 +430,59 @@ async function back() {
       </view>
     </scroll-view>
 
-    <BottomActionBar v-if="post" fixed :bottom-inset="layout.bottomInset">
-      <button class="community-primary community-write-reply" disabled>
-        写回复（暂未开放）
+    <BottomActionBar v-if="postStatus === 'ready'" fixed :bottom-inset="layout.bottomInset">
+      <button class="community-primary community-write-reply" @tap="openReply">
+        写回复
       </button>
     </BottomActionBar>
+
+    <ActionOverlay
+      :open="replyOpen"
+      kind="sheet"
+      title="写回复"
+      :busy="busy"
+      :covered="!!prompt"
+      :bottom-inset="layout.bottomInset"
+      :close-on-backdrop="false"
+      close-label="返回帖子"
+      :confirm-label="busy ? '处理中…' : '发送回复'"
+      :confirm-disabled="replyExpired || postStatus !== 'ready'"
+      @close="closeReply"
+      @confirm="sendReply"
+    >
+      <textarea
+        class="community-reply__input"
+        aria-label="回复正文"
+        placeholder="写下你的回复"
+        :value="replyDraft"
+        :maxlength="-1"
+        :disabled="busy || !!prompt || replyRetryOriginal"
+        :show-confirm-bar="false"
+        @input="editReply"
+      />
+      <text class="community-reply__hint">最多 {{ textLimits.reply }} 字</text>
+      <text v-if="replyFeedback" class="community-write-error" role="alert">{{ replyFeedback }}</text>
+      <text v-else-if="postStatus === 'missing'" class="community-write-error" role="alert">帖子已不可用。</text>
+    </ActionOverlay>
+
+    <ActionOverlay
+      :open="!!deleteKind"
+      kind="dialog"
+      :title="deleteTitle"
+      :description="deleteDescription"
+      :busy="busy"
+      :covered="!!prompt"
+      :close-on-backdrop="false"
+      close-label="取消"
+      :confirm-label="busy ? '处理中…' : '确认删除'"
+      :confirm-disabled="deleteBlocked || postStatus === 'missing'"
+      confirm-tone="danger"
+      @close="closeDelete"
+      @confirm="deleteContent"
+    >
+      <text v-if="deleteFeedback" class="community-write-error" role="alert">{{ deleteFeedback }}</text>
+    </ActionOverlay>
+    <IdentityLogin :prompt="prompt" @login="confirmation.login" @cancel="confirmation.cancelLogin" />
   </view>
 </template>
 
@@ -255,10 +546,71 @@ async function back() {
   margin-top: 4px;
 }
 
-button.community-write-reply[disabled] {
+.community-write-reply {
   width: 100%;
   min-height: 49px;
-  color: var(--ps-color-muted);
+}
+
+.community-detail__byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 26px;
+}
+
+.community-detail__mine {
+  padding: 2px 6px;
+  margin-left: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ps-color-accent);
   background: var(--ps-color-accent-soft);
+  border-radius: 4px;
+}
+
+.community-detail__delete {
+  min-height: 44px;
+  padding: 0 10px;
+  margin: 0 -10px 0 auto;
+  font-size: 13px;
+  line-height: 44px;
+  color: var(--ps-color-alert);
+  background: transparent;
+}
+
+.community-detail__delete::after {
+  border: 0;
+}
+
+.community-reply__input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 116px;
+  padding: 10px 12px;
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--ps-color-text);
+  background: var(--ps-color-canvas);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 10px;
+}
+
+.community-reply__hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ps-color-muted);
+}
+
+.community-write-error {
+  display: block;
+  padding: 8px 10px;
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ps-color-alert);
+  background: var(--ps-color-alert-soft);
+  border-radius: 8px;
 }
 </style>
