@@ -151,16 +151,23 @@ it('以 STS 实际失效时间验证 40 分钟，只有覆盖该窗口才提交�
 })
 
 it('工作租约早于函数截止时中止 STS 及微信请求，超时后按既有工作接续处理', async () => {
+  const processingBudgetMs = 9000
+  const requestBudgetMs = 1100
   for (const stage of ['sts', 'wechat'] as const) {
     const t = setup()
     await t.submit({ only: png() })
-    t.f.advance(reviewWindowMs - 1100)
+    t.f.advance(reviewWindowMs - processingBudgetMs)
+    t.hooks.cos = ({ method, key }) => {
+      if (method === 'HEAD' && key.endsWith('/thumb')) {
+        t.f.advance(processingBudgetMs - requestBudgetMs)
+      }
+    }
     let aborted = false
     t.hooks[stage] = async ({ url, signal }) => {
       if (stage === 'sts' || url.pathname === imagePath) {
         signal.addEventListener('abort', () => {
           aborted = true
-          t.f.advance(1100)
+          t.f.advance(requestBudgetMs)
         }, { once: true })
         return aborts(signal)
       }
