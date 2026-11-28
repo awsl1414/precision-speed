@@ -1,0 +1,42 @@
+import type { CloudPageV1 } from '../../../shared/cloud/index.ts'
+
+export type CommunityCategory = 'networkExperience' | 'broadbandPlan'
+
+interface PageInput {
+  cursor?: string
+  limit?: number
+}
+
+export interface PostSummary {
+  postId: string
+  category: CommunityCategory
+  title: string
+  excerpt: string
+  nickname: string
+  publishedAtMs: number
+  replyCount: number
+  topics: readonly []
+  moreTopics: false
+  imageCount: 0
+  mine?: true
+}
+
+export interface PostDetail extends PostSummary {
+  body: string
+  imageIds: readonly []
+  revision: number
+}
+
+export interface ReplyItem {
+  replyId: string
+  nickname: string
+  body: string
+  publishedAtMs: number
+  mine?: true
+}
+
+export interface CommunityClient {
+  list: (input?: PageInput & { category?: CommunityCategory }) => Promise<CloudPageV1<PostSummary>>
+  post: (input: { postId: string }) => Promise<PostDetail>
+  replies: (input: PageInput & { postId: string }) => Promise<CloudPageV1<ReplyItem>>
+}
