@@ -780,6 +780,9 @@ async function openTopic(topicId: string) {
 }
 
 .community-write-reply {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 100%;
   min-height: 49px;
 }

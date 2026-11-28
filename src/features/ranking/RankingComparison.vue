@@ -197,6 +197,9 @@ const detail = computed(() => 'data' in props.state
 
 .ranking-comparison__action {
   box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: fit-content;
   min-width: 100px;
   max-width: 100%;
@@ -207,6 +210,7 @@ const detail = computed(() => 'data' in props.state
   font-weight: 600;
   line-height: 20px;
   color: var(--ps-color-accent);
+  text-align: center;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;
