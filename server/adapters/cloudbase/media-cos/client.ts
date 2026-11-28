@@ -91,8 +91,9 @@ export function createCosClient({
     readonly headers?: Record<string, string>
     readonly query?: Record<string, string>
     readonly deadlineMs?: number
+    readonly body?: RequestInit['body']
   } = {}) {
-    const { headers = {}, query = {}, deadlineMs = Number.MAX_SAFE_INTEGER } = input
+    const { headers = {}, query = {}, deadlineMs = Number.MAX_SAFE_INTEGER, body } = input
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= now()) {
       return unavailable()
     }
@@ -104,6 +105,7 @@ export function createCosClient({
     const authorization = sign(auth, method, key, keyTime(nowMs, expiresAtMs), headers, query)
     return send(url, {
       method,
+      body,
       headers: {
         ...headers,
         'accept-encoding': 'identity',

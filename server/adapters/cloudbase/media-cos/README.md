@@ -10,6 +10,7 @@
 | ----------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `precision_business`    | `createCosUploadStorage`      | staging 的 `PostObject`、`HeadObject` 和复制源 `GetObject`。sealed 的 `HeadObject` 和复制目标 `PutObject`，要求 `cos:x-cos-forbid-overwrite` 为 `true`。                       |
 | `precision_maintenance` | `createCosMaintenanceStorage` | 三个媒体前缀内的单对象 `DeleteObject`。桶级 `GetBucket` 的 `cos:prefix` 限定为 `community-media%2Fstaging%2F`、`community-media%2Fsealed%2F`、`community-media%2Fderived%2F`。 |
+| `precision_maintenance` | `createCosDerivationStorage`  | sealed 的 `GetObject`，`community-media/derived/*/full` 和 `community-media/derived/*/thumb` 的 `HeadObject` 与 `PutObject`。派生 `PutObject` 要求 `cos:x-cos-forbid-overwrite` 为 `true`、`cos:x-cos-acl` 为 `private`。 |
 | `precision_maintenance` | `createCosReviewReader`       | 审核专用临时角色凭证仅具净化大图（`community-media/derived/*/full`）的 `GetObject`。                                                                                           |
 | `precision_media_http`  | `createCosImageReader`        | 独立 CAM 凭据仅具 `community-media/derived/*` 的 `GetObject`。                                                                                                                 |
 
@@ -23,6 +24,32 @@
 - 巡检对每个前缀独立调用 `listObjects({ kind, limit, marker? })`，每页最多 50 条。按原值传递 `nextMarker` 至下页。将返回的 `keys` 交给 `observeUnregisteredObject`，包括空页在内依 `nextMarker` 判断是否结束。清理函数负责等待 24 小时并再次核验。 [COS List Objects](https://cloud.tencent.com/document/product/436/7734)
 - HTTP 网关每次先调用 `authorizeImageRead`。将其成功结果交给 `readSanitizedImage`，获得不超过 5 MiB 且 MIME 和字节数吻合的对象字节。读取故障按交付约定映射为 503。响应使用业务授权给出的 MIME 与 `Cache-Control: private, no-store`。审核调用只把 `signReviewGet` 返回的地址交给微信媒体审核。业务响应、监控和日志排除读图凭据、签名 URL 和 COS 原始错误。
 
+### 封存读与净化写
+
+维护工作者只传入 `beginDerivation` 返回的服务端租约。令租约覆盖一次函数执行，从事务返回后读取、净化和写入，再把确认后的元信息交给 `commitDerivation`。示例中的 `media`、`cosOptions` 和 `target` 由维护入口装配，`target` 指向已领取的帖子版本及图片。
+
+```ts
+import { createCosDerivationStorage } from './media-cos/index.ts'
+import { processCommunityImage } from './media-processing/index.ts'
+
+const storage = createCosDerivationStorage(cosOptions)
+const lease = await media.beginDerivation(target)
+if (lease) {
+  const input = await storage.readSealedImage(lease)
+  const variants = await processCommunityImage(input)
+  const metadata = await storage.writeSanitizedImages(lease, variants)
+  const committed = await media.commitDerivation(target, lease.attemptId, metadata)
+  if (committed) {
+    // 维护入口可用 lease.keys.full 和 metadata.full.contentDigest 继续审核。
+  }
+}
+```
+
+- 封存 GET 签入 `If-Match` 和 `Range: bytes=0-<认领字节数减一>`。`200` 要求无 `Content-Range`，`206` 要求 `Content-Range` 覆盖整个已认领对象。两者都核对原样强 ETag、`Content-Length` 和流的实际长度，上限为 20,000,000 字节。拒绝源变化、重定向、意外编码及版本标记。 [COS GET Object](https://cloud.tencent.com/document/product/436/7753)
+- 只写租约中已登记的 `/full` 和 `/thumb`。小图写入前先确认大图。PUT 签入 `Content-Length`、`Content-Type`、`Content-MD5`、`x-cos-meta-content-sha256`、私有 ACL 和防覆盖条件。COS 校验传输 MD5，HEAD 核对尺寸、类型、强 ETag 和按本地字节重算的 SHA-256。收到成功 PUT 回执时，HEAD 还带该 ETag 的 `If-Match`。 [COS PUT Object](https://cloud.tencent.com/document/product/436/7749) · [COS HEAD Object](https://cloud.tencent.com/document/product/436/7745) · [COS MD5 校验](https://intl.cloud.tencent.com/zh/document/product/436/32467)
+- 同租约重放应传同一份净化结果。收到 `409 FileAlreadyExists` 或 PUT 结果未知时，只有 HEAD 确认同一个登记键的元信息匹配才认作成功。结果未知且 HEAD 确认缺失时，原租约内可再发一次条件 PUT。冲突、核对失败及租约到期返回 `UNAVAILABLE`。部分成功或晚到的对象仍归原尝试的登记键，清理由已有租约和宽限处理。两个对象均确认且租约仍有效后才返回元信息，最终认领以 `commitDerivation` 的事务结果为准。
+- 派生角色对目标 PUT 附加 HTTPS、私有 ACL 和禁止覆盖条件，并拒绝非空 `x-cos-grant-*`。派生适配器只需要 sealed GET 及两个派生后缀的 HEAD 和 PUT。独立审核凭据的读权限继续限定在净化大图。 [COS 条件键示例](https://cloud.tencent.com/document/product/436/71307)
+
 ### 图片审核签发
 
 SCF 每次调用更新的运行角色 context 凭据只有三个字段，环境变量也没有配套的到期时间。审核签发使用专用 CAM 角色的 STS `AssumeRole` 凭据。将当次 context 中的 SecretId、SecretKey 和 SessionToken 一起用于认证 STS 调用。请求 `DurationSeconds: 3600`，将 SDK 返回的结果对象（HTTP JSON 中的 `Response`）传给 `readCosReviewCredentials`，把其中的 `ExpiredTime` 从 Unix 秒转为毫秒。可在剩余有效期足够时复用专用凭据。`createCosReviewReader` 要求实际到期时间覆盖签发后的完整 40 分钟，缺失或不足即签发失败。 [SCF 凭据更新](https://cloud.tencent.com/document/faq/583/9180) · [STS AssumeRole](https://cloud.tencent.com/document/api/1312/48197)
@@ -35,7 +62,7 @@ SCF 每次调用更新的运行角色 context 凭据只有三个字段，环境�
 
 适配器使用 Node.js ESM 和锁定的 `cos-nodejs-sdk-v5@3.0.0`。COS 请求签名与 XML 解析使用 SDK 公开接口，HTTP 使用 Node.js 原生 `fetch` 的请求时限和响应流，禁用重定向。纳入对应函数构建时，将 SDK 作为外部运行依赖，在各自部署包的清单和锁文件锁定该版本，随现有 Node 24 构建流程安装。 [COS 请求签名](https://cloud.tencent.com/document/api/436/7778) · [COS Node.js SDK](https://github.com/tencentyun/cos-nodejs-sdk-v5)
 
-从仓库根目录运行以下命令，`node24` 为 Node.js 24.11.1 可执行路径。本地用例在注入的 HTTP 传输层校验 SDK 签名、表单、条件重放、巡检分页与读图限制。
+从仓库根目录运行以下命令，`node24` 为 Node.js 24.11.1 可执行路径。本地用例在注入的 HTTP 传输层校验 SDK 签名、表单、条件重放、封存完整读取、净化写入竞态、巡检分页与读图限制。
 
 ```sh
 npm ci --prefix server/adapters/cloudbase/media-cos --ignore-scripts --registry=https://registry.npmjs.org

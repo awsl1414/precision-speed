@@ -1,11 +1,14 @@
-import type { CosOptions } from '../../server/adapters/cloudbase/media-cos/index.ts'
+import type { CosDerivationStorage, CosOptions } from '../../server/adapters/cloudbase/media-cos/index.ts'
 import type { UploadPolicyInput } from '../../server/modules/community-media/ports.ts'
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { createHash, createHmac } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 // eslint-disable-next-line test/no-import-node-test -- 与媒体业务契约一起在部署版本的 Node 上运行。
 import { test as it } from 'node:test'
-import { createCosImageReader, createCosMaintenanceStorage, createCosReviewReader, createCosUploadStorage } from '../../server/adapters/cloudbase/media-cos/index.ts'
+import { createCosDerivationStorage, createCosImageReader, createCosMaintenanceStorage, createCosReviewReader, createCosUploadStorage } from '../../server/adapters/cloudbase/media-cos/index.ts'
+import { mediaLimits } from '../../server/modules/community-media/index.ts'
 
 const now = 1_790_000_000_123
 const bucket = 'media-example-1250000000'
@@ -353,4 +356,395 @@ it('配置只接受标准桶名和地域，隔离写入与维护方法', () => {
   }
   assert.deepEqual(Object.keys(createCosUploadStorage(options())), ['signPost', 'head', 'copyIfMatch'])
   assert.deepEqual(Object.keys(createCosMaintenanceStorage(options())), ['deleteObject', 'listObjects'])
+})
+
+const lease = {
+  attemptId: 'attempt-1',
+  writeUntilMs: now + 4000,
+  sealed: { key: sealed, etag, sizeBytes: 3 },
+  keys: { full, thumb },
+} as const
+
+function derivative(text: string, mime: 'image/jpeg' | 'image/png' = 'image/png') {
+  const bytes = Buffer.from(text)
+  return { bytes, metadata: { mime, sizeBytes: bytes.length, contentDigest: createHash('sha256').update(bytes).digest('hex') } }
+}
+
+const variants = { full: derivative('sanitized-full'), thumb: derivative('sanitized-thumb', 'image/jpeg') }
+const metadata = { full: variants.full.metadata, thumb: variants.thumb.metadata }
+const unavailable = { code: 'UNAVAILABLE' }
+
+it('派生入口拒绝无临时凭据、越权键、弱 ETag 和无效租约', async () => {
+  let requests = 0
+  const settings = options(async () => {
+    requests++
+    return new Response(null, { status: 500 })
+  })
+  const storage = createCosDerivationStorage(settings)
+  for (const invalid of [
+    { ...lease, sealed: { ...lease.sealed, key: staging } },
+    { ...lease, sealed: { ...lease.sealed, key: 'community-media/sealed/%2e%2e' } },
+    { ...lease, sealed: { ...lease.sealed, etag: `W/${etag}` } },
+    { ...lease, sealed: { ...lease.sealed, etag: '*' } },
+    { ...lease, sealed: { ...lease.sealed, sizeBytes: mediaLimits.maxUploadBytes + 1 } },
+    { ...lease, sealed: { ...lease.sealed, sizeBytes: 0 } },
+    { ...lease, attemptId: 'unregistered' },
+    { ...lease, keys: { full: thumb, thumb: full } },
+    { ...lease, keys: { full, thumb: 'community-media/derived/other/thumb' } },
+    { ...lease, writeUntilMs: now },
+  ]) {
+    const input = invalid as Parameters<CosDerivationStorage['readSealedImage']>[0]
+    await assert.rejects(storage.readSealedImage(input), unavailable)
+    await assert.rejects(storage.writeSanitizedImages(input, variants), unavailable)
+  }
+  for (const credentials of [
+    () => { throw new Error('没有可用角色凭据') },
+    () => ({ ...role, sessionToken: undefined }),
+    () => ({ ...role, expiresAtMs: now }),
+  ]) {
+    const denied = createCosDerivationStorage({ ...settings, credentials })
+    await assert.rejects(denied.readSealedImage(lease), unavailable)
+    await assert.rejects(denied.writeSanitizedImages(lease, variants), unavailable)
+  }
+  assert.equal(requests, 0)
+})
+
+it('封存读签入强 ETag 和单一范围，接受覆盖整个对象的 200 或 206', async () => {
+  for (const [sizeBytes, status] of [[1, 206], [3, 200], [mediaLimits.maxUploadBytes, 206]]) {
+    const bytes = Buffer.alloc(sizeBytes, 0x42)
+    const storage = createCosDerivationStorage(options(async (input, init) => {
+      const { url, headers, auth } = verifyRequest(input, init)
+      assert.equal(init?.method, 'GET')
+      assert.equal(url.pathname, `/${sealed}`)
+      assert.equal(url.search, '')
+      assert.equal(headers.get('if-match'), etag)
+      assert.equal(headers.get('range'), `bytes=0-${sizeBytes - 1}`)
+      assert.equal(headers.get('accept-encoding'), 'identity')
+      assert.deepEqual(auth.get('q-header-list')?.split(';'), ['host', 'if-match', 'range'])
+      assert.equal(auth.get('q-key-time'), '1790000000;1790000004')
+      return new Response(bytes, {
+        status,
+        headers: {
+          'etag': etag,
+          'content-length': String(sizeBytes),
+          ...(status === 206 && { 'content-range': `bytes 0-${sizeBytes - 1}/${sizeBytes}` }),
+        },
+      })
+    }))
+    assert.deepEqual(await storage.readSealedImage({ ...lease, sealed: { ...lease.sealed, sizeBytes } }), bytes)
+  }
+})
+
+it('封存读拒绝源变化、重定向、编码、异常范围和缺失或矛盾的长度', async () => {
+  const headers = { 'etag': etag, 'content-length': '3' }
+  const cases: [number, Record<string, string>][] = [
+    [412, headers],
+    [302, { ...headers, location: 'https://example.invalid/' }],
+    [200, { ...headers, etag: '"changed"' }],
+    [200, { 'content-length': '3' }],
+    [200, { etag }],
+    [200, { ...headers, 'content-length': '3, 3' }],
+    [200, { ...headers, 'content-length': '4' }],
+    [200, { ...headers, 'content-encoding': 'gzip' }],
+    [200, { ...headers, 'transfer-encoding': 'chunked' }],
+    [200, { ...headers, 'x-cos-version-id': 'unexpected' }],
+    [200, { ...headers, 'content-range': 'bytes 0-2/3' }],
+    [206, headers],
+    [206, { ...headers, 'content-range': 'bytes 0-2/4' }],
+    [206, { ...headers, 'content-range': 'bytes 1-3/4' }],
+    [206, { ...headers, 'content-range': 'bytes 0-2/*' }],
+  ]
+  for (const [status, replyHeaders] of cases) {
+    let cancelled = false
+    const body = new ReadableStream({
+      pull: () => assert.fail('不应读取头部不匹配的响应'),
+      cancel: () => { cancelled = true },
+    }, { highWaterMark: 0 })
+    const storage = createCosDerivationStorage(options(async () => new Response(body, { status, headers: replyHeaders })))
+    await assert.rejects(storage.readSealedImage(lease), unavailable)
+    assert.ok(cancelled, `${status}: ${JSON.stringify(replyHeaders)}`)
+  }
+  const short = createCosDerivationStorage(options(async () => new Response('ab', { headers })))
+  await assert.rejects(short.readSealedImage(lease), unavailable)
+  let reads = 0
+  let cancelled = false
+  const oversized = new ReadableStream({
+    pull: (controller) => {
+      reads++
+      controller.enqueue(Buffer.from('ab'))
+    },
+    cancel: () => { cancelled = true },
+  }, { highWaterMark: 0 })
+  const storage = createCosDerivationStorage(options(async () => new Response(oversized, { headers })))
+  await assert.rejects(storage.readSealedImage(lease), unavailable)
+  assert.equal(reads, 2)
+  assert.ok(cancelled)
+})
+
+function derivationCos() {
+  const objects = new Map<string, { headers: Headers, bytes: Buffer }>()
+  const requests: string[] = []
+  const writes: string[] = []
+  function store(key: string, headers: Headers, bytes: Buffer) {
+    const etag = `"cos-${key.split('/').at(-1)}"`
+    const storedHeaders = new Headers({ etag })
+    for (const header of ['content-type', 'content-length', 'x-cos-meta-content-sha256']) {
+      storedHeaders.set(header, headers.get(header) ?? '')
+    }
+    objects.set(key, { headers: storedHeaders, bytes })
+    return new Response(null, { headers: { etag, 'content-length': '0' } })
+  }
+  function storage(aroundPut?: (key: string, put: () => Response) => Response | Promise<Response>, clock = () => now): CosDerivationStorage {
+    const send: typeof fetch = async (input, init) => {
+      const { url, auth, headers } = verifyRequest(input, init)
+      const key = url.pathname.slice(1)
+      assert.ok(key === full || key === thumb)
+      assert.equal(url.search, '')
+      requests.push(`${init?.method} ${key}`)
+      if (init?.method === 'HEAD') {
+        const stored = objects.get(key)
+        if (stored && headers.has('if-match')) {
+          assert.ok(auth.get('q-header-list')?.split(';').includes('if-match'))
+          if (headers.get('if-match') !== stored.headers.get('etag')) {
+            return new Response(null, { status: 412 })
+          }
+        }
+        return stored ? new Response(null, { headers: stored.headers }) : new Response(null, { status: 404 })
+      }
+      assert.equal(init?.method, 'PUT')
+      assert.equal(auth.get('q-key-time'), '1790000000;1790000004')
+      assert.ok(init.body instanceof Uint8Array)
+      const bytes = Buffer.from(init.body)
+      const expected = {
+        'content-length': String(bytes.length),
+        'content-type': key === full ? variants.full.metadata.mime : variants.thumb.metadata.mime,
+        'content-md5': createHash('md5').update(bytes).digest('base64'),
+        'x-cos-acl': 'private',
+        'x-cos-forbid-overwrite': 'true',
+        'x-cos-meta-content-sha256': createHash('sha256').update(bytes).digest('hex'),
+      }
+      for (const [name, value] of Object.entries(expected)) {
+        assert.equal(headers.get(name), value)
+        assert.ok(auth.get('q-header-list')?.split(';').includes(name))
+      }
+      const put = () => {
+        if (objects.has(key)) {
+          return xmlError('FileAlreadyExists', 409)
+        }
+        writes.push(key)
+        return store(key, headers, bytes)
+      }
+      return aroundPut ? await aroundPut(key, put) : put()
+    }
+    return createCosDerivationStorage({ ...options(send), now: clock })
+  }
+  return { objects, requests, storage, writes }
+}
+
+it('派生写按角色签发私有单次 PUT，HEAD 核对后返回两份提交元信息', async () => {
+  const cos = derivationCos()
+  const storage = cos.storage()
+  assert.deepEqual(await storage.writeSanitizedImages(lease, variants), metadata)
+  assert.deepEqual(cos.objects.get(full)?.bytes, variants.full.bytes)
+  assert.deepEqual(cos.objects.get(thumb)?.bytes, variants.thumb.bytes)
+  assert.deepEqual(cos.requests, [`PUT ${full}`, `HEAD ${full}`, `PUT ${thumb}`, `HEAD ${thumb}`])
+  assert.deepEqual(await storage.writeSanitizedImages(lease, variants), metadata)
+  assert.deepEqual(cos.writes, [full, thumb])
+  const exceeded = Buffer.alloc(mediaLimits.maxFullBytes + 1)
+  for (const invalid of [
+    { ...variants.thumb, bytes: exceeded, metadata: { ...metadata.thumb, sizeBytes: exceeded.length } },
+    { ...variants.thumb, metadata: { ...metadata.thumb, sizeBytes: 3 } },
+    { ...variants.thumb, metadata: { ...metadata.thumb, contentDigest: metadata.full.contentDigest } },
+    { ...variants.thumb, metadata: { ...metadata.thumb, mime: 'image/webp' as 'image/png' } },
+    derivative(''),
+  ]) {
+    await assert.rejects(storage.writeSanitizedImages(lease, { ...variants, thumb: invalid }), unavailable)
+  }
+  assert.equal(cos.requests.length, 8)
+})
+
+it('部分写入后，同租约并发重放和响应丢失只创建一份大图和缩略图', async () => {
+  const cos = derivationCos()
+  const partial = cos.storage((key, put) => key === full ? put() : new Response(null, { status: 503 }))
+  await assert.rejects(partial.writeSanitizedImages(lease, variants), unavailable)
+  assert.deepEqual(cos.writes, [full])
+  assert.deepEqual(cos.requests, [`PUT ${full}`, `HEAD ${full}`, `PUT ${thumb}`, `HEAD ${thumb}`, `PUT ${thumb}`, `HEAD ${thumb}`])
+  await assert.rejects(cos.storage().writeSanitizedImages(lease, { ...variants, full: derivative('different-full') }), unavailable)
+  assert.deepEqual(cos.requests.slice(6), [`PUT ${full}`, `HEAD ${full}`])
+
+  const competing = Promise.withResolvers<void>()
+  const first = cos.storage(async (key, put) => {
+    const response = put()
+    if (key === thumb) {
+      competing.resolve()
+      throw new Error('COS 写入后连接中断')
+    }
+    return response
+  })
+  const second = cos.storage(async (key, put) => {
+    if (key === thumb) {
+      await competing.promise
+    }
+    return put()
+  })
+  assert.deepEqual(await Promise.all([
+    first.writeSanitizedImages(lease, variants),
+    second.writeSanitizedImages(lease, variants),
+  ]), [metadata, metadata])
+  assert.deepEqual(cos.writes, [full, thumb])
+})
+
+it('结果未知后先 HEAD，尚未出现时重试仍受 COS 原子禁止覆盖保护', async () => {
+  const cos = derivationCos()
+  let latePut: (() => Response) | undefined
+  const storage = cos.storage((key, put) => {
+    if (key === thumb) {
+      return put()
+    }
+    if (!latePut) {
+      latePut = put
+      throw new Error('请求先超时，COS 随后才完成 PUT')
+    }
+    assert.equal(latePut().status, 200)
+    return put()
+  })
+  assert.deepEqual(await storage.writeSanitizedImages(lease, variants), metadata)
+  assert.deepEqual(cos.requests, [`PUT ${full}`, `HEAD ${full}`, `PUT ${full}`, `HEAD ${full}`, `PUT ${thumb}`, `HEAD ${thumb}`])
+  assert.deepEqual(cos.writes, [full, thumb])
+})
+
+it('已占目标的摘要、大小、类型或实体标识冲突时不返回元信息', async () => {
+  for (const [header, value] of [
+    ['x-cos-meta-content-sha256', '0'.repeat(64)],
+    ['content-length', '1'],
+    ['content-type', 'image/jpeg'],
+    ['etag', `W/${etag}`],
+    ['x-cos-version-id', 'versioned'],
+    ['content-encoding', 'gzip'],
+  ]) {
+    const cos = derivationCos()
+    const first = cos.storage((key, put) => key === full ? put() : new Response(null, { status: 403 }))
+    await assert.rejects(first.writeSanitizedImages(lease, variants), unavailable)
+    const stored = cos.objects.get(full)
+    assert.ok(stored)
+    stored.headers.set(header, value)
+    cos.requests.length = 0
+    await assert.rejects(cos.storage().writeSanitizedImages(lease, variants), unavailable)
+    assert.deepEqual(cos.writes, [full])
+    assert.deepEqual(cos.requests, [`PUT ${full}`, `HEAD ${full}`])
+  }
+
+  const cos = derivationCos()
+  const changed = cos.storage((key, put) => {
+    const response = put()
+    cos.objects.get(key)?.headers.set('etag', '"different-entity"')
+    return response
+  })
+  await assert.rejects(changed.writeSanitizedImages(lease, variants), unavailable)
+  assert.deepEqual(cos.requests, [`PUT ${full}`, `HEAD ${full}`])
+})
+
+it('过期租约拒收迟到的读写结果，已到 COS 的写入保留原登记键', async () => {
+  let time = now
+  const bytes = new ReadableStream({
+    pull: (controller) => {
+      time = lease.writeUntilMs
+      controller.enqueue(Buffer.from('abc'))
+      controller.close()
+    },
+  }, { highWaterMark: 0 })
+  const read = createCosDerivationStorage({
+    ...options(async () => new Response(bytes, { headers: { 'etag': etag, 'content-length': '3' } })),
+    now: () => time,
+  })
+  await assert.rejects(read.readSealedImage(lease), unavailable)
+  assert.equal(time, lease.writeUntilMs)
+
+  time = now
+  const cos = derivationCos()
+  const late = Promise.withResolvers<Response>()
+  const storage = cos.storage((key, put) => {
+    assert.equal(key, full)
+    time = lease.writeUntilMs
+    late.resolve(put())
+    throw new Error('COS 在租约过期时完成写入，调用方已超时')
+  }, () => time)
+  await assert.rejects(storage.writeSanitizedImages(lease, variants), unavailable)
+  assert.equal((await late.promise).status, 200)
+  await assert.rejects(storage.writeSanitizedImages(lease, variants), unavailable)
+  assert.deepEqual(cos.requests, [`PUT ${full}`])
+  assert.deepEqual(cos.writes, [full])
+})
+
+it('Node 原生 fetch 向环回替身发送精确请求体，拒绝跟随封存重定向', async (context) => {
+  const requests: string[] = []
+  let redirect = false
+  const objects = new Map<string, { body: Buffer, headers: Record<string, string> }>()
+  const server = createServer(async (req, res) => {
+    const path = req.url ?? ''
+    requests.push(`${req.method} ${path}`)
+    if (req.method === 'GET' && path === `/${sealed}`) {
+      if (redirect) {
+        res.writeHead(302, { location: '/redirected' }).end()
+        return
+      }
+      const encodings = req.headers['accept-encoding']?.split(',').map(value => value.trim())
+      if (req.headers['if-match'] !== etag || req.headers.range !== 'bytes=0-2' || !encodings?.every(value => value === 'identity')) {
+        res.writeHead(412).end()
+        return
+      }
+      res.writeHead(206, { 'etag': etag, 'content-length': '3', 'content-range': 'bytes 0-2/3' }).end('abc')
+      return
+    }
+    if (req.method === 'PUT' && (path === `/${full}` || path === `/${thumb}`)) {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) {
+        chunks.push(chunk)
+      }
+      const body = Buffer.concat(chunks)
+      const expected = path === `/${full}` ? variants.full : variants.thumb
+      const headers = {
+        'etag': '"stored-etag"',
+        'content-length': String(body.length),
+        'content-type': expected.metadata.mime,
+        'x-cos-meta-content-sha256': createHash('sha256').update(body).digest('hex'),
+      }
+      if (Object.entries(headers).some(([name, value]) => name !== 'etag' && req.headers[name] !== value)
+        || req.headers['x-cos-forbid-overwrite'] !== 'true' || req.headers['x-cos-acl'] !== 'private'
+        || req.headers['content-md5'] !== createHash('md5').update(body).digest('base64')) {
+        res.writeHead(400).end()
+        return
+      }
+      objects.set(path, { body, headers })
+      res.writeHead(200, { 'etag': headers.etag, 'content-length': '0' }).end()
+      return
+    }
+    const stored = objects.get(path)
+    if (req.method === 'HEAD' && stored && req.headers['if-match'] === stored.headers.etag) {
+      res.writeHead(200, stored.headers).end()
+      return
+    }
+    res.writeHead(404).end()
+  })
+  server.listen(0, '127.0.0.1')
+  context.after(async () => {
+    const closed = once(server, 'close')
+    server.close()
+    server.closeAllConnections()
+    await closed
+  })
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const storage = createCosDerivationStorage(options((input, init) => {
+    const { url } = verifyRequest(input, init)
+    return fetch(new URL(url.pathname, `http://127.0.0.1:${address.port}`), init)
+  }))
+  assert.deepEqual(await storage.readSealedImage(lease), Buffer.from('abc'))
+  assert.deepEqual(await storage.writeSanitizedImages(lease, variants), metadata)
+  assert.deepEqual(objects.get(`/${full}`)?.body, variants.full.bytes)
+  assert.deepEqual(objects.get(`/${thumb}`)?.body, variants.thumb.bytes)
+  redirect = true
+  await assert.rejects(storage.readSealedImage(lease), unavailable)
+  assert.deepEqual(requests, [`GET /${sealed}`, `PUT /${full}`, `HEAD /${full}`, `PUT /${thumb}`, `HEAD /${thumb}`, `GET /${sealed}`])
 })

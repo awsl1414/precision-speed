@@ -1,4 +1,6 @@
 export type { CosCredentials, CosOptions } from './client.ts'
+export type { CosDerivationStorage } from './derivation.ts'
+export { createCosDerivationStorage } from './derivation.ts'
 export type { CosMaintenanceStorage } from './maintenance.ts'
 export { createCosMaintenanceStorage } from './maintenance.ts'
 export type { CosImageReader, CosReviewReader } from './reads.ts'
