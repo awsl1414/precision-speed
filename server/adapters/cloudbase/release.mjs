@@ -92,10 +92,17 @@ function writeConfiguration(directory, { appId, envId, region }) {
       MEDIA_FUNCTION_RESERVE_MS: '3000',
       MEDIA_REVIEW_LEASE_MS: maintenanceTimeoutMs,
       MEDIA_OBJECT_LEASE_MS: maintenanceTimeoutMs,
+      MEDIA_INSPECTION_EXCLUSIVE_BUCKET: null,
+      MEDIA_INSPECTION_EXCLUSIVE_PREFIXES: null,
     },
   }
   writeJson(directory, 'cloudbaserc.example.json', cloudbase)
   writeJson(directory, 'function-env.example.json', configuration)
+  writeJson(directory, 'mini-program-env.example.json', {
+    VITE_PRECISION_CLOUD_ENV: envId,
+    VITE_PRECISION_COMMUNITY_IMAGE_ORIGIN: null,
+    VITE_PRECISION_COMMUNITY_UPLOAD_ORIGIN: null,
+  })
 }
 
 function writeJson(directory, name, value) {

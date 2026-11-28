@@ -19,15 +19,19 @@ mkdir -p .tmp
 
 本地预检范围为包体、依赖、入口和原生文件格式。锁定 SDK 的传输替身、Web 环回启动、维护入口及净化子进程的本地验证分别见 [业务包冒烟](business/media-integration.md#本地验证)、[Web 包冒烟](media-http/README.md#构建与本地验收) 和 [维护包冒烟](media-maintenance/execution.md#本地验收与打包)。运行状态、权限、回调和兼容性由隔离环境验收确认。
 
+## 小程序配图构建配置
+
+`mini-program-env.example.json` 列出构建所需的公开值，由管理员在隔离联调后提供，构建脚本不会读取此样例。`VITE_PRECISION_CLOUD_ENV` 使用目标 CloudBase 环境 ID，`VITE_PRECISION_COMMUNITY_IMAGE_ORIGIN` 使用媒体网关的 HTTPS 源。`VITE_PRECISION_COMMUNITY_UPLOAD_ORIGIN` 填写 `https://<COS_BUCKET>.cos.<COS_REGION>.myqcloud.com`，其中 `COS_BUCKET` 是包含腾讯云账号数字 APPID 后缀的完整桶名。上传源须为小写，省略端口、路径、尾斜杠、查询参数、片段及凭据。三个值都有效时才显示发帖选图入口。网关与 COS 桶分别登记为 `downloadFile` 和 `uploadFile` 合法域名。 [媒体权限与域名](media-cos/README.md#桶与权限) · [媒体网关配置](media-http/README.md#管理员配置)
+
 ## 函数设置
 
 环境管理员先核对正式小程序 AppID `wx4019422773c0513e`、已登记的 CloudBase 环境 `cloud1-d4glydpw2e4d6678f`、小程序绑定、环境地域和额度。先指定隔离验收目标，核实后端为 V1（`scf`）且可选 `Nodejs24.11`。小程序构建的 `VITE_PRECISION_CLOUD_ENV`、DevTools 项目设置及三函数的预期 AppID、环境须对应同一目标。旧测试号只用于本地契约验证。 [CloudBase 后端版本](https://docs.cloudbase.net/cloud-function/v2) · [云交付目标](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md#部署和管理员手动清单)
 
-| 包 | CloudBase CLI 类型 / SCF 入口 | 初始超时 / 内存 |
-| --- | --- | --- |
-| `precision_business.zip` | `Event` / `index.main` | 30 秒 / 256 MB |
-| `precision_media_http.zip` | `HTTP` / Web，`scf_bootstrap` 使用 `/var/lang/node24/bin/node`，监听 `0.0.0.0:9000` | 15 秒 / 256 MB |
-| `precision_maintenance.zip` | `Event` / `index.main`，隔离验收后由管理员配置定时触发 | 60 秒 / 1024 MB |
+| 包                          | CloudBase CLI 类型 / SCF 入口                                                       | 初始超时 / 内存 |
+| --------------------------- | ----------------------------------------------------------------------------------- | --------------- |
+| `precision_business.zip`    | `Event` / `index.main`                                                              | 30 秒 / 256 MB  |
+| `precision_media_http.zip`  | `HTTP` / Web，`scf_bootstrap` 使用 `/var/lang/node24/bin/node`，监听 `0.0.0.0:9000` | 15 秒 / 256 MB  |
+| `precision_maintenance.zip` | `Event` / `index.main`，隔离验收后由管理员配置定时触发                              | 60 秒 / 1024 MB |
 
 管理员可经 V1 控制台上传 ZIP 并保留执行权限。若使用 CloudBase CLI 的 COS 上传方式，代码目录取交付的 `functions/<函数名>`，关闭在线安装依赖并验证重打包保留 `node_modules` 和 Web 启动权限。CLI 的 `zip` 模式上限为 1.5 MB，与 SCF 控制台直接上传限制不同。样例用于审核设置差异，环境变量、触发器、网关和角色逐项在控制台确认。CLI 的覆盖选项可替换配置及触发器，环境变量的覆盖规则也随 CLI 版本变化。 [CLI 部署方式](https://docs.cloudbase.net/cli-v1/functions/deploy) · [SCF 代码包上传](https://cloud.tencent.com/document/product/583/73923) · [SCF 启动文件](https://cloud.tencent.com/document/product/583/56126) · [运行时路径](https://docs.cloudbase.net/cloud-function/runtime-support)
 
