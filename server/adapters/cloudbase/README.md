@@ -1,6 +1,6 @@
 # `precision_business` 云函数
 
-当前入口处理 `identity.open`、`identity.session` 和 `identity.close`。业务行为和部署边界见 [微信云开发业务交付 ADR](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md)。
+事件入口处理微信会话和纯文字社区。数据库及审核配置见下文。 [微信云开发业务交付 ADR](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md)
 
 ## 本地构建
 
