@@ -1,4 +1,4 @@
-import type { ReadPublicIp, SignalStrength } from '../../features/network-info/index.ts'
+import type { SignalStrength } from '../../features/network-info/index.ts'
 import type { ConnectionType, SpeedTestDependencies } from '../../features/speed-test/index.ts'
 import { createNetworkInformation } from '../../features/network-info/index.ts'
 
@@ -205,16 +205,5 @@ const wechatNetwork = createWechatNetwork(() => wx)
 
 export const { readConnection, subscribeConnection, readWifiSignal, readLocalIp } = wechatNetwork
 
-let publicIpReader: ReadPublicIp | undefined
-
-export const networkInformation = createNetworkInformation({
-  ...wechatNetwork,
-  readPublicIp: () => publicIpReader?.() ?? Promise.resolve(null),
-})
-
-export function configurePublicIpReader(reader?: ReadPublicIp): void {
-  if (publicIpReader !== reader) {
-    publicIpReader = reader
-    networkInformation.refresh()
-  }
-}
+export const networkInformation = createNetworkInformation(wechatNetwork)
+export const { configurePublicIpReader } = networkInformation

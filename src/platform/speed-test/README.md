@@ -1,11 +1,12 @@
 # 微信测速发布与真机验收
 
-`pnpm build` 在构建时读取两个 JSON 字符串。首版正式包使用空节点清单，出口查询关闭。
+`pnpm build` 在构建时读取发布配置。首版正式包使用空节点清单，两个出口查询用途均关闭。
 
 ```sh
 VITE_PRECISION_SPEED_TEST_MANIFEST='' \
 VITE_PRECISION_SPEED_TEST_EGRESS='' \
 VITE_PRECISION_SPEED_TEST_QUALIFICATION='' \
+VITE_PRECISION_NETWORK_INFO_PUBLIC_IP='' \
 pnpm build
 ```
 
@@ -16,6 +17,7 @@ manifest_json=$(jq -ce . "$APPROVED_SPEED_TEST_MANIFEST_FILE") && \
 VITE_PRECISION_SPEED_TEST_MANIFEST="$manifest_json" \
 VITE_PRECISION_SPEED_TEST_EGRESS="${APPROVED_SPEED_TEST_EGRESS_JSON:-}" \
 VITE_PRECISION_SPEED_TEST_QUALIFICATION='' \
+VITE_PRECISION_NETWORK_INFO_PUBLIC_IP='' \
 pnpm build
 ```
 
@@ -38,7 +40,30 @@ pnpm build
 
 构建时注入的配置会进入小程序包。审批、域名登记、真机和告知字段只填可公开引用的记录标识，密钥、账号和用户数据保留在包外。修改后重新构建。
 
-只有用户发起测速、连接在线或类型未知且存在适用节点时，配置启用的出口查询才执行。每轮最多一次，限 1.2 秒及 4 KiB，原始地址和归属不进入成绩及历史。网络详情和首页摘要的独立公网 IP 查询保持关闭，测速期间通过这两个页面不会发起额外的出口请求。
+只有用户发起测速、连接在线或类型未知且存在适用节点时，配置启用的出口查询才执行。每轮最多一次，限 1.2 秒及 4 KiB，测速核心只获取当轮粗略归属。首页摘要保持独立公网 IP 查询关闭。
+
+### 网络详情自查及恢复条件
+
+详情有独立的 `VITE_PRECISION_NETWORK_INFO_PUBLIC_IP`。缺少有效配置时，详情的公网出口 IP 显示「未启用」，设备字段照常读取。只有用户点按专用按钮才查询。请求同时最多一份，限 1.2 秒及 4 KiB，无自动重试。开始测速、切换连接或离开详情会取消在途查询及清除旧地址。原始地址仅供在本机显示和复制。
+
+由协调者取得单一第三方运营方对「当前网络详情手动自查」的正式许可。记录供应商显示名称、固定 GET 路径、匿名设备直连且无包内密钥、响应结构、共享出口限速和月额度，以及 IP 处理和保留说明。若同一供应商也用于测速选点，两种用途均须列入许可与容量测算。测速调研中的候选记录只提供联络和核验线索。 [既有供应商调研](../../../openspec/changes/add-network-speed-test/research.md#待外部确认与最小验收顺序)
+
+微信管理员在正式 AppID 下登记该供应商唯一的公网 HTTPS `request` origin。核对公网 DNS、所需 ICP、证书信任链及 TLS 1.2+。详情构建只接受默认 HTTPS 端口，配置省略 `:443`、路径和尾部斜杠，另填单一固定 `path`。接口不带标识参数或请求体。回执须为未压缩、未缓存且有精确 `Content-Length` 的 `200 application/json`，`ip` 为本次连接的公网 IPv4 或 IPv6 字符串，回执不含 `code` 字段。
+
+先在获准入口取得 iOS 和 Android 微信体验设备的协议证据。按目标基础库与 renderer 核对域名及证书校验、HTTPS 302 不跟随、响应头、体积和超时取消。随后使用获批配置构建体验版，检查点按前零请求、Wi-Fi/蜂窝切换和迟到回执、复制、暂停及恢复，记录 AppID、版本、基础库、renderer 和配置修订，不记录原始公网地址。两端由协调者签收后才进入发布配置。 [传输准入依据](../../../openspec/changes/add-network-speed-test/transport-decision.md#真实验收与人工恢复)
+
+独立配置要求 `enabled: true`、`version: 1`，以及 `provider`（详情用户可见的供应商名）、`approval`、`disclosure`、`domainRegistration`、`verification.ios`、`verification.android`、`requestOrigins`（只含上述一个 origin）和 `path`。记录字段填写 1–64 位可公开引用的记录标识，使用字母或数字开头，可含点、短横线、下划线。由发布流程注入已核准 JSON，详情自查单独验收时使用空测速清单。
+
+```sh
+details_json=$(jq -ce . "$APPROVED_NETWORK_INFO_PUBLIC_IP_FILE") && \
+VITE_PRECISION_SPEED_TEST_MANIFEST='' \
+VITE_PRECISION_SPEED_TEST_EGRESS='' \
+VITE_PRECISION_SPEED_TEST_QUALIFICATION='' \
+VITE_PRECISION_NETWORK_INFO_PUBLIC_IP="$details_json" \
+pnpm build
+```
+
+停用时清空 `VITE_PRECISION_NETWORK_INFO_PUBLIC_IP` 后重新构建并发布。
 
 ## 3.1 首次受限联调
 
@@ -59,6 +84,7 @@ qualification_json=$(jq -ce . "$SPEED_TEST_QUALIFICATION_FILE") && \
 VITE_PRECISION_SPEED_TEST_MANIFEST='' \
 VITE_PRECISION_SPEED_TEST_EGRESS='' \
 VITE_PRECISION_SPEED_TEST_QUALIFICATION="$qualification_json" \
+VITE_PRECISION_NETWORK_INFO_PUBLIC_IP='' \
 pnpm build
 ```
 

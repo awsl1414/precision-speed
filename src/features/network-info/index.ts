@@ -1,5 +1,6 @@
-import type { ConnectionType, SpeedTestDependencies } from '../speed-test/index.ts'
+import type { ConnectionType, SpeedTestDependencies, SpeedTestRequest } from '../speed-test/index.ts'
 import { readIpAddress } from './ip-address.ts'
+import { publicIp } from './public-ip.ts'
 
 export type NetworkField<T>
   = | { readonly status: 'loading' }
@@ -20,16 +21,24 @@ export interface NetworkSummary {
 export interface NetworkDetails {
   readonly revision: number
   readonly summary: NetworkSummary
+  readonly publicIp: PublicIpField
   readonly localIp: NetworkField<string>
 }
 
+export type PublicIpField
+  = | { readonly status: 'disabled' }
+    | ({ readonly provider: string } & (NetworkField<string> | { readonly status: 'ready' | 'offline' | 'paused' }))
+
 export type IpField = 'publicIp' | 'localIp'
 export type CopyIpResult = 'copied' | 'failed' | 'unavailable' | 'stale'
-export type ReadPublicIp = () => Promise<string | null>
+
+export interface PublicIpSource {
+  readonly provider: string
+  readonly read: () => SpeedTestRequest<string | null>
+}
 
 interface NetworkInformationDependencies extends Pick<SpeedTestDependencies, 'readConnection' | 'subscribeConnection'> {
   readonly readSignal: (connection: ConnectionType) => Promise<SignalStrength | null>
-  readonly readPublicIp?: ReadPublicIp
   readonly readLocalIp: () => Promise<string | null>
   readonly copyText: (text: string) => Promise<void>
 }
@@ -39,7 +48,8 @@ const unavailable = { status: 'unavailable' } as const
 
 export const initialNetworkDetails: NetworkDetails = {
   revision: 0,
-  summary: { connection: loading, signal: loading, publicIp: loading },
+  summary: { connection: loading, signal: loading, publicIp: unavailable },
+  publicIp: { status: 'disabled' },
   localIp: loading,
 }
 
@@ -67,6 +77,10 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
   let details = initialNetworkDetails
   let revision = 0
   let stopConnection: (() => void) | undefined
+  let publicIpSource: PublicIpSource | undefined
+  let publicIpRequest: SpeedTestRequest<string | null> | undefined
+  let publicIpRevision = 0
+  let speedTestActive = false
 
   function publish(next: NetworkDetails) {
     const summaryChanged = details.summary !== next.summary
@@ -87,10 +101,28 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
     return revision === fieldRevision && !(connection.status === 'available' && connection.value === 'offline')
   }
 
+  function resetPublicIp(connection: NetworkField<ConnectionType>): PublicIpField {
+    ++publicIpRevision
+    const pending = publicIpRequest
+    publicIpRequest = undefined
+    try {
+      pending?.abort()
+    }
+    catch {}
+    if (!publicIpSource) {
+      return initialNetworkDetails.publicIp
+    }
+    const offline = connection.status === 'available' && connection.value === 'offline'
+    const status = speedTestActive ? 'paused' : offline ? 'offline' : 'ready'
+    return { provider: publicIpSource.provider, status }
+  }
+
   function setOffline(fieldRevision: number) {
+    const connection = available<ConnectionType>('offline')
     publish({
       revision: fieldRevision,
-      summary: { connection: available('offline'), signal: unavailable, publicIp: unavailable },
+      summary: { connection, signal: unavailable, publicIp: unavailable },
+      publicIp: resetPublicIp(connection),
       localIp: unavailable,
     })
   }
@@ -116,13 +148,6 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
     }
   }
 
-  async function loadPublicIp(fieldRevision: number, reader: ReadPublicIp) {
-    const address = readIpAddress(await read(reader))
-    if (canApply(fieldRevision)) {
-      publish({ ...details, summary: { ...details.summary, publicIp: fieldFrom(address) } })
-    }
-  }
-
   async function loadLocalIp(fieldRevision: number) {
     const address = readIpAddress(await read(deps.readLocalIp))
     if (canApply(fieldRevision) && detailListeners.size) {
@@ -139,20 +164,15 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
       setOffline(fieldRevision)
       return
     }
+    const connection = knownConnection ? available(knownConnection) : loading
     publish({
       revision: fieldRevision,
-      summary: {
-        connection: knownConnection ? available(knownConnection) : loading,
-        signal: loading,
-        publicIp: deps.readPublicIp ? loading : unavailable,
-      },
+      summary: { connection, signal: loading, publicIp: unavailable },
+      publicIp: resetPublicIp(connection),
       localIp: detailListeners.size ? loading : unavailable,
     })
     if (canApply(fieldRevision)) {
       void loadSignal(fieldRevision, knownConnection)
-    }
-    if (canApply(fieldRevision) && deps.readPublicIp) {
-      void loadPublicIp(fieldRevision, deps.readPublicIp)
     }
     if (canApply(fieldRevision) && detailListeners.size) {
       void loadLocalIp(fieldRevision)
@@ -175,7 +195,13 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
       notify(details)
     }
     return () => {
-      if (listeners.delete(notify) && !summaryListeners.size && !detailListeners.size) {
+      if (!listeners.delete(notify)) {
+        return
+      }
+      if (listeners === detailListeners && !detailListeners.size) {
+        details = { ...details, publicIp: resetPublicIp(details.summary.connection) }
+      }
+      if (!summaryListeners.size && !detailListeners.size) {
         ++revision
         stopConnection?.()
         stopConnection = undefined
@@ -184,17 +210,67 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
     }
   }
 
+  function configurePublicIpReader(source?: PublicIpSource): void {
+    if (publicIpSource !== source) {
+      publicIpSource = source
+      publish({ ...details, publicIp: resetPublicIp(details.summary.connection) })
+    }
+  }
+
+  function setSpeedTestActive(active: boolean): void {
+    if (speedTestActive !== active) {
+      speedTestActive = active
+      if (publicIpSource) {
+        publish({ ...details, publicIp: resetPublicIp(details.summary.connection) })
+      }
+    }
+  }
+
+  async function refreshPublicIp(): Promise<void> {
+    const source = publicIpSource
+    const { status } = details.publicIp
+    if (!source || !detailListeners.size || (status !== 'ready' && status !== 'available' && status !== 'unavailable')) {
+      return
+    }
+    const lookupRevision = ++publicIpRevision
+    const { provider } = source
+    publish({ ...details, publicIp: { ...loading, provider } })
+    if (publicIpRevision !== lookupRevision) {
+      return
+    }
+
+    let address: string | null = null
+    try {
+      const request = source.read()
+      if (publicIpRevision === lookupRevision) {
+        publicIpRequest = request
+      }
+      else {
+        void request.promise.catch(() => {})
+        request.abort()
+        return
+      }
+      address = publicIp(await request.promise)
+    }
+    catch {}
+    if (publicIpRevision === lookupRevision) {
+      publicIpRequest = undefined
+      publish({ ...details, publicIp: { ...fieldFrom(address), provider } })
+    }
+  }
+
   async function copyAddress(field: IpField): Promise<CopyIpResult> {
-    const address = field === 'publicIp' ? details.summary.publicIp : details.localIp
+    const isPublic = field === 'publicIp'
+    const address = isPublic ? details.publicIp : details.localIp
     if (address.status !== 'available' || !detailListeners.size) {
       return 'unavailable'
     }
-    const copyRevision = revision
+    const copyRevision = isPublic ? publicIpRevision : revision
     const copied = await read(async () => {
       await deps.copyText(address.value)
       return true
     })
-    if (revision !== copyRevision || !detailListeners.size) {
+    if ((isPublic ? publicIpRevision : revision) !== copyRevision || !detailListeners.size) {
       return 'stale'
     }
     return copied ? 'copied' : 'failed'
@@ -202,6 +278,9 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
 
   return {
     refresh: () => refresh(),
+    refreshPublicIp,
+    configurePublicIpReader,
+    setSpeedTestActive,
     subscribeSummary: (listener: (summary: NetworkSummary) => void) =>
       subscribe(summaryListeners, snapshot => listener(snapshot.summary)),
     subscribeDetails: (listener: Listener) => subscribe(detailListeners, listener),

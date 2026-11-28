@@ -2,6 +2,7 @@ import type { SpeedTestChannelFailureKind } from '../../features/speed-test/inde
 import type { WechatResponseHeaders } from '../wechat/request.ts'
 
 const CACHE_HEADERS = ['cache-status', 'x-cache', 'x-cache-status', 'cf-cache-status', 'x-proxy-cache']
+const HEX_DIGITS = '0123456789abcdef'
 const RESPONSE_HEADERS = new Set([
   'location',
   'refresh',
@@ -102,4 +103,17 @@ export function readAscii(data: ArrayBuffer): string {
     text += String.fromCharCode(byte)
   }
   return text
+}
+
+export function readJson(data: ArrayBuffer): unknown {
+  let encoded = ''
+  for (const byte of new Uint8Array(data)) {
+    encoded += `%${HEX_DIGITS[byte >> 4]}${HEX_DIGITS[byte & 0x0F]}`
+  }
+  try {
+    return JSON.parse(decodeURIComponent(encoded))
+  }
+  catch {
+    failRequest('protocol')
+  }
 }

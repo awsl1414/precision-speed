@@ -1,14 +1,13 @@
 import type { SpeedTestRequest, SpeedTestRequestContext } from '../../features/speed-test/index.ts'
 import type { HttpRequestDependencies } from './http-request.ts'
+import { publicIp } from '../../features/network-info/public-ip.ts'
 import { requestBinary } from './http-request.ts'
-import { failRequest } from './http-response.ts'
+import { failRequest, readJson } from './http-response.ts'
 import { hasEvidence, isApprovedOrigin, isRecord, LIGHT_RESPONSE_LIMIT_BYTES } from './manifest.ts'
 import { carrierHint, isKnownProxyOrHosting, regionHint } from './network-metadata.ts'
-import { publicIp } from './public-ip.ts'
 
 const UNKNOWN_HINT = Object.freeze({ province: null, carrier: null })
 const UNKNOWN_EGRESS = Object.freeze({ ip: null, ...UNKNOWN_HINT })
-const HEX_DIGITS = '0123456789abcdef'
 
 interface EgressHint {
   readonly province: ReturnType<typeof regionHint>['province']
@@ -27,17 +26,7 @@ interface UapiEgressAdapter {
 export const DEFAULT_UAPI_EGRESS_CONFIG = Object.freeze({ enabled: false })
 
 function readUapiResponse(buffer: ArrayBuffer): Egress {
-  let encoded = ''
-  for (const byte of new Uint8Array(buffer)) {
-    encoded += `%${HEX_DIGITS[byte >> 4]}${HEX_DIGITS[byte & 0x0F]}`
-  }
-  let value: unknown
-  try {
-    value = JSON.parse(decodeURIComponent(encoded))
-  }
-  catch {
-    failRequest('protocol')
-  }
+  const value = readJson(buffer)
   if (!isRecord(value) || 'code' in value) {
     failRequest('protocol')
   }

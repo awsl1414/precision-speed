@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 项目用 Node 自带运行器执行固定样本，无需增加测试依赖。
 import { test } from 'node:test'
 import { createUapiEgressAdapter } from '../../src/platform/speed-test/index.ts'
-import { CONTEXT, harness, KIB, responseHeaders, textBytes } from './fixture.ts'
+import { createPublicIpLookup } from '../../src/platform/speed-test/public-ip-lookup.ts'
+import { CONTEXT, harness, KIB, PUBLIC_IP_ORIGIN, publicIpLookupConfig, responseHeaders, textBytes } from './fixture.ts'
 
 const UNKNOWN = { province: null, carrier: null }
 const CONFIG = {
@@ -190,4 +191,69 @@ test('出口额度、字节、时限和取消失败得到可预测结果', async
   assert.equal(host.calls[5].aborts, 1)
   assert.equal(host.pendingTimers(), 0)
   assert.equal(host.calls.length, 6)
+})
+
+test('详情自查的发布输入要求明确授权、供应商、域名及双端记录和单一安全地址', () => {
+  const host = harness()
+  const config = publicIpLookupConfig()
+  for (const invalid of [
+    undefined,
+    '',
+    CONFIG,
+    { ...config, enabled: 'true' },
+    { ...config, version: 2 },
+    { ...config, provider: '自查替身\n重定向' },
+    { ...config, approval: '' },
+    { ...config, disclosure: 'https://example.com' },
+    { ...config, domainRegistration: undefined },
+    { ...config, verification: { ios: 'fixture-ios' } },
+    ...[
+      'http://self-check.example.com',
+      'https://127.0.0.1',
+      'https://host.local',
+      'https://self-check.example.com:8443',
+      'https://self-check.example.com@elsewhere.example.com',
+      'https://self-check.example.com/#',
+    ].map(origin => ({ ...config, requestOrigins: [origin] })),
+    { ...config, requestOrigins: [PUBLIC_IP_ORIGIN, 'https://other.example.com'] },
+    ...['//elsewhere.example.com/ip', '/ip/../lookup', '/%2e%2e/ip', '/ip?key=fixture', '/ip#fragment'].map(path => ({ ...config, path })),
+  ]) {
+    assert.equal(createPublicIpLookup(host.deps, invalid), undefined)
+  }
+  assert.equal(createPublicIpLookup(host.deps, config)?.provider, config.provider)
+  assert.deepEqual(host.calls, [])
+})
+
+test('详情自查 GET 无识别参数，校验公网回执且按时限、响应容量和跳转中止', async () => {
+  const host = harness()
+  const source = createPublicIpLookup(host.deps, publicIpLookupConfig())!
+  const first = source.read()
+  const { options } = host.calls[0]
+  assert.equal(options.url, `${PUBLIC_IP_ORIGIN}/self-check/my-ip`)
+  assert.equal(options.method, 'GET')
+  assert.equal(options.data, undefined)
+  assert.equal(options.enableCache, false)
+  assert.equal(options.redirect, 'manual')
+  assert.equal(options.timeout, 1_200)
+  assert.deepEqual(Object.keys(options.header).sort(), ['accept', 'accept-encoding', 'cache-control', 'pragma'])
+  const privateIp = textBytes('{"ip":"100.64.0.1"}')
+  host.calls[0].success(privateIp, responseHeaders(privateIp.byteLength, 'application/json'))
+  assert.equal(await first.promise, null)
+
+  const oversized = source.read()
+  host.calls[1].headers(responseHeaders(4 * KIB + 1, 'application/json'))
+  await assert.rejects(oversized.promise, { kind: 'protocol' })
+  assert.equal(host.calls[1].aborts, 1)
+
+  const redirected = source.read()
+  host.calls[2].headers({ location: 'https://other.example.com' }, 302)
+  await assert.rejects(redirected.promise, { kind: 'http' })
+  assert.equal(host.calls[2].aborts, 1)
+
+  const expired = source.read()
+  host.advance(1_200)
+  await assert.rejects(expired.promise, { kind: 'timeout' })
+  assert.equal(host.calls[3].aborts, 1)
+  assert.equal(host.calls.length, 4)
+  assert.equal(host.pendingTimers(), 0)
 })

@@ -5,6 +5,21 @@ import { SPEED_TEST_METHODS } from '../../src/platform/speed-test/index.ts'
 export const ORIGIN = 'https://speed.fixture.example:8080'
 export const CONTEXT = { roundId: 'local-round-id', seq: 71, timeoutMs: 1_200 }
 export const KIB = 1024
+export const PUBLIC_IP_ORIGIN = 'https://self-check.example.com'
+
+export function publicIpLookupConfig() {
+  return {
+    enabled: true,
+    version: 1,
+    provider: '公网自查替身',
+    approval: 'fixture-approval',
+    disclosure: 'fixture-disclosure',
+    domainRegistration: 'fixture-request-domain',
+    verification: { ios: 'fixture-ios', android: 'fixture-android' },
+    requestOrigins: [PUBLIC_IP_ORIGIN],
+    path: '/self-check/my-ip',
+  }
+}
 
 export function transportManifest() {
   const profile = (method: (typeof SPEED_TEST_METHODS)['wifi']) => ({

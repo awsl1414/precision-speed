@@ -10,7 +10,8 @@ import {
   createUapiEgressAdapter,
   readSpeedTestQualification,
 } from '../speed-test/index'
-import { readConnection, subscribeConnection } from './network'
+import { createPublicIpLookup } from '../speed-test/public-ip-lookup'
+import { configurePublicIpReader, networkInformation, readConnection, subscribeConnection } from './network'
 
 const OFFICIAL_APP_ID = 'wx4019422773c0513e'
 const idPrefix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
@@ -156,3 +157,11 @@ export const speedTestHome = qualification && qualificationTransport
       report: reportQualificationEvidence,
     }, qualification, qualificationTransport.smallSamples, samples)
   : home
+
+const detailsPublicIp = useRelease
+  ? createPublicIpLookup({ clock }, readBuildJson(import.meta.env.VITE_PRECISION_NETWORK_INFO_PUBLIC_IP))
+  : undefined
+if (detailsPublicIp) {
+  configurePublicIpReader(detailsPublicIp)
+  speedTestHome.subscribe(({ state }) => networkInformation.setSpeedTestActive(state.status === 'running'))
+}

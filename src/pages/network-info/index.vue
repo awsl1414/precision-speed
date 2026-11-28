@@ -19,46 +19,73 @@ const copying = ref(false)
 let unsubscribe: (() => void) | undefined
 
 const summary = computed(() => formatNetworkSummary(details.value.summary))
+const publicIpLabels = {
+  disabled: '未启用',
+  ready: '待查询',
+  offline: '离线时无法查询',
+  paused: '测速期间暂停',
+  loading: '读取中',
+  unavailable: '暂不可用',
+}
 const addresses = computed(() => {
-  const { localIp, summary: { publicIp } } = details.value
-  return (['publicIp', 'localIp'] as const).map((key) => {
-    const field = key === 'publicIp' ? publicIp : localIp
-    return { key, label: addressLabels[key], text: formatNetworkField(field), canCopy: field.status === 'available' }
-  })
+  const { localIp, publicIp } = details.value
+  return [
+    {
+      key: 'publicIp',
+      label: addressLabels.publicIp,
+      text: publicIp.status === 'available' ? publicIp.value : publicIpLabels[publicIp.status],
+      canCopy: publicIp.status === 'available',
+    },
+    {
+      key: 'localIp',
+      label: addressLabels.localIp,
+      text: formatNetworkField(localIp),
+      canCopy: localIp.status === 'available',
+    },
+  ]
+})
+const publicIpHelp = computed(() => {
+  const { publicIp } = details.value
+  return publicIp.status === 'disabled'
+    ? '自查启用后可查看服务商看到的公网地址。'
+    : `点击查询时，${publicIp.provider} 会看到此连接的公网出口地址。返回的地址仅在本机显示和复制。`
+})
+const publicIpAction = computed(() => {
+  switch (details.value.publicIp.status) {
+    case 'loading': return { label: '查询中…', disabled: true }
+    case 'ready': return { label: '查询公网出口 IP', disabled: false }
+    case 'unavailable': return { label: '重试公网出口查询', disabled: false }
+    case 'available': return { label: '重新查询公网出口 IP', disabled: false }
+  }
 })
 const loading = computed(() => {
-  const { localIp, summary: { connection, signal, publicIp } } = details.value
-  return [connection, signal, publicIp, localIp].some(field => field.status === 'loading')
+  const { localIp, summary: { connection, signal } } = details.value
+  return [connection, signal, localIp].some(field => field.status === 'loading')
 })
 const showSignalHelp = computed(() => details.value.summary.signal.status === 'unavailable')
 const notice = computed(() => {
   if (feedback.value) {
     return feedback.value
   }
-  const { localIp, summary: { connection, publicIp } } = details.value
+  const { localIp, summary: { connection } } = details.value
   if (connection.status === 'available' && connection.value === 'offline') {
     return { text: '网络连接恢复后，可以刷新当前信息。', warning: false }
   }
-  const missing = []
-  if (publicIp.status === 'unavailable') {
-    missing.push(addressLabels.publicIp)
-  }
-  if (localIp.status === 'unavailable') {
-    missing.push(addressLabels.localIp)
-  }
-  return missing.length ? { text: `${missing.join(' 和')} 暂不可用，可刷新重试。`, warning: false } : undefined
+  return localIp.status === 'unavailable' ? { text: '局域网 IP 暂不可用，可刷新重试。', warning: false } : undefined
 })
 
 function stopUpdates() {
   unsubscribe?.()
   unsubscribe = undefined
+  details.value = initialNetworkDetails
+  feedback.value = undefined
 }
 
 onShow(() => {
   layout.value = readWindowLayout()
   stopUpdates()
   unsubscribe = networkInformation.subscribeDetails((snapshot) => {
-    if (snapshot.revision !== details.value.revision) {
+    if (snapshot.revision !== details.value.revision || snapshot.publicIp.status !== details.value.publicIp.status) {
       feedback.value = undefined
     }
     details.value = snapshot
@@ -72,6 +99,10 @@ onResize(() => {
 
 function refresh() {
   networkInformation.refresh()
+}
+
+function refreshPublicIp() {
+  void networkInformation.refreshPublicIp()
 }
 
 async function copyAddress(event: WechatMiniprogram.BaseEvent) {
@@ -147,12 +178,22 @@ async function viewSignalHelp() {
             </button>
           </view>
         </view>
+        <text class="network-info__ip-help">{{ publicIpHelp }} 测速启用归属查询时，只使用当轮的粗略地区和运营商选点。</text>
+        <button
+          v-if="publicIpAction"
+          class="network-info__button network-info__refresh"
+          hover-class="network-info__button--pressed"
+          :disabled="publicIpAction.disabled"
+          @tap="refreshPublicIp"
+        >
+          {{ publicIpAction.label }}
+        </button>
         <button
           class="network-info__button network-info__refresh"
           hover-class="network-info__button--pressed"
           @tap="refresh"
         >
-          {{ loading ? '刷新中…' : '刷新' }}
+          {{ loading ? '刷新中…' : '刷新设备网络信息' }}
         </button>
         <view v-if="notice" class="network-info__notice" :class="{ 'network-info__notice--warning': notice.warning }">
           {{ notice.text }}
@@ -297,6 +338,15 @@ async function viewSignalHelp() {
 
 .network-info__ip--unavailable {
   color: var(--ps-color-muted);
+}
+
+.network-info__ip-help {
+  display: block;
+  margin: 12px 15px 0;
+  font-size: 13px;
+  line-height: 21px;
+  color: var(--ps-color-muted);
+  overflow-wrap: anywhere;
 }
 
 .network-info__button {

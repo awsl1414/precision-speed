@@ -1,6 +1,6 @@
 /* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器，无需额外依赖。 */
 import type { TestContext } from 'node:test'
-import type { speedTestHome } from '../../src/platform/wechat/speed-test-runtime.ts'
+import type { NetworkDetails } from '../../src/features/network-info/index.ts'
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { test } from 'node:test'
@@ -8,7 +8,7 @@ import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { toScoreReport } from '../../src/features/ranking/report.ts'
-import { harness, KIB, ORIGIN, responseHeaders, textBytes, transportManifest } from '../speed-test-http/fixture.ts'
+import { harness, KIB, ORIGIN, PUBLIC_IP_ORIGIN, publicIpLookupConfig, responseHeaders, textBytes, transportManifest } from '../speed-test-http/fixture.ts'
 
 const EGRESS_ORIGIN = 'https://uapis.cn'
 const EGRESS_URL = `${EGRESS_ORIGIN}/api/v1/network/myip`
@@ -47,7 +47,7 @@ interface NetworkStatus {
 }
 type NetworkListener = (status: NetworkStatus) => void
 
-async function releaseRuntime(t: TestContext, manifest?: string, egress?: string, qualification?: QualificationHost) {
+async function releaseRuntime(t: TestContext, manifest?: string, egress?: string, qualification?: QualificationHost, publicIp?: string) {
   const output = await build({
     configFile: false,
     envFile: false,
@@ -56,11 +56,12 @@ async function releaseRuntime(t: TestContext, manifest?: string, egress?: string
       'import.meta.env.VITE_PRECISION_SPEED_TEST_MANIFEST': JSON.stringify(manifest),
       'import.meta.env.VITE_PRECISION_SPEED_TEST_EGRESS': JSON.stringify(egress),
       'import.meta.env.VITE_PRECISION_SPEED_TEST_QUALIFICATION': JSON.stringify(qualification?.input),
+      'import.meta.env.VITE_PRECISION_NETWORK_INFO_PUBLIC_IP': JSON.stringify(publicIp),
     },
     build: {
       write: false,
       lib: {
-        entry: fileURLToPath(new URL('../../src/platform/wechat/speed-test-runtime.ts', import.meta.url)),
+        entry: fileURLToPath(new URL('./runtime-fixture.ts', import.meta.url)),
         formats: ['es'],
       },
     },
@@ -101,6 +102,9 @@ async function releaseRuntime(t: TestContext, manifest?: string, egress?: string
       getNetworkType({ success }: { success: (status: Pick<NetworkStatus, 'networkType'>) => void }) {
         success({ networkType: connection })
       },
+      getLocalIPAddress({ success }: { success: (result: { localip: string }) => void }) {
+        success({ localip: '192.168.1.17' })
+      },
       onNetworkStatusChange: (listener: NetworkListener) => listeners.add(listener),
       offNetworkStatusChange: (listener: NetworkListener) => listeners.delete(listener),
       getStorageSync: (key: string) => storage.get(key) ?? '',
@@ -116,12 +120,13 @@ async function releaseRuntime(t: TestContext, manifest?: string, egress?: string
   })
   t.after(() => Reflect.deleteProperty(globalThis, 'wx'))
   const entry = `data:text/javascript;base64,${Buffer.from(bundle.code).toString('base64')}#${encodeURIComponent(t.name)}`
-  const { speedTestHome: home }: { speedTestHome: typeof speedTestHome } = await import(entry)
+  const { speedTestHome: home, networkInformation: network }: typeof import('./runtime-fixture.ts') = await import(entry)
   t.after(home.cancel)
 
   return {
     ...host,
     home,
+    network,
     interruptNextRequest(callback: () => void) {
       onNextRequest = callback
     },
@@ -147,6 +152,87 @@ async function respond(host: Host, index: number, data: ArrayBuffer, mediaType?:
   host.calls[index].success(data, header, status)
   await setImmediate()
 }
+
+test('未配置独立自查时详情直接显示未启用，测速出口配置不会接通详情查询', async (t) => {
+  const host = await releaseRuntime(t, undefined, EGRESS_CONFIG)
+  let details: NetworkDetails | undefined
+  t.after(host.network.subscribeDetails((snapshot) => {
+    details = snapshot
+  }))
+  assert.deepEqual(details?.publicIp, { status: 'disabled' })
+  host.network.refresh()
+  await host.network.refreshPublicIp()
+  await setImmediate()
+  assert.deepEqual(details?.publicIp, { status: 'disabled' })
+  assert.deepEqual(details?.summary, {
+    connection: { status: 'available', value: 'wifi' },
+    signal: { status: 'unavailable' },
+    publicIp: { status: 'unavailable' },
+  })
+  assert.deepEqual(details?.localIp, { status: 'available', value: '192.168.1.17' })
+  assert.deepEqual(host.calls, [])
+})
+
+test('详情公网自查独立触发，在测速和切网时取消且原始地址只在详情和剪贴板可用', async (t) => {
+  const config = publicIpLookupConfig()
+  const host = await releaseRuntime(t, MANIFEST, EGRESS_CONFIG, undefined, JSON.stringify(config))
+  let details: NetworkDetails | undefined
+  t.after(host.network.subscribeSummary(summary => assert.equal(summary.publicIp.status, 'unavailable')))
+
+  await host.network.refreshPublicIp()
+  assert.deepEqual(host.calls, [])
+  const openDetails = () => host.network.subscribeDetails((snapshot) => {
+    details = snapshot
+  })
+  const closeDetails = openDetails()
+  t.after(closeDetails)
+  host.network.refresh()
+  await setImmediate()
+  assert.deepEqual(details?.publicIp, { status: 'ready', provider: config.provider })
+  assert.deepEqual(host.calls, [])
+
+  const first = host.network.refreshPublicIp()
+  const selfCheckUrl = `${PUBLIC_IP_ORIGIN}${config.path}`
+  assert.equal(host.calls[0].options.url, selfCheckUrl)
+  const round = host.home.start()
+  assert.equal(host.calls[0].aborts, 1)
+  assert.equal(details?.publicIp.status, 'paused')
+  await host.network.refreshPublicIp()
+  await first
+  await setImmediate()
+  assert.deepEqual(host.calls.map(call => call.options.url), [selfCheckUrl, EGRESS_URL])
+  host.home.cancel()
+  await round
+  assert.equal(details?.publicIp.status, 'ready')
+  assert.equal(host.calls.length, 2)
+
+  const wifi = host.network.refreshPublicIp()
+  host.connect('4g')
+  await respond(host, 2, textBytes('{"ip":"8.8.4.4"}'), 'application/json')
+  await wifi
+  assert.equal(host.calls[2].aborts, 1)
+  assert.equal(host.calls.length, 3)
+  assert.equal(await host.network.copyAddress('publicIp'), 'unavailable')
+
+  const cellular = host.network.refreshPublicIp()
+  const ip = '2606:4700:0020:0000:0000:0000:0000:0071'
+  await respond(host, 3, textBytes(JSON.stringify({ ip, region: 'fixture-region', isp: 'fixture-isp' })), 'application/json')
+  await cellular
+  assert.deepEqual(details?.publicIp, { status: 'available', provider: config.provider, value: ip })
+  assert.equal(await host.network.copyAddress('publicIp'), 'copied')
+  assert.deepEqual(host.copied, [ip])
+  assert.equal(host.writes, 0)
+
+  const retry = host.network.refreshPublicIp()
+  closeDetails()
+  t.after(openDetails())
+  await respond(host, 4, textBytes(JSON.stringify({ ip })), 'application/json')
+  await retry
+  assert.equal(details?.publicIp.status, 'ready')
+  assert.equal(host.calls[4].aborts, 1)
+  assert.equal(host.calls.length, 5)
+  assert.equal(await host.network.copyAddress('publicIp'), 'unavailable')
+})
 
 test('默认和错误清单先于出口自查短路，且不保存失败结果', async (t) => {
   const manifest = transportManifest()
