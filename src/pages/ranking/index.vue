@@ -30,6 +30,7 @@ const failedRequest = ref<'refresh' | 'more'>('refresh')
 let disconnect: (() => void) | undefined
 
 const list = computed(() => snapshot.value.list)
+const hasComparisonRecord = computed(() => 'record' in snapshot.value.comparison)
 const updated = computed(() => list.value.updatedAtMs === null ? '' : formatRankingQueryTime(list.value.updatedAtMs))
 const rows = computed(() => list.value.items.map(item => ({
   item,
@@ -199,7 +200,7 @@ async function confirmWithdrawal() {
           </view>
           <view v-else-if="!rows.length" class="ranking-status">
             <text class="ranking-muted">近 7 天暂无公开测速记录</text>
-            <button v-if="'record' in snapshot.comparison" class="ranking-control" @tap="navigate('history')">查看测速历史</button>
+            <button v-if="hasComparisonRecord" class="ranking-control" @tap="navigate('history')">查看测速历史</button>
           </view>
 
           <view v-for="row in rows" :key="row.item.recordId" class="ranking-row">

@@ -8,8 +8,10 @@ import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
 import { categoryLabels, describeReadError, formatCommunityTime } from '../../features/community/index'
+import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
 import { community } from '../../features/community/runtime'
+import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
 import { openPage, syncTabBar } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
@@ -26,6 +28,11 @@ const layout = ref(readWindowLayout())
 const selected = ref<Filter>('all')
 const feed = ref<CommunityPageState<PostSummary>>({ items: [], status: 'loading', hasMore: false })
 const errorDescription = ref('')
+const canOpenMine = ref(false)
+const openingMine = ref(false)
+const viewer = bindCommunityOwnership(cloudRuntime.identity, (token) => {
+  canOpenMine.value = token !== undefined
+})
 const scrollAnchor = computed(() => `community-filter-${selected.value}`)
 const {
   enabled: adEnabled,
@@ -61,11 +68,13 @@ onLoad(() => {
 onShow(() => {
   layout.value = readWindowLayout()
   syncTabBar()
+  viewer.refresh()
 })
 onResize(() => {
   layout.value = readWindowLayout()
 })
 onUnload(pager.dispose)
+onUnload(viewer.dispose)
 
 function selectFilter(filter: Filter) {
   if (filter !== selected.value) {
@@ -105,11 +114,31 @@ async function compose() {
     wx.showToast({ title: '暂无法打开发帖页，请重试', icon: 'none' })
   }
 }
+
+async function openMine() {
+  if (!viewer.matches(viewer.token()) || openingMine.value) {
+    return
+  }
+  openingMine.value = true
+  try {
+    await runOperation(() => openPage({ path: 'pages/community/mine' }))
+  }
+  catch {
+    wx.showToast({ title: '暂无法打开我的发帖，请重试', icon: 'none' })
+  }
+  finally {
+    openingMine.value = false
+  }
+}
 </script>
 
 <template>
   <view class="ps-theme community-page" :style="{ paddingBottom: `calc(var(--ps-tab-bar-height) + ${layout.bottomInset}px)` }">
-    <AppHeader title="社区" :layout="layout" />
+    <AppHeader title="社区" :layout="layout">
+      <template #actions>
+        <button v-if="canOpenMine" class="community-more community-mine" :disabled="openingMine" @tap="openMine">我的发帖</button>
+      </template>
+    </AppHeader>
     <view class="community-filters" aria-label="帖子分类">
       <button
         v-for="filter in filters"
@@ -210,6 +239,12 @@ async function compose() {
 
 <style scoped>
 @import '../../features/community/read.wxss';
+
+.community-mine {
+  padding-right: 8px;
+  padding-left: 8px;
+  margin: 0;
+}
 
 .community-filters {
   display: flex;
