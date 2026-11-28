@@ -1,13 +1,8 @@
 {
   "mcpServers": {
     "weapp-vite": {
-      "type": "stdio",
-      "command": "node",
-      "args": [
-        "--input-type=module",
-        "--eval",
-        "import { startWeappViteMcpServer } from 'weapp-vite/mcp'; await startWeappViteMcpServer({ transport: 'stdio', workspaceRoot: process.cwd() })"
-      ]
+      "type": "http",
+      "url": "http://127.0.0.1:6723/mcp"
     },
     "vue-devtools": {
       "type": "stdio",
