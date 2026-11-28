@@ -7,7 +7,8 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
-import { harness, ORIGIN, responseHeaders, textBytes, transportManifest } from '../speed-test-http/fixture.ts'
+import { toScoreReport } from '../../src/features/ranking/report.ts'
+import { harness, KIB, ORIGIN, responseHeaders, textBytes, transportManifest } from '../speed-test-http/fixture.ts'
 
 const EGRESS_ORIGIN = 'https://uapis.cn'
 const EGRESS_URL = `${EGRESS_ORIGIN}/api/v1/network/myip`
@@ -18,6 +19,27 @@ const EGRESS_CONFIG = JSON.stringify({
   requestOrigins: [EGRESS_ORIGIN],
 })
 const MANIFEST = JSON.stringify(transportManifest())
+const OFFICIAL_APP_ID = 'wx4019422773c0513e'
+const QUALIFICATION_ORIGIN = 'https://qualify.fixture.example:8080'
+const TRIAL = { appId: OFFICIAL_APP_ID, envVersion: 'trial' }
+
+function qualificationConfig() {
+  const { enabled: _enabled, profiles: _profiles, ...node } = transportManifest().nodes[0]
+  return {
+    kind: 'device-qualification',
+    version: 1,
+    revision: 'fixture-qualification-r1',
+    domainRegistration: 'fixture-request-domain-record',
+    requestOrigins: [QUALIFICATION_ORIGIN],
+    profile: 'wifi',
+    node: { ...node, nodeId: 'fixture-qualification', origin: QUALIFICATION_ORIGIN },
+  }
+}
+
+interface QualificationHost {
+  readonly input: string
+  readonly account?: (() => unknown)
+}
 
 interface NetworkStatus {
   networkType: 'wifi' | '4g' | 'none'
@@ -25,7 +47,7 @@ interface NetworkStatus {
 }
 type NetworkListener = (status: NetworkStatus) => void
 
-async function releaseRuntime(t: TestContext, manifest?: string, egress?: string) {
+async function releaseRuntime(t: TestContext, manifest?: string, egress?: string, qualification?: QualificationHost) {
   const output = await build({
     configFile: false,
     envFile: false,
@@ -33,6 +55,7 @@ async function releaseRuntime(t: TestContext, manifest?: string, egress?: string
     define: {
       'import.meta.env.VITE_PRECISION_SPEED_TEST_MANIFEST': JSON.stringify(manifest),
       'import.meta.env.VITE_PRECISION_SPEED_TEST_EGRESS': JSON.stringify(egress),
+      'import.meta.env.VITE_PRECISION_SPEED_TEST_QUALIFICATION': JSON.stringify(qualification?.input),
     },
     build: {
       write: false,
@@ -49,13 +72,32 @@ async function releaseRuntime(t: TestContext, manifest?: string, egress?: string
   const host = harness()
   const listeners = new Set<NetworkListener>()
   const storage = new Map<string, unknown>()
+  const copied: string[] = []
   let connection: NetworkStatus['networkType'] = 'wifi'
   let writes = 0
+  let randomCalls = 0
+  let onNextRequest: (() => void) | undefined
   t.mock.method(Date, 'now', () => 1_732_800_000_000 + host.deps.clock.now())
   Object.defineProperty(globalThis, 'wx', {
     configurable: true,
     value: {
-      request: host.deps.request,
+      getAccountInfoSync: qualification?.account,
+      request(options: Parameters<typeof host.deps.request>[0]) {
+        const task = host.deps.request(options)
+        const callback = onNextRequest
+        onNextRequest = undefined
+        callback?.()
+        return task
+      },
+      getRandomValues({ success, complete }: {
+        success: (result: { randomValues: ArrayBuffer }) => void
+        complete: () => void
+      }) {
+        randomCalls++
+        const randomValues = new Uint8Array(16).fill(randomCalls).buffer
+        success({ randomValues })
+        complete()
+      },
       getNetworkType({ success }: { success: (status: Pick<NetworkStatus, 'networkType'>) => void }) {
         success({ networkType: connection })
       },
@@ -65,6 +107,10 @@ async function releaseRuntime(t: TestContext, manifest?: string, egress?: string
       setStorageSync(key: string, value: unknown) {
         storage.set(key, value)
         writes++
+      },
+      setClipboardData({ data, success }: { data: string, success: () => void }) {
+        copied.push(data)
+        success()
       },
     },
   })
@@ -76,6 +122,9 @@ async function releaseRuntime(t: TestContext, manifest?: string, egress?: string
   return {
     ...host,
     home,
+    interruptNextRequest(callback: () => void) {
+      onNextRequest = callback
+    },
     connect(networkType: NetworkStatus['networkType']) {
       connection = networkType
       for (const listener of listeners) {
@@ -84,6 +133,8 @@ async function releaseRuntime(t: TestContext, manifest?: string, egress?: string
     },
     get saved() { return storage.get('precision-speed:speed-history:v1') },
     get writes() { return writes },
+    get randomCalls() { return randomCalls },
+    copied,
   }
 }
 
@@ -136,7 +187,10 @@ test('游客主动开始才查询出口，按归属选点并将当轮三项成�
   const fallbackOrigin = 'https://fallback.fixture.example'
   manifest.requestOrigins.push(fallbackOrigin)
   manifest.nodes.unshift({ ...preferred, origin: fallbackOrigin, nodeId: 'fixture-fallback', province: '44', carrier: 'telecom' })
-  const host = await releaseRuntime(t, JSON.stringify(manifest), EGRESS_CONFIG)
+  const host = await releaseRuntime(t, JSON.stringify(manifest), EGRESS_CONFIG, {
+    input: JSON.stringify(qualificationConfig()),
+    account: () => ({ miniProgram: { ...TRIAL, envVersion: 'release' } }),
+  })
   assert.deepEqual(host.calls, [])
   assert.equal(host.home.getSnapshot().state.status, 'idle')
 
@@ -168,6 +222,7 @@ test('游客主动开始才查询出口，按归属选点并将当轮三项成�
   const outcome = await attempt
   assert.equal(outcome.status, 'succeeded')
   assert.equal(outcome.result.nodeId, preferred.nodeId)
+  assert.doesNotMatch(outcome.roundId, /^local-/)
   assert.equal(outcome.result.methodId, preferred.profiles.wifi.methodId)
   assert.equal(outcome.result.latencyMs, 100)
   assert.ok(Math.abs(outcome.result.downloadMbps - 34.07872) < 1e-9)
@@ -178,8 +233,174 @@ test('游客主动开始才查询出口，按归属选点并将当轮三项成�
     assert.ok(!options.url.includes(outcome.roundId))
   }
   assert.equal(host.writes, 1)
+  assert.deepEqual(host.copied, [])
   assert.deepEqual(host.saved, [outcome.result])
   assert.doesNotMatch(JSON.stringify(host.saved), /117\.182\.103\.101|uapis\.cn|fixture\.example/)
+})
+
+test('验收入口默认关闭，丢失宿主信息时禁用混入的发布配置，发布宿主忽略试验候选', async (t) => {
+  const config = qualificationConfig()
+  const input = JSON.stringify(config)
+  const account = () => ({ miniProgram: TRIAL })
+  const cases: readonly [string, string | undefined, QualificationHost][] = [
+    ['正式 AppID 的开发版', MANIFEST, { input, account: () => ({ miniProgram: { ...TRIAL, envVersion: 'develop' } }) }],
+    ['其他 AppID 的体验版', MANIFEST, { input, account: () => ({ miniProgram: { ...TRIAL, appId: 'wxfixture' } }) }],
+    ['缺少宿主 API', MANIFEST, { input }],
+    ['宿主 API 抛出异常', MANIFEST, { input, account: () => { throw new Error('fixture') } }],
+    ['宿主没有版本', MANIFEST, { input, account: () => ({ miniProgram: { appId: OFFICIAL_APP_ID } }) }],
+    ['验收清单缺少运营方许可', MANIFEST, { input: JSON.stringify({ ...config, node: { ...config.node, approval: '' } }), account }],
+    ['验收清单缺少域名登记', MANIFEST, { input: JSON.stringify({ ...config, domainRegistration: '' }), account }],
+    ['验收节点域名不符', MANIFEST, { input: JSON.stringify({ ...config, requestOrigins: [ORIGIN] }), account }],
+    ['未知验收清单版本', MANIFEST, { input: JSON.stringify({ ...config, version: 2 }), account }],
+    ['发布输入误填验收变量', MANIFEST, { input: MANIFEST, account }],
+    ['确认发布时使用空正式清单', undefined, { input, account: () => ({ miniProgram: { ...TRIAL, envVersion: 'release' } }) }],
+    ['验收输入误填发布变量', input, { input: '' }],
+    ['验收清单附带发布节点仍被发布解析器拒绝', JSON.stringify({ ...config, ...transportManifest() }), { input: '' }],
+  ]
+  for (const [name, manifest, qualification] of cases) {
+    await t.test(name, async (t) => {
+      const host = await releaseRuntime(t, manifest, EGRESS_CONFIG, qualification)
+      const outcome = await host.home.start()
+      assert.equal(outcome.status, 'stopped')
+      assert.equal(outcome.reason, 'no-node')
+      assert.deepEqual(host.calls, [])
+      assert.deepEqual(host.copied, [])
+      assert.equal(host.saved, undefined)
+    })
+  }
+})
+
+test('正式 AppID 体验版先跑四个小样本，第二次主动开始走产品全轮，结果仅限本机', async (t) => {
+  const config = qualificationConfig()
+  const host = await releaseRuntime(t, MANIFEST, EGRESS_CONFIG, {
+    input: JSON.stringify(config),
+    account: () => ({ miniProgram: TRIAL }),
+  })
+  assert.deepEqual(host.calls, [])
+  assert.deepEqual(host.copied, [])
+  assert.equal(host.randomCalls, 0)
+
+  const small = host.home.start()
+  assert.equal(host.home.start(), small)
+  assert.equal(host.home.getSnapshot().state.status, 'running')
+  await setImmediate()
+  await respond(host, 0, textBytes('hello\n'))
+  for (const [i, bytes] of [[1, KIB], [2, 2 * KIB]]) {
+    assert.equal(new URL(host.calls[i].options.url).searchParams.get('size'), String(bytes))
+    await respond(host, i, new ArrayBuffer(bytes), 'application/octet-stream')
+  }
+  assert.equal(host.calls[3].options.method, 'POST')
+  assert.equal(host.calls[3].options.data?.byteLength, KIB)
+  assert.deepEqual(new Uint8Array(host.calls[3].options.data!).slice(0, 3), Uint8Array.of(0, 128, 255))
+  await respond(host, 3, textBytes('size=1024\n'), 'text/plain', 201)
+  assert.equal((await small).status, 'samples-verified')
+  assert.equal(host.calls.length, 4)
+  assert.equal(host.saved, undefined)
+  assert.equal(host.home.getSnapshot().state.status, 'idle')
+  const evidence = JSON.parse(host.copied[0])
+  assert.equal(evidence.phase, 'samples')
+  assert.equal(evidence.revision, config.revision)
+  assert.equal(evidence.networkType, 'wifi')
+  assert.deepEqual(evidence.samples.map((sample: { bytes: number }) => sample.bytes), [6, KIB, 2 * KIB, KIB])
+
+  const full = host.home.start()
+  assert.equal(host.home.start(), full)
+  await setImmediate()
+  for (let i = 4; i < 8; i++) {
+    await respond(host, i, textBytes('hello\n'))
+  }
+  for (const [i, bytes] of [[8, 64 * KIB], [9, 768 * KIB]]) {
+    assert.equal(new URL(host.calls[i].options.url).searchParams.get('size'), String(bytes))
+    await respond(host, i, new ArrayBuffer(bytes), 'application/octet-stream')
+  }
+  for (const [i, bytes] of [[10, 32 * KIB], [11, 384 * KIB]]) {
+    assert.equal(host.calls[i].options.data?.byteLength, bytes)
+    await respond(host, i, textBytes(`size=${bytes}\n`), 'text/plain', 201)
+  }
+
+  const outcome = await full
+  assert.equal(outcome.status, 'succeeded')
+  assert.equal(outcome.result.nodeId, config.node.nodeId)
+  assert.equal(outcome.result.methodId, 'speedtest-cn-variable-wifi-v1')
+  assert.match(outcome.roundId, /^local-/)
+  assert.equal(host.randomCalls, 0)
+  assert.equal(toScoreReport(outcome.result, { getCombination: () => assert.fail('不应查询可上报组合') }), null)
+  assert.deepEqual(host.saved, [outcome.result])
+  assert.equal(host.writes, 1)
+  assert.equal(host.calls.length, 12)
+  assert.ok(host.calls.every(({ options }) => new URL(options.url).origin === QUALIFICATION_ORIGIN))
+  const fullEvidence = JSON.parse(host.copied[1])
+  assert.equal(fullEvidence.phase, 'round')
+  assert.equal(fullEvidence.samples.length, 8)
+  assert.ok(fullEvidence.samples.every((sample: { elapsedMs: number }) => sample.elapsedMs === 100))
+  assert.deepEqual(fullEvidence.outcome, outcome)
+  assert.deepEqual(fullEvidence.preflight, evidence)
+  assert.doesNotMatch(host.copied.join(' '), /fixture\.example|size=1024|uapis\.cn/)
+
+  host.connect('wifi')
+  const afterNetworkChange = host.home.start()
+  await setImmediate()
+  await respond(host, 12, textBytes('hello\n'))
+  assert.equal(new URL(host.calls[13].options.url).searchParams.get('size'), String(KIB))
+  host.home.cancel()
+  assert.equal((await afterNetworkChange).status, 'stopped')
+  assert.equal(host.calls[13].aborts, 1)
+  assert.equal(host.writes, 1)
+})
+
+test('小样本隔离超限与取消，超时和迟到回调无法启动后续请求', async (t) => {
+  const host = await releaseRuntime(t, undefined, undefined, {
+    input: JSON.stringify(qualificationConfig()),
+    account: () => ({ miniProgram: TRIAL }),
+  })
+  host.connect('4g')
+  const outsideProfile = await host.home.start()
+  assert.equal(outsideProfile.status, 'stopped')
+  assert.equal(outsideProfile.reason, 'no-node')
+  assert.deepEqual(host.calls, [])
+  host.connect('wifi')
+
+  const failed = host.home.start()
+  await setImmediate()
+  await respond(host, 0, textBytes('hello\n'))
+  host.calls[1].headers(responseHeaders(10 * 1024 * KIB, 'application/octet-stream'), 200)
+  const failedOutcome = await failed
+  assert.equal(failedOutcome.status, 'stopped')
+  assert.equal(failedOutcome.reason, 'protocol')
+  assert.equal(host.calls[1].aborts, 1)
+
+  for (const [reason, interrupt] of [
+    ['cancelled', host.home.cancel],
+    ['background', host.home.onAppHide],
+    ['network-changed', () => host.connect('4g')],
+  ] as const) {
+    host.connect('wifi')
+    const attempt = host.home.start()
+    await setImmediate()
+    const i = host.calls.length - 1
+    interrupt()
+    const outcome = await attempt
+    assert.equal(outcome.status, 'stopped')
+    assert.equal(outcome.reason, reason)
+    assert.equal(host.calls[i].aborts, 1)
+    await respond(host, i, textBytes('hello\n'))
+    assert.equal(host.calls.length, i + 1)
+  }
+
+  host.connect('wifi')
+  host.interruptNextRequest(() => host.connect('none'))
+  const interruptedWhileOpening = await host.home.start()
+  assert.equal(interruptedWhileOpening.status, 'stopped')
+  assert.equal(interruptedWhileOpening.reason, 'offline')
+  assert.equal(host.calls.at(-1)?.aborts, 1)
+
+  host.connect('wifi')
+  const timeout = host.home.start()
+  const outcome = await timeout
+  assert.equal(outcome.status, 'stopped')
+  assert.equal(outcome.reason, 'timeout')
+  assert.equal(host.calls.at(-1)?.aborts, 1)
+  assert.equal(host.saved, undefined)
 })
 
 test('损坏的出口配置降级到直接探测，协议失败可重试且旧回调不会推进', async (t) => {

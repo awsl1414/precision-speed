@@ -1,13 +1,20 @@
-import type { SpeedTestChannel, SpeedTestRequestContext } from '../../features/speed-test/index.ts'
+import type { SpeedTestChannel, SpeedTestLatencySample, SpeedTestRequestContext } from '../../features/speed-test/index.ts'
 import type { HttpRequestDependencies } from './http-request.ts'
-import type { HttpSpeedTestCandidate, SpeedTestMethod } from './manifest.ts'
+import type { HttpSpeedTestCandidate, SpeedTestMethod, SpeedTestQualification } from './manifest.ts'
 import { rejectedRequest, requestBinary } from './http-request.ts'
 import { failRequest, readAscii } from './http-response.ts'
-import { DEFAULT_SPEED_TEST_MANIFEST, readEnabledNodes } from './manifest.ts'
+import { DEFAULT_SPEED_TEST_MANIFEST, readEnabledNodes, SPEED_TEST_METHODS } from './manifest.ts'
 
 type ValidatedNode = ReturnType<typeof readEnabledNodes>[number]
 type Endpoint = ValidatedNode['endpoints'][keyof ValidatedNode['endpoints']]
 type BudgetedContext = SpeedTestRequestContext & { readonly remainingBytes?: number }
+type SampleLimits = Pick<SpeedTestMethod, 'downloadStepBytes' | 'uploadStepBytes' | 'maxDownloadBytes' | 'maxUploadBytes'>
+type TransportDependencies = HttpRequestDependencies & { readonly random?: () => number }
+
+export interface QualificationSample extends SpeedTestLatencySample {
+  readonly phase: 'ping' | 'download' | 'upload'
+  readonly bytes: number
+}
 
 const RECEIPT_ENDING = { none: '', lf: '\n', crlf: '\r\n' } as const
 
@@ -32,10 +39,11 @@ function uploadPayload(bytes: number): ArrayBuffer {
 }
 
 function createChannel(
-  { nodeId, origin, endpoints }: ValidatedNode,
-  method: SpeedTestMethod,
+  { nodeId, origin, endpoints }: Pick<ValidatedNode, 'nodeId' | 'origin' | 'endpoints'>,
+  method: SampleLimits,
   deps: HttpRequestDependencies,
   nonce: () => string,
+  observe?: (sample: QualificationSample) => void,
 ): SpeedTestChannel {
   function url(endpoint: Endpoint, bytes?: number): string {
     const params: string[] = []
@@ -66,6 +74,7 @@ function createChannel(
         if (readAscii(data) !== ping.body) {
           failRequest('protocol')
         }
+        observe?.({ phase: 'ping', elapsedMs, bytes: data.byteLength })
         return { elapsedMs }
       })
     },
@@ -84,7 +93,10 @@ function createChannel(
           maxResponseBytes: method.maxDownloadBytes,
           exactBytes: bytes,
         },
-      }, (data, elapsedMs) => ({ elapsedMs, bytes: data.byteLength }))
+      }, (data, elapsedMs) => {
+        observe?.({ phase: 'download', elapsedMs, bytes: data.byteLength })
+        return { elapsedMs, bytes: data.byteLength }
+      })
     },
     upload(bytes: number, context: BudgetedContext) {
       if (!validSample(bytes, method.uploadStepBytes, method.maxUploadBytes, context)) {
@@ -107,23 +119,27 @@ function createChannel(
         if (readAscii(data) !== receipt) {
           failRequest('protocol')
         }
+        observe?.({ phase: 'upload', elapsedMs, bytes })
         return { elapsedMs, bytes }
       })
     },
   })
 }
 
-export function createHttpSpeedTestTransport(
-  deps: HttpRequestDependencies & { readonly random?: () => number },
-  manifest: unknown = DEFAULT_SPEED_TEST_MANIFEST,
-): { readonly readCandidates: () => readonly HttpSpeedTestCandidate[] } {
-  const random = deps.random ?? Math.random
+function createNonce(random: () => number) {
   let counter = 0
-  const nonce = () => {
+  return () => {
     const value = Math.floor(random() * 0x100000000).toString(36)
     counter += 1
     return `${value}.${counter.toString(36)}`
   }
+}
+
+export function createHttpSpeedTestTransport(
+  deps: TransportDependencies,
+  manifest: unknown = DEFAULT_SPEED_TEST_MANIFEST,
+): { readonly readCandidates: () => readonly HttpSpeedTestCandidate[] } {
+  const nonce = createNonce(deps.random ?? Math.random)
   const candidates = Object.freeze(readEnabledNodes(manifest).map((node) => {
     const { nodeId, label, province, carrier } = node
     const profiles: HttpSpeedTestCandidate['profiles'] = Object.freeze({
@@ -143,4 +159,30 @@ export function createHttpSpeedTestTransport(
     return Object.freeze({ nodeId, label, province, carrier, profiles })
   }))
   return { readCandidates: () => candidates }
+}
+
+export function createQualificationTransport(
+  deps: TransportDependencies,
+  { node, profile }: SpeedTestQualification,
+  observe: (sample: QualificationSample) => void,
+) {
+  const nonce = createNonce(deps.random ?? Math.random)
+  const method = SPEED_TEST_METHODS[profile]
+  const { nodeId, label, province, carrier } = node
+  const candidates: readonly HttpSpeedTestCandidate[] = [{
+    nodeId,
+    label,
+    province,
+    carrier,
+    profiles: {
+      [profile]: { methodId: method.methodId, channel: createChannel(node, method, deps, nonce, observe) },
+    },
+  }]
+  const smallSamples = createChannel(node, {
+    downloadStepBytes: 1024,
+    uploadStepBytes: 1024,
+    maxDownloadBytes: 2048,
+    maxUploadBytes: 1024,
+  }, deps, nonce, observe)
+  return { readCandidates: () => candidates, smallSamples }
 }

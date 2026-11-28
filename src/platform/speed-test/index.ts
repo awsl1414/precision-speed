@@ -1,3 +1,6 @@
 export { createUapiEgressAdapter, DEFAULT_UAPI_EGRESS_CONFIG } from './egress.ts'
-export { DEFAULT_SPEED_TEST_MANIFEST, SPEED_TEST_METHODS } from './manifest.ts'
-export { createHttpSpeedTestTransport } from './transport.ts'
+export { DEFAULT_SPEED_TEST_MANIFEST, readSpeedTestQualification, SPEED_TEST_METHODS } from './manifest.ts'
+export type { QualificationEvidence } from './qualification.ts'
+export { createQualificationHome } from './qualification.ts'
+export type { QualificationSample } from './transport.ts'
+export { createHttpSpeedTestTransport, createQualificationTransport } from './transport.ts'

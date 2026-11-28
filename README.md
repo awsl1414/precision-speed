@@ -4,6 +4,8 @@ Precision Speed 是一个微信网络测速小程序，首版规划包括测速�
 
 项目使用 `weapp-vite`、`wevu` 和 Vue SFC。开发版已接入一级导航、说明、测量核心和云业务身份核心。测速采用第三方节点直连，正式节点等待微信真机验收。 [测速接入与验收](openspec/changes/add-network-speed-test/transport-decision.md)
 
+正式 AppID 的体验版可按操作说明采集首个节点的小样本和全轮证据。 [微信测速发布与真机验收](src/platform/speed-test/README.md)
+
 首版功能、字段和流程图统一见[精准测速产品文档](docs/product/precision-speed.md)。界面与交互见 [Figma 正式设计](https://www.figma.com/design/h5kEfXMxmHn6mYVNgOKEPl/precision-speed?node-id=12-2749)。
 
 ## 分支约定

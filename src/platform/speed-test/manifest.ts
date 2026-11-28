@@ -57,6 +57,14 @@ interface ValidatedNode {
   readonly profiles: Partial<Record<Profile, SpeedTestMethod>>
 }
 
+type NodeDefinition = Omit<ValidatedNode, 'profiles'>
+
+export interface SpeedTestQualification {
+  readonly revision: string
+  readonly node: NodeDefinition
+  readonly profile: Profile
+}
+
 interface CandidateProfile {
   readonly methodId: string
   readonly channel: SpeedTestChannel
@@ -159,23 +167,26 @@ function readEndpoints(value: unknown): NodeEndpoints | undefined {
   }
 }
 
+function canReadUploadReceipt(endpoints: NodeEndpoints, method: SpeedTestMethod): boolean {
+  const endingBytes = { none: 0, lf: 1, crlf: 2 }[endpoints.upload.lineEnding]
+  return endpoints.upload.maxResponseBytes >= 'size='.length + String(method.maxUploadBytes).length + endingBytes
+}
+
 function supportsProfile(value: unknown, method: SpeedTestMethod, endpoints: NodeEndpoints): boolean {
   if (!isRecord(value) || !isRecord(value.verification)) {
     return false
   }
-  const receiptEndingBytes = { none: 0, lf: 1, crlf: 2 }[endpoints.upload.lineEnding]
   return value.methodId === method.methodId
     && value.downloadStepBytes === method.downloadStepBytes
     && value.uploadStepBytes === method.uploadStepBytes
     && value.maxDownloadResponseBytes === method.maxDownloadBytes
     && value.maxUploadRequestBytes === method.maxUploadBytes
-    && endpoints.upload.maxResponseBytes >= 'size='.length + String(method.maxUploadBytes).length + receiptEndingBytes
+    && canReadUploadReceipt(endpoints, method)
     && hasEvidence(value.verification.ios) && hasEvidence(value.verification.android)
 }
 
-function readNode(value: unknown, requestOrigins: unknown): ValidatedNode | undefined {
-  if (!isRecord(value) || value.enabled !== true || value.protocol !== VARIABLE_PROTOCOL
-    || !isApprovedOrigin(value.origin, requestOrigins) || !isRecord(value.profiles)
+function readNodeDefinition(value: Record<string, unknown>, requestOrigins: unknown): NodeDefinition | undefined {
+  if (value.protocol !== VARIABLE_PROTOCOL || !isApprovedOrigin(value.origin, requestOrigins)
     || !hasEvidence(value.providerNodeId) || !hasEvidence(value.operator)
     || !hasEvidence(value.city) || !hasEvidence(value.approval) || !hasEvidence(value.label)
     || typeof value.nodeId !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(value.nodeId)
@@ -188,21 +199,47 @@ function readNode(value: unknown, requestOrigins: unknown): ValidatedNode | unde
   if (!province || !carrier || !endpoints) {
     return
   }
+  return { nodeId: value.nodeId, label: value.label, origin: value.origin, carrier, province, endpoints }
+}
+
+function readNode(value: Record<string, unknown>, requestOrigins: unknown): ValidatedNode | undefined {
+  if (value.enabled !== true || !isRecord(value.profiles)) {
+    return
+  }
+  const node = readNodeDefinition(value, requestOrigins)
+  if (!node) {
+    return
+  }
   const profiles: ValidatedNode['profiles'] = {}
   for (const profile of ['wifi', 'conservative'] as const) {
     const method = SPEED_TEST_METHODS[profile]
-    if (supportsProfile(value.profiles[profile], method, endpoints)) {
+    if (supportsProfile(value.profiles[profile], method, node.endpoints)) {
       profiles[profile] = method
     }
   }
   if (!profiles.wifi && !profiles.conservative) {
     return
   }
-  return { nodeId: value.nodeId, label: value.label, origin: value.origin, carrier, province, endpoints, profiles }
+  return { ...node, profiles }
+}
+
+export function readSpeedTestQualification(value: unknown): SpeedTestQualification | undefined {
+  if (!isRecord(value) || value.kind !== 'device-qualification' || value.version !== 1
+    || typeof value.revision !== 'string' || !/^[\w.-]{1,64}$/.test(value.revision)
+    || value.revision.trim() !== value.revision || !hasEvidence(value.domainRegistration)
+    || !Array.isArray(value.requestOrigins) || value.requestOrigins.length !== 1
+    || !isRecord(value.node) || (value.profile !== 'wifi' && value.profile !== 'conservative')) {
+    return
+  }
+  const node = readNodeDefinition(value.node, value.requestOrigins)
+  if (node && canReadUploadReceipt(node.endpoints, SPEED_TEST_METHODS[value.profile])) {
+    return { revision: value.revision, node, profile: value.profile }
+  }
 }
 
 export function readEnabledNodes(manifest: unknown): ValidatedNode[] {
-  if (!isRecord(manifest) || manifest.version !== 1 || !Array.isArray(manifest.nodes)) {
+  if (!isRecord(manifest) || manifest.kind === 'device-qualification'
+    || manifest.version !== 1 || !Array.isArray(manifest.nodes)) {
     return []
   }
   const entries = new Map<string, ValidatedNode | undefined>()
