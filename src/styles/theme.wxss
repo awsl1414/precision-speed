@@ -1,0 +1,30 @@
+page,
+.ps-theme {
+  --ps-color-canvas: #f8fafb;
+  --ps-color-surface: #fff;
+  --ps-color-hero: #fff;
+  --ps-color-panel: #edf4f6;
+  --ps-color-neutral: #eef2f4;
+  --ps-color-line: #d7e1e6;
+  --ps-color-outline: #a8bec8;
+  --ps-color-text: #142b38;
+  --ps-color-muted: #4d6573;
+  --ps-color-accent: #00687d;
+  --ps-color-primary: #087185;
+  --ps-color-on-primary: #fff;
+  --ps-color-accent-soft: #e7f2f4;
+  --ps-color-meter: #f0f7fa;
+  --ps-color-positive: #176448;
+  --ps-color-positive-soft: #e8f5ed;
+  --ps-color-alert: #a3323a;
+  --ps-color-alert-soft: #fbecef;
+  --ps-color-warning: #74511e;
+  --ps-color-warning-soft: #fff4e5;
+  --ps-tab-bar-height: 69px;
+  --ps-page-gutter: 20px;
+}
+
+page {
+  color: var(--ps-color-text);
+  background: var(--ps-color-canvas);
+}

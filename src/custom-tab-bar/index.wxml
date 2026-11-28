@@ -1,0 +1,26 @@
+<view
+  class="ps-theme tab-bar {{covered ? 'tab-bar--covered' : ''}}"
+  aria-hidden="{{covered}}"
+  style="padding-bottom: {{bottomInset}}px"
+>
+  <view class="tab-bar__items" aria-role="tablist">
+    <button
+      wx:for="{{items}}"
+      wx:key="pagePath"
+      class="tab-bar__item {{selected === item.pagePath ? 'tab-bar__item--selected' : ''}}"
+      data-tab="{{item.pagePath}}"
+      aria-role="tab"
+      aria-selected="{{selected === item.pagePath}}"
+      hover-class="tab-bar__item--pressed"
+      bindtap="onTabTap"
+    >
+      <image
+        class="tab-bar__icon"
+        src="/{{selected === item.pagePath ? item.selectedIconPath : item.iconPath}}"
+        mode="aspectFit"
+        aria-hidden="{{true}}"
+      />
+      <text class="tab-bar__label">{{item.text}}</text>
+    </button>
+  </view>
+</view>

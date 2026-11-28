@@ -1,9 +1,181 @@
+<script setup lang="ts">
+import { onHide, onResize, onShow, ref } from 'wevu'
+import AppHeader from '../../components/AppHeader.vue'
+import { syncTabBar, takeAboutTarget } from '../../platform/wechat/navigation'
+import { readWindowLayout } from '../../platform/wechat/window-layout'
+
+const questions = [
+  {
+    id: 'metrics',
+    question: '怎么看下载、上传和延迟？',
+    answer: '下载对应设备接收数据，上传对应设备发送数据。延迟是一次请求往返的时间。测速结果反映当前设备到测速服务的连接。',
+  },
+  {
+    id: 'units',
+    question: 'Mbps 和 MB/s 有什么区别？',
+    answer: '两种单位衡量相同的速率。8 Mbps 等于 1 MB/s，可以在测速首页切换。',
+  },
+  {
+    id: 'comparison',
+    question: '「超过 X%」是什么意思？',
+    answer: '下载和上传分别与近 7 天内的有效可比公开成绩比较。可比成绩少于 20 条时暂不显示百分比。',
+  },
+  {
+    id: 'signal-strength',
+    question: '为什么读不到信号强度？',
+    answer: '设备和微信提供的网络信息可能不同。网络类型描述连接方式，信号强度仅在取得实测值时显示。',
+  },
+  {
+    id: 'data-usage',
+    question: '测速为什么消耗流量？',
+    answer: '测速需要传输数据，传输量随测量变化。使用蜂窝网络时请留意流量套餐。',
+  },
+  {
+    id: 'history',
+    question: '怎样回看、公开或撤回成绩？',
+    answer: '成功成绩会自动保存到本机历史。你可以自行公开一条成绩，也可在已公开的记录上选择撤回。',
+  },
+] as const
+
+type QuestionId = typeof questions[number]['id']
+
+const layout = ref(readWindowLayout())
+const expanded = ref<QuestionId>()
+const scrollTarget = ref('')
+
+onShow(() => {
+  syncTabBar()
+  layout.value = readWindowLayout()
+  expanded.value = takeAboutTarget()
+  scrollTarget.value = expanded.value ? `faq-${expanded.value}` : 'faq-start'
+})
+
+onHide(() => {
+  scrollTarget.value = ''
+})
+
+onResize(() => {
+  layout.value = readWindowLayout()
+})
+
+function toggleQuestion(id: QuestionId) {
+  expanded.value = expanded.value === id ? undefined : id
+}
+</script>
+
 <template>
-  <view />
+  <view class="ps-theme about" :style="{ paddingBottom: `calc(var(--ps-tab-bar-height) + ${layout.bottomInset}px)` }">
+    <AppHeader title="说明" :layout="layout">
+      <template #subtitle>
+        <text class="about__subtitle">测速指标、网络常识和使用说明</text>
+      </template>
+    </AppHeader>
+    <scroll-view class="about__scroll" :scroll-y="true" :scroll-into-view="scrollTarget">
+      <view id="faq-start" class="faq">
+        <view v-for="item in questions" :id="`faq-${item.id}`" :key="item.id" class="faq__item">
+          <button
+            class="faq__question"
+            :aria-expanded="expanded === item.id"
+            hover-class="faq__question--pressed"
+            @tap="toggleQuestion(item.id)"
+          >
+            <text class="faq__label">{{ item.question }}</text>
+            <image
+              class="faq__chevron"
+              :class="{ 'faq__chevron--expanded': expanded === item.id }"
+              src="/assets/shell/chevron-down.png"
+              mode="aspectFit"
+              :aria-hidden="true"
+            />
+          </button>
+          <view v-if="expanded === item.id" class="faq__answer">
+            {{ item.answer }}
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+  </view>
 </template>
 
 <json>
 {
-  "navigationBarTitleText": "说明"
+  "navigationBarTitleText": "说明",
+  "disableScroll": true
 }
 </json>
+
+<style scoped>
+.about {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.about__subtitle {
+  display: block;
+  padding: 14px 0;
+}
+
+.about__scroll {
+  flex: 1;
+  height: 0;
+  min-height: 0;
+}
+
+.faq {
+  padding: 0 var(--ps-page-gutter) 20px;
+}
+
+.faq__item {
+  border-bottom: 1px solid var(--ps-color-line);
+}
+
+.faq__question {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 68px;
+  padding: 16px 2px 16px 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--ps-color-text);
+  text-align: left;
+  background: transparent;
+  border-radius: 0;
+}
+
+.faq__question::after {
+  border: 0;
+}
+
+.faq__question--pressed {
+  background: var(--ps-color-accent-soft);
+}
+
+.faq__label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.faq__chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.faq__chevron--expanded {
+  transform: rotate(180deg);
+}
+
+.faq__answer {
+  padding: 0 20px 24px 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ps-color-muted);
+}
+</style>
