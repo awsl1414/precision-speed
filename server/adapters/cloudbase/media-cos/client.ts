@@ -12,7 +12,7 @@ export interface CosCredentials {
 export interface CosOptions {
   readonly bucket: string
   readonly region: string
-  readonly credentials: () => CosCredentials | Promise<CosCredentials>
+  readonly credentials: (deadlineMs?: number) => CosCredentials | Promise<CosCredentials>
   readonly now?: () => number
   readonly fetch?: typeof fetch
   readonly requestTimeoutMs?: number
@@ -58,12 +58,16 @@ export function createCosClient({
   const host = `${bucket}.cos.${region}.myqcloud.com`
   const origin = `https://${host}`
 
-  async function getCredentials() {
-    const auth = await credentials()
+  async function getCredentials(deadlineMs = Number.MAX_SAFE_INTEGER) {
+    if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= now()) {
+      return unavailable()
+    }
+    const auth = await credentials(deadlineMs)
     if (!auth || typeof auth.secretId !== 'string' || !/^[\w-]+$/.test(auth.secretId)
       || typeof auth.secretKey !== 'string' || !auth.secretKey.trim()
       || (access === 'role' && !auth.sessionToken)
       || (auth.sessionToken !== undefined && (typeof auth.sessionToken !== 'string' || !/^[\x21-\x7E]+$/.test(auth.sessionToken)))
+      || deadlineMs <= now()
       || (auth.expiresAtMs !== undefined && (!Number.isSafeInteger(auth.expiresAtMs) || auth.expiresAtMs <= now()))) {
       return unavailable()
     }
@@ -97,7 +101,7 @@ export function createCosClient({
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= now()) {
       return unavailable()
     }
-    const auth = await getCredentials()
+    const auth = await getCredentials(deadlineMs)
     const nowMs = now()
     const expiresAtMs = Math.min(nowMs + requestTimeoutMs, deadlineMs, auth.expiresAtMs ?? Number.MAX_SAFE_INTEGER)
     const url = objectUrl(key)

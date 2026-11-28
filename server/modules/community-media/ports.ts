@@ -25,9 +25,14 @@ export interface MediaCleanupCandidate {
   readonly id: string
 }
 
+export interface MediaStoreBudget {
+  readonly stopAtMs: number
+  readonly signal?: AbortSignal
+}
+
 export interface MediaStore {
-  transaction: <T>(work: (transaction: MediaTransaction) => Promise<T>) => Promise<T>
-  scanCleanup: (query: { readonly nowMs: number, readonly limit: number }) => Promise<readonly MediaCleanupCandidate[]>
+  transaction: <T>(work: (transaction: MediaTransaction) => Promise<T>, budget?: MediaStoreBudget) => Promise<T>
+  scanCleanup: (query: { readonly nowMs: number, readonly limit: number }, budget?: MediaStoreBudget) => Promise<readonly MediaCleanupCandidate[]>
 }
 
 export interface UploadPolicyInput {

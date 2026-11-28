@@ -37,27 +37,36 @@ export function createWechatReviewClient({
   timeoutMs = 2500,
 }: WechatReviewOptions) {
   let cachedToken: Token | undefined
-  let pendingToken: Promise<Token | undefined> | undefined
+  const pendingTokens = new Map<number, Promise<Token | undefined>>()
 
-  async function post(url: URL, body: object) {
+  async function post(url: URL, body: object, stopAtMs: number) {
+    const remainingMs = Math.floor(Math.min(timeoutMs, stopAtMs - now()))
+    if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) {
+      return undefined
+    }
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(remainingMs),
       redirect: 'error',
     })
-    return response.ok ? wechatResponseObject(await response.json()) : undefined
+    if (!response.ok) {
+      await response.body?.cancel()
+      return undefined
+    }
+    const result = wechatResponseObject(await response.json())
+    return now() < stopAtMs ? result : undefined
   }
 
-  async function fetchToken(): Promise<Token | undefined> {
+  async function fetchToken(stopAtMs: number): Promise<Token | undefined> {
     const startedAtMs = now()
     const response = await post(new URL('/cgi-bin/stable_token', apiOrigin), {
       grant_type: 'client_credential',
       appid: appId,
       secret: appSecret,
       force_refresh: false,
-    })
+    }, stopAtMs)
     if (!response || (response.errcode !== undefined && response.errcode !== 0)) {
       return undefined
     }
@@ -73,32 +82,38 @@ export function createWechatReviewClient({
     return { value, expiresAtMs }
   }
 
-  async function token() {
+  async function token(stopAtMs: number) {
     if (cachedToken && cachedToken.expiresAtMs > now()) {
       return cachedToken
     }
-    pendingToken ??= fetchToken().then((token) => {
-      cachedToken = token
-      return token
-    }).finally(() => {
-      pendingToken = undefined
-    })
-    return pendingToken
+    let pending = pendingTokens.get(stopAtMs)
+    if (!pending) {
+      pending = fetchToken(stopAtMs).then((token) => {
+        if (token) {
+          cachedToken = token
+        }
+        return token
+      }).finally(() => {
+        pendingTokens.delete(stopAtMs)
+      })
+      pendingTokens.set(stopAtMs, pending)
+    }
+    return pending
   }
 
-  function check(credential: Token, path: ReviewPath, body: object) {
+  function check(credential: Token, path: ReviewPath, body: object, stopAtMs: number) {
     const url = new URL(apiOrigin)
     url.pathname = path
     url.searchParams.set('access_token', credential.value)
-    return post(url, body)
+    return post(url, body, Math.min(stopAtMs, credential.expiresAtMs))
   }
 
-  return async function requestReview(path: ReviewPath, body: object) {
-    const credential = await token()
+  return async function requestReview(path: ReviewPath, body: object, stopAtMs = Number.MAX_SAFE_INTEGER) {
+    const credential = await token(stopAtMs)
     if (!credential) {
       return undefined
     }
-    const result = await check(credential, path, body)
+    const result = await check(credential, path, body, stopAtMs)
     if (!isCredentialRejection(path, result)) {
       return result
     }
@@ -107,8 +122,8 @@ export function createWechatReviewClient({
     if (cachedToken === credential) {
       cachedToken = undefined
     }
-    const refreshed = await token()
-    const retried = refreshed && await check(refreshed, path, body)
+    const refreshed = await token(stopAtMs)
+    const retried = refreshed && await check(refreshed, path, body, stopAtMs)
     if (cachedToken === refreshed && isCredentialRejection(path, retried)) {
       cachedToken = undefined
     }

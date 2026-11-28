@@ -62,28 +62,35 @@ export function createImageReviewWork({ appId, store, processor, gateway, leaseM
       }
       await tx.putWork(claimed)
       return { work: claimed, derive }
-    })
+    }, { stopAtMs })
   }
 
   async function deriveImage(work: Processing, stopAtMs: number): Promise<DerivationIssue | undefined> {
     const { postId, revision, imageId } = work
     const target = { postId, revision, imageId }
     try {
-      const reservation = await processor.beginDerivation(target)
+      const workDeadline = Math.min(stopAtMs, work.nextRunAtMs)
+      if (workDeadline <= now()) {
+        return
+      }
+      const reservation = await processor.beginDerivation(target, workDeadline)
       if (!reservation) {
         return
       }
       const { attemptId, sealed, keys, writeUntilMs } = reservation
-      const deadline = Math.min(writeUntilMs, stopAtMs, work.nextRunAtMs)
+      const deadline = Math.min(writeUntilMs, workDeadline)
       if (deadline <= now()) {
         return
       }
-      const result = await processor.process({ sealed, keys, writeUntilMs: deadline })
+      const result = await processor.process({ attemptId, sealed, keys, writeUntilMs: deadline })
+      if (now() >= deadline) {
+        return
+      }
       if (result.outcome === 'invalid' || result.outcome === 'unsupported') {
         return result.outcome
       }
-      if (result.outcome === 'sanitized' && now() < deadline) {
-        await processor.commitDerivation(target, attemptId, result.variants)
+      if (result.outcome === 'sanitized') {
+        await processor.commitDerivation(target, attemptId, result.variants, deadline)
       }
     }
     catch {
@@ -129,10 +136,10 @@ export function createImageReviewWork({ appId, store, processor, gateway, leaseM
       }
       await tx.putWork(requesting)
       return { requesting, full }
-    })
+    }, { stopAtMs: Math.min(stopAtMs, work.nextRunAtMs) })
   }
 
-  async function bindTrace(work: Requesting, traceId: string | undefined): Promise<ImageReviewDiagnostic[]> {
+  async function bindTrace(work: Requesting, traceId: string | undefined, stopAtMs: number): Promise<ImageReviewDiagnostic[]> {
     return store.transaction(async (tx) => {
       const latest = await tx.getWork(work.id)
       const nowMs = now()
@@ -162,7 +169,7 @@ export function createImageReviewWork({ appId, store, processor, gateway, leaseM
       await tx.putWork({ ...workIdentity(work), state: 'waiting', proof, nextRunAtMs: deadlineAtMs })
       const inbox = await tx.getInbox(traceKey)
       return inbox ? consumeInbox(tx, appId, inbox, nowMs) : []
-    })
+    }, { stopAtMs: Math.min(stopAtMs, work.nextRunAtMs) })
   }
 
   async function processWork(id: string, stopAtMs: number): Promise<ImageReviewDiagnostic[]> {
@@ -172,6 +179,9 @@ export function createImageReviewWork({ appId, store, processor, gateway, leaseM
     }
     const { work, derive } = claimed
     const problem = derive ? await deriveImage(work, stopAtMs) : undefined
+    if (now() >= Math.min(stopAtMs, work.nextRunAtMs)) {
+      return []
+    }
     const prepared = await prepareRequest(work, problem, stopAtMs)
     if (!prepared) {
       return []
@@ -187,7 +197,7 @@ export function createImageReviewWork({ appId, store, processor, gateway, leaseM
         traceId = undefined
       }
     }
-    return bindTrace(prepared.requesting, traceId)
+    return now() < requestDeadline ? bindTrace(prepared.requesting, traceId, requestDeadline) : []
   }
 
   return { processWork }

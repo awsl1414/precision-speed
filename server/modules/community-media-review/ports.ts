@@ -1,4 +1,4 @@
-import type { createCommunityMedia, MediaImage, MediaPost, SanitizedImage, SealedImage } from '../community-media/index.ts'
+import type { createCommunityMedia, MediaImage, MediaPost, MediaStoreBudget, SanitizedImage } from '../community-media/index.ts'
 import type { ReviewFailure } from '../community/contracts.ts'
 
 export const imageReviewWorkKind = 'community.imageReview'
@@ -108,19 +108,16 @@ export interface ImageReviewCandidate {
 }
 
 export interface ImageReviewStore {
-  transaction: <T>(work: (tx: ImageReviewTransaction) => Promise<T>) => Promise<T>
-  scanDue: (query: { readonly nowMs: number, readonly limit: number }) => Promise<readonly ImageReviewCandidate[]>
+  transaction: <T>(work: (tx: ImageReviewTransaction) => Promise<T>, budget?: MediaStoreBudget) => Promise<T>
+  scanDue: (query: { readonly nowMs: number, readonly limit: number }, budget?: MediaStoreBudget) => Promise<readonly ImageReviewCandidate[]>
 }
 
 type MediaDerivation = Pick<ReturnType<typeof createCommunityMedia>, 'beginDerivation' | 'commitDerivation'>
+type DerivationLease = NonNullable<Awaited<ReturnType<MediaDerivation['beginDerivation']>>>
 type DerivedMetadata = Parameters<MediaDerivation['commitDerivation']>[2]
 
 export interface ImageReviewProcessor extends MediaDerivation {
-  process: (input: {
-    readonly sealed: SealedImage
-    readonly keys: Readonly<Record<'full' | 'thumb', string>>
-    readonly writeUntilMs: number
-  }) => Promise<
+  process: (input: Readonly<DerivationLease>) => Promise<
     | { readonly outcome: 'sanitized', readonly variants: DerivedMetadata }
     | { readonly outcome: 'invalid' | 'unsupported' | 'unavailable' }
   >

@@ -10,6 +10,7 @@ export interface WechatImageReviewOptions extends WechatReviewOptions {
 export interface WechatImageReviewInput {
   readonly authorOpenId: string
   readonly fullKey: string
+  readonly stopAtMs?: number
 }
 
 export type WechatImageReviewSubmission = { readonly status: 'submitted', readonly traceId: string } | { readonly status: 'unavailable' }
@@ -26,19 +27,20 @@ function isSignedReviewUrl(value: unknown, fullKey: string): value is string {
 }
 
 export function createWechatImageReviewer(options: WechatImageReviewOptions) {
-  const { appId, appSecret, reviewReader } = options
+  const { appId, appSecret, reviewReader, now = Date.now } = options
   const requestReview = createWechatReviewClient(options)
 
   return async function submitImageReview(input: WechatImageReviewInput): Promise<WechatImageReviewSubmission> {
     try {
-      const { authorOpenId, fullKey } = input
+      const { authorOpenId, fullKey, stopAtMs } = input
       if (!hasWechatValue(appId) || !hasWechatValue(appSecret)
+        || (stopAtMs !== undefined && (!Number.isSafeInteger(stopAtMs) || stopAtMs <= now()))
         || typeof authorOpenId !== 'string' || !authorOpenId || authorOpenId.length > 128 || /[^\w-]/.test(authorOpenId)
         || typeof fullKey !== 'string' || !isMediaObjectKey(fullKey) || !fullKey.endsWith('/full')) {
         return { status: 'unavailable' }
       }
 
-      const mediaUrl = await reviewReader.signReviewGet(fullKey)
+      const mediaUrl = await reviewReader.signReviewGet(fullKey, stopAtMs)
       if (!isSignedReviewUrl(mediaUrl, fullKey)) {
         return { status: 'unavailable' }
       }
@@ -49,7 +51,7 @@ export function createWechatImageReviewer(options: WechatImageReviewOptions) {
         version: 2,
         scene: 3,
         openid: authorOpenId,
-      })
+      }, stopAtMs)
       const traceId = result?.trace_id
       if (result?.errcode === 0 && typeof traceId === 'string' && traceId.length > 0
         && traceId.length <= 128 && !/[^\w.-]/.test(traceId)) {

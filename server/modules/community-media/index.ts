@@ -10,7 +10,7 @@ export type { ImageReadAuthorization } from './grants.ts'
 export { isId as isMediaId, isImageIdList as isMediaImageIdList } from './internal.ts'
 export type { DraftSlot, ImageBinding, ImageGrant, MediaImage, MediaObject, MediaPost, MediaReport, MediaViewerSession, SanitizedImage, SealedImage } from './model.ts'
 export { isMediaObjectKey, MediaError, mediaLimits } from './model.ts'
-export type { MediaCleanupCandidate, MediaOptions, MediaStorage, MediaStore, MediaTransaction, UploadPolicyInput } from './ports.ts'
+export type { MediaCleanupCandidate, MediaOptions, MediaStorage, MediaStore, MediaStoreBudget, MediaTransaction, UploadPolicyInput } from './ports.ts'
 
 export function createCommunityMedia(options: MediaOptions) {
   const url = new URL(options.downloadBaseUrl)

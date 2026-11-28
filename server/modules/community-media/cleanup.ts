@@ -85,33 +85,51 @@ export function createCleanup({ store, storage, now, randomId, objectLeaseMs }: 
     })
   }
 
-  async function cleanupMedia(limit = 50) {
+  async function cleanupMedia(limit = 50, stopAtMs = Number.MAX_SAFE_INTEGER) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
       throw new RangeError('清理批次应为 1 至 50 条')
     }
-    const candidates = await store.scanCleanup({ nowMs: now(), limit })
     const stats = { cleaned: 0, skipped: 0, retry: 0, paused: 0 }
-    for (const candidate of candidates) {
+    if (now() >= stopAtMs) {
+      return stats
+    }
+    const candidates = await store.scanCleanup({ nowMs: now(), limit }, { stopAtMs })
+    for (const candidate of candidates.slice(0, limit)) {
+      if (now() >= stopAtMs) {
+        break
+      }
       const leaseId = randomId()
-      const claim = await store.transaction(tx => claimCandidate(tx, candidate, now(), leaseId, objectLeaseMs))
+      const claim = await store.transaction(async (tx) => {
+        const nowMs = now()
+        return nowMs < stopAtMs ? claimCandidate(tx, candidate, nowMs, leaseId, objectLeaseMs) : 'skipped'
+      }, { stopAtMs })
       if (typeof claim === 'string') {
         stats[claim] += 1
         continue
       }
 
+      const deadlineMs = Math.min(claim.leaseUntilMs, stopAtMs)
+      if (now() >= deadlineMs) {
+        stats.skipped++
+        continue
+      }
       let deleted = false
       try {
-        await storage.deleteObject(claim)
+        await storage.deleteObject({ key: claim.key, leaseUntilMs: deadlineMs })
         deleted = true
       }
       catch {
         // 删除结果未知时沿用同一个对象键重试，避免把仍存在的对象标记为已删除。
       }
 
+      if (now() >= deadlineMs) {
+        stats.skipped++
+        continue
+      }
       const outcome = await store.transaction(async (tx) => {
-        const nowMs = now()
         const object = await tx.getObject(claim.key)
-        if (!object?.cleanupLease || object.cleanupLease.id !== leaseId || object.cleanupLease.untilMs <= nowMs) {
+        const nowMs = now()
+        if (!object?.cleanupLease || object.cleanupLease.id !== leaseId || Math.min(object.cleanupLease.untilMs, stopAtMs) <= nowMs) {
           return 'skipped'
         }
         if (deleted) {
@@ -128,7 +146,7 @@ export function createCleanup({ store, storage, now, randomId, objectLeaseMs }: 
           cleanupPaused: paused,
         })
         return paused ? 'paused' : 'retry'
-      })
+      }, { stopAtMs: deadlineMs })
       stats[outcome] += 1
     }
     return stats

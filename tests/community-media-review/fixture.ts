@@ -246,6 +246,8 @@ export function fixture() {
   }
 
   return {
+    store,
+    assertOutsideTransaction,
     hooks,
     processed,
     requested,

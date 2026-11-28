@@ -12,7 +12,7 @@ export interface CosImageReader {
 }
 
 export interface CosReviewReader {
-  readonly signReviewGet: (key: string) => Promise<string>
+  readonly signReviewGet: (key: string, deadlineMs?: number) => Promise<string>
 }
 
 export function createCosImageReader(options: CosOptions): CosImageReader {
@@ -46,12 +46,12 @@ export function createCosImageReader(options: CosOptions): CosImageReader {
 export function createCosReviewReader(options: CosOptions): CosReviewReader {
   const client = createCosClient(options, 'role')
   return {
-    signReviewGet: key => cosOperation(async () => {
+    signReviewGet: (key, deadlineMs) => cosOperation(async () => {
       requireKey(key, 'derived')
       if (!key.endsWith('/full')) {
         return unavailable()
       }
-      const auth = await client.getCredentials()
+      const auth = await client.getCredentials(deadlineMs)
       const nowMs = client.now()
       const expiresAtMs = nowMs + reviewUrlMs
       if (!auth.sessionToken || auth.expiresAtMs === undefined || auth.expiresAtMs < expiresAtMs) {

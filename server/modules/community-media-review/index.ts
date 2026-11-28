@@ -27,7 +27,7 @@ export function createCommunityMediaReview(options: ImageReviewOptions) {
 
     running = true
     try {
-      const candidates = (await store.scanDue({ nowMs, limit: batchLimit })).slice(0, batchLimit)
+      const candidates = (await store.scanDue({ nowMs, limit: batchLimit }, { stopAtMs })).slice(0, batchLimit)
       const diagnostics: ImageReviewDiagnostic[] = []
       let handled = 0
       async function worker() {
@@ -42,7 +42,7 @@ export function createCommunityMediaReview(options: ImageReviewOptions) {
                   return entry && entry.nextRunAtMs <= startedAtMs && startedAtMs < stopAtMs
                     ? consumeInbox(tx, appId, entry, startedAtMs)
                     : []
-                })
+                }, { stopAtMs })
             diagnostics.push(...result)
           }
           catch {

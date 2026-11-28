@@ -11,6 +11,7 @@ export interface CosMaintenanceStorage extends Pick<MediaStorage, 'deleteObject'
     readonly kind: MediaObjectKind
     readonly limit: number
     readonly marker?: string
+    readonly deadlineMs?: number
   }) => Promise<{ readonly keys: readonly string[], readonly nextMarker: string | null }>
 }
 
@@ -29,16 +30,18 @@ export function createCosMaintenanceStorage(options: CosOptions): CosMaintenance
     deleteObject: ({ key, leaseUntilMs }) => cosOperation(async () => {
       requireKey(key, 'staging', 'sealed', 'derived')
       const response = await client.request('DELETE', key, { deadlineMs: leaseUntilMs })
-      if (response.status === 204 && !response.headers.has('x-cos-version-id') && !response.headers.has('x-cos-delete-marker')) {
-        return
+      try {
+        const deleted = response.status === 204 && !response.headers.has('x-cos-version-id') && !response.headers.has('x-cos-delete-marker')
+        const missing = response.status === 404 && field((await readXml(response)).Error, 'Code') === 'NoSuchKey'
+        if (client.now() >= leaseUntilMs || (!deleted && !missing)) {
+          return unavailable()
+        }
       }
-      if (response.status === 404 && field((await readXml(response)).Error, 'Code') === 'NoSuchKey') {
-        return
+      finally {
+        await discard(response)
       }
-      await discard(response)
-      return unavailable()
     }),
-    listObjects: ({ kind, limit, marker }) => cosOperation(async () => {
+    listObjects: ({ kind, limit, marker, deadlineMs = Number.MAX_SAFE_INTEGER }) => cosOperation(async () => {
       if (!Object.hasOwn(mediaPrefixes, kind) || !Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
         return unavailable()
       }
@@ -47,6 +50,7 @@ export function createCosMaintenanceStorage(options: CosOptions): CosMaintenance
         return unavailable()
       }
       const response = await client.request('GET', '', {
+        deadlineMs,
         query: {
           'prefix': prefix,
           'max-keys': limit.toString(),
@@ -62,7 +66,7 @@ export function createCosMaintenanceStorage(options: CosOptions): CosMaintenance
       const truncated = field(page, 'IsTruncated')
       const contents = field(page, 'Contents')
       const entries = Array.isArray(contents) ? contents : contents === undefined ? [] : [contents]
-      if (field(page, 'Name') !== client.bucket || field(page, 'EncodingType') !== 'url'
+      if (client.now() >= deadlineMs || field(page, 'Name') !== client.bucket || field(page, 'EncodingType') !== 'url'
         || (truncated !== 'true' && truncated !== 'false') || entries.length > limit) {
         return unavailable()
       }

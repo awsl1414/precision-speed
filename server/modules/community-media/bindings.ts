@@ -156,13 +156,13 @@ export function createBindings({ store, now, randomId, objectLeaseMs }: UploadDe
     }
   }
 
-  async function beginDerivation(target: DerivationTarget) {
+  async function beginDerivation(target: DerivationTarget, stopAtMs = Number.MAX_SAFE_INTEGER) {
     const attemptId = randomId()
     const keys = derivationKeys(attemptId)
     return store.transaction(async (tx) => {
       const image = await currentBoundImage(tx, target)
       const nowMs = now()
-      if (!image?.sealed || (image.derivation && image.derivation.writeUntilMs > nowMs)) {
+      if (!image?.sealed || stopAtMs <= nowMs || (image.derivation && image.derivation.writeUntilMs > nowMs)) {
         return null
       }
       const writeUntilMs = nowMs + objectLeaseMs
@@ -179,17 +179,18 @@ export function createBindings({ store, now, randomId, objectLeaseMs }: UploadDe
       }
       await tx.putImage({ ...image, derivation: { attemptId, writeUntilMs } })
       return { attemptId, writeUntilMs, sealed: image.sealed, keys }
-    })
+    }, { stopAtMs })
   }
 
-  async function commitDerivation(target: DerivationTarget, attemptId: string, result: DerivationResult): Promise<boolean> {
+  async function commitDerivation(target: DerivationTarget, attemptId: string, result: DerivationResult, stopAtMs = Number.MAX_SAFE_INTEGER): Promise<boolean> {
     if (!validDerivative(result?.full) || !validDerivative(result?.thumb)) {
       throw new MediaError('MEDIA_INVALID')
     }
     return store.transaction(async (tx) => {
       const image = await currentBoundImage(tx, target)
       const nowMs = now()
-      if (!image?.sealed || !image.derivation || image.derivation.attemptId !== attemptId || image.derivation.writeUntilMs <= nowMs) {
+      if (!image?.sealed || !image.derivation || image.derivation.attemptId !== attemptId
+        || Math.min(image.derivation.writeUntilMs, stopAtMs) <= nowMs) {
         return false
       }
       const keys = derivationKeys(attemptId)
@@ -207,7 +208,7 @@ export function createBindings({ store, now, randomId, objectLeaseMs }: UploadDe
       await scheduleObjectCleanup(tx, image.sealed.key, nowMs)
       await tx.putImage({ ...image, sealed: null, variants, derivation: undefined })
       return true
-    })
+    }, { stopAtMs })
   }
 
   return { bindPostImages, removePostImages, releaseRemovedPostImages, beginDerivation, commitDerivation }
