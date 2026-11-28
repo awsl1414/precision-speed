@@ -2,7 +2,7 @@
 
 Precision Speed 是一个微信网络测速小程序，首版规划包括测速、历史记录、当前网络信息、公开排行和社区讨论。
 
-项目使用 `weapp-vite`、`wevu` 和 Vue SFC。当前处于脚手架阶段，微信小程序默认打开测速的空页面，页面和服务目录可用于后续开发。
+项目使用 `weapp-vite`、`wevu` 和 Vue SFC。开发版已接入一级导航、说明、测量核心和云业务身份核心。测速采用第三方节点直连，正式节点等待微信真机验收。 [测速接入与验收](openspec/changes/add-network-speed-test/transport-decision.md)
 
 首版功能、字段和流程图统一见[精准测速产品文档](docs/product/precision-speed.md)。界面与交互见 [Figma 正式设计](https://www.figma.com/design/h5kEfXMxmHn6mYVNgOKEPl/precision-speed?node-id=12-2749)。
 
@@ -36,7 +36,7 @@ pnpm open
 | `src/features/` | 测速、历史、网络信息、排行、社区、身份、广告的客户端状态和业务规则。 |
 | `src/components/`、`src/styles/` | 跨页面复用的组件、样式和设计变量。功能专用组件留在对应模块。 |
 | `src/platform/` | 微信 API、云开发客户端和测速节点的接入适配。 |
-| `server/modules/`、`server/adapters/` | 云端业务和基础设施适配的源码预留目录，位于小程序构建根之外。 |
+| `server/modules/`、`server/adapters/` | 云端业务和基础设施适配，位于小程序构建根之外。 |
 
 页面结构与云端业务边界见[小程序配套技术设计](openspec/changes/add-mini-program-experience/design.md)。测速模块与接入边界见[单轮测速技术设计](openspec/changes/add-network-speed-test/design.md)及其[测速节点调研](openspec/changes/add-network-speed-test/research.md)。
 
