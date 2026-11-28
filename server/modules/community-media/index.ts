@@ -7,8 +7,9 @@ import { MediaError } from './model.ts'
 import { createUploads } from './uploads.ts'
 
 export type { ImageReadAuthorization } from './grants.ts'
-export type { ImageBinding, ImageGrant, MediaImage, MediaObject, MediaPost, MediaReport, MediaViewerSession } from './model.ts'
-export { MediaError, mediaLimits } from './model.ts'
+export { isId as isMediaId, isImageIdList as isMediaImageIdList } from './internal.ts'
+export type { DraftSlot, ImageBinding, ImageGrant, MediaImage, MediaObject, MediaPost, MediaReport, MediaViewerSession, SanitizedImage, SealedImage } from './model.ts'
+export { isMediaObjectKey, MediaError, mediaLimits } from './model.ts'
 export type { MediaCleanupCandidate, MediaOptions, MediaStorage, MediaStore, MediaTransaction, UploadPolicyInput } from './ports.ts'
 
 export function createCommunityMedia(options: MediaOptions) {

@@ -1,13 +1,16 @@
 import type { CloudbaseCollections, WechatBusinessCloud } from '../../server/adapters/cloudbase/business/cloudbase.ts'
 import type { CommunityCloudbaseCollections, CommunityCloudbaseDatabase } from '../../server/adapters/cloudbase/business/community-store.ts'
-import type { ModerationCloudbaseCollections } from '../../server/adapters/cloudbase/business/moderation-store.ts'
+import type { MediaCloudbaseCollections, MediaCloudbaseQueries, MediaCollection } from '../../server/adapters/cloudbase/business/media-database.ts'
+import type { ModerationCloudbaseCollections, ModerationCloudbaseTransaction } from '../../server/adapters/cloudbase/business/moderation-store.ts'
 import type { TopicCloudbaseCollections } from '../../server/adapters/cloudbase/business/topic-store.ts'
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-type Collection = Parameters<CloudbaseCollections['collection'] | CommunityCloudbaseCollections['collection'] | ModerationCloudbaseCollections['collection'] | TopicCloudbaseCollections['collection']>[0]
+type Collection = Parameters<CloudbaseCollections['collection'] | CommunityCloudbaseCollections['collection'] | ModerationCloudbaseCollections['collection'] | TopicCloudbaseCollections['collection']>[0] | MediaCollection
 type Document = Record<string, unknown> & { _id: string }
-type Database = ReturnType<WechatBusinessCloud['database']>
+type Database = ReturnType<WechatBusinessCloud['database']> & MediaCloudbaseQueries & MediaCloudbaseCollections & {
+  runTransaction: <T>(work: (transaction: ModerationCloudbaseTransaction & MediaCloudbaseCollections) => Promise<T>, retries: number) => Promise<T>
+}
 type Direction = 'asc' | 'desc'
 type Operation = 'get' | 'add' | 'set' | 'update' | 'remove'
 type Predicate = (document: Document) => boolean
@@ -43,17 +46,18 @@ export function cloudbaseFixture() {
   const transactionScope = new AsyncLocalStorage<boolean>()
   const scopes = { init: 0, database: 0, context: 0, transactions: 0, rollbacks: 0 }
   const operations: { collection: Collection, id: string, operation: Operation, transactional: boolean }[] = []
-  const queries: { collection: Collection, limit: number, order: [string, Direction][], projection: Record<string, boolean> }[] = []
+  const queries: { collection: Collection, limit: number, order: [string, Direction][], projection: Record<string, boolean>, filter: unknown }[] = []
   const hooks: {
     operation?: (operation: typeof operations[number]) => void
     projected?: (collection: Collection) => void
     beforeCommit?: (written: readonly string[]) => void
   } = {}
-  const command: CommunityCloudbaseDatabase['command'] = {
+  const command: CommunityCloudbaseDatabase['command'] & MediaCloudbaseQueries['command'] = {
     lt: expected => (value: unknown) => compare(value, expected) < 0,
     gt: expected => (value: unknown) => compare(value, expected) > 0,
     lte: expected => (value: unknown) => typeof value === 'number' && value <= expected,
-    and: filters => (document: Document) => filters.every(filter => matches(document, filter)),
+    gte: expected => (value: unknown) => typeof value === 'number' && value >= expected,
+    and: filters => (value: Document) => filters.every(filter => matches(value, filter)),
     or: filters => (document: Document) => filters.some(filter => matches(document, filter)),
   }
 
@@ -131,7 +135,7 @@ export function cloudbaseFixture() {
                 return this
               },
               async get() {
-                queries.push({ collection: name, limit, order, projection })
+                queries.push({ collection: name, limit, order, projection, filter })
                 const rows = [...snapshot.entries()]
                   .filter(([key, document]) => key.startsWith(`${name}/`) && matches(document, filter))
                   .map(([, document]) => document)

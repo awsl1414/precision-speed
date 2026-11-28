@@ -26,7 +26,7 @@ export interface IdentityServiceOptions {
   randomBytes?: (size: number) => Uint8Array
 }
 
-function hashToken(token: string): string {
+export function hashIdentitySessionToken(token: string): string {
   return createHash('sha256').update('precision.identity.session.v1\0').update(token).digest('hex')
 }
 
@@ -68,7 +68,7 @@ export function createIdentityService({
   async function allocateSessionToken(transaction: IdentityTransaction) {
     for (let attempt = 0; attempt < maxAllocationAttempts; attempt++) {
       const sessionToken = randomHex(32)
-      const tokenHash = hashToken(sessionToken)
+      const tokenHash = hashIdentitySessionToken(sessionToken)
       if (await transaction.getSession(tokenHash) === null) {
         return { sessionToken, tokenHash }
       }
@@ -117,7 +117,7 @@ export function createIdentityService({
       return null
     }
 
-    const session = await reader.getSession(hashToken(sessionToken))
+    const session = await reader.getSession(hashIdentitySessionToken(sessionToken))
     if (!session || session.userId !== userId || session.appId !== context.appId || session.environmentId !== context.environmentId) {
       return null
     }

@@ -16,8 +16,8 @@ export interface MediaTransaction {
   getPost: (postId: string) => Promise<MediaPost | null>
   getSession: (sessionId: string) => Promise<MediaViewerSession | null>
   isMaintainer: (userId: string) => Promise<boolean>
-  getReport: (reportId: string) => Promise<MediaReport | null>
-  hasEvidenceHold: (reference: { readonly postId: string, readonly imageId: string }, nowMs: number) => Promise<boolean>
+  getReport: (reportId: string, nowMs: number) => Promise<MediaReport | null>
+  hasEvidenceHold: (reference: { readonly postId: string, readonly imageId: string, readonly revision: number }, nowMs: number) => Promise<boolean>
 }
 
 export interface MediaCleanupCandidate {

@@ -11,7 +11,7 @@ import { ModerationError } from './ports.ts'
 
 export { closeReportCaseForAuthorDeletion } from './cases.ts'
 export * from './ports.ts'
-export { moderationCaseId }
+export { moderationCaseId, moderationRetentionMs }
 
 type ReadReport = Pick<ModerationStore, 'getCase' | 'getReport'>
 type TakeDownData = ModerationDataByOperation['moderation.takeDown']

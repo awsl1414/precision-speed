@@ -47,8 +47,11 @@ async function verifyViewer(tx: MediaTransaction, scope: ViewerScope, post: Medi
     }
   }
   else {
-    const report = scope.reportId && await tx.getReport(scope.reportId)
-    if (!report || report.targetType !== 'post' || report.targetId !== post.postId || !await tx.isMaintainer(session.userId)) {
+    if (!scope.reportId || !await tx.isMaintainer(session.userId)) {
+      throw new MediaError('NOT_FOUND')
+    }
+    const report = await tx.getReport(scope.reportId, nowMs)
+    if (report?.targetType !== 'post' || report.targetId !== post.postId) {
       throw new MediaError('NOT_FOUND')
     }
   }
@@ -113,7 +116,7 @@ export function createGrants({ store, now, randomId, downloadBaseUrl }: UploadDe
           return { status: 404 }
         }
         const object = await tx.getObject(sanitized.key)
-        if (object?.kind !== 'derived' || object.cleanupAtMs !== null || object.cleanupPaused) {
+        if (object?.kind !== 'derived' || object.cleanupAtMs !== null || object.cleanupPaused || object.deleted) {
           return { status: 404 }
         }
         return { status: 200, objectKey: sanitized.key, mime: sanitized.mime, sizeBytes: sanitized.sizeBytes }

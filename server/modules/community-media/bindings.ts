@@ -38,16 +38,15 @@ async function currentBoundImage(tx: MediaTransaction, { postId, revision, image
   return image?.state === 'bound' && image.ownerId === post.ownerId && sameBinding(image.binding, postId, revision) ? image : null
 }
 
-async function retireBoundImage(tx: MediaTransaction, image: BoundImage, nowMs: number) {
-  const due = nowMs + mediaLimits.orphanGraceMs
+async function retireBoundImage(tx: MediaTransaction, image: BoundImage, nowMs: number, objectCleanupAtMs: number) {
   if (image.sealed) {
-    await scheduleObjectCleanup(tx, image.sealed.key, due)
+    await scheduleObjectCleanup(tx, image.sealed.key, objectCleanupAtMs)
   }
   if (image.variants) {
     for (const { key } of Object.values(image.variants)) {
       const object = await tx.getObject(key)
       if (object?.kind === 'derived' && object.cleanupAtMs === null) {
-        await tx.putObject({ ...object, cleanupAtMs: due, evidence: { ...image.binding, imageId: image.imageId } })
+        await tx.putObject({ ...object, cleanupAtMs: objectCleanupAtMs, evidence: { ...image.binding, imageId: image.imageId } })
       }
     }
   }
@@ -116,7 +115,7 @@ export function createBindings({ store, now, randomId, objectLeaseMs }: UploadDe
       if (!imageIds.includes(imageId)) {
         const image = await tx.getImage(imageId)
         if (image?.state === 'bound' && image.ownerId === ownerId && sameBinding(image.binding, postId, expectedRevision)) {
-          await retireBoundImage(tx, image, nowMs)
+          await retireBoundImage(tx, image, nowMs, nowMs + mediaLimits.orphanGraceMs)
         }
       }
     }
@@ -131,8 +130,8 @@ export function createBindings({ store, now, randomId, objectLeaseMs }: UploadDe
     for (const imageId of post.imageIds) {
       const image = await tx.getImage(imageId)
       if (image?.state === 'bound' && image.ownerId === post.ownerId && sameBinding(image.binding, postId, revision)
-        && !await tx.hasEvidenceHold({ postId, imageId }, nowMs)) {
-        await retireBoundImage(tx, image, nowMs)
+        && !await tx.hasEvidenceHold({ postId, imageId, revision }, nowMs)) {
+        await retireBoundImage(tx, image, nowMs, nowMs)
       }
     }
   }
@@ -148,11 +147,11 @@ export function createBindings({ store, now, randomId, objectLeaseMs }: UploadDe
       if (image?.state !== 'bound' || image.ownerId !== post.ownerId || !sameBinding(image.binding, postId, revision)) {
         continue
       }
-      if (image.variants && await tx.hasEvidenceHold({ postId, imageId }, nowMs)) {
+      if (image.variants && await tx.hasEvidenceHold({ postId, imageId, revision }, nowMs)) {
         await tx.putImage({ ...image, binding: { postId, revision: revision + 1 } })
       }
       else {
-        await retireBoundImage(tx, image, nowMs)
+        await retireBoundImage(tx, image, nowMs, nowMs + mediaLimits.orphanGraceMs)
       }
     }
   }
