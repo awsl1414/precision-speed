@@ -181,7 +181,7 @@ async function back() {
         </view>
 
         <view v-if="feed.status === 'missing'" class="topic-status">
-          <CommunityStatus title="话题已不可用" action="返回社区" @action="back" />
+          <CommunityStatus panel title="话题已不可用" action="返回社区" @action="back" />
         </view>
         <view v-else-if="!feed.topic && feed.status !== 'first-error'" class="topic-status">
           <CommunityStatus title="正在加载话题…" />
@@ -189,13 +189,15 @@ async function back() {
         <view v-else-if="feed.status === 'ready' && !visiblePosts.length && !feed.hasMore" class="topic-status">
           <CommunityStatus
             v-if="hasPublicPosts && selected !== 'all'"
+            panel
             title="该分类暂无公开帖子"
             action="查看全部"
             @action="selectFilter('all')"
           />
-          <CommunityStatus v-else-if="hasPublicPosts" title="当前没有可显示的帖子" action="重新加载" @action="refresh" />
+          <CommunityStatus v-else-if="hasPublicPosts" panel title="当前没有可显示的帖子" action="重新加载" @action="refresh" />
           <CommunityStatus
             v-else
+            panel
             title="暂无公开帖子"
             description="发一篇帖子，开启这个话题的讨论。"
             action="发第一篇"
@@ -229,6 +231,7 @@ async function back() {
 
         <view v-if="feed.status === 'first-error'" class="topic-status">
           <CommunityStatus
+            panel
             :title="feed.items.length > 0 ? '刷新失败' : '暂时无法加载帖子'"
             :description="errorDescription"
             action="重新加载"
@@ -262,6 +265,7 @@ async function back() {
 .topic-overview {
   padding: 16px;
   background: var(--ps-color-panel);
+  border: 1px solid var(--ps-color-line);
   border-radius: 16px;
 }
 
@@ -293,7 +297,7 @@ async function back() {
 
 .topic-overview__compose {
   flex: none;
-  width: 85px;
+  min-width: 85px;
   margin-inline: 0;
 }
 
@@ -328,10 +332,6 @@ async function back() {
 }
 
 .topic-status {
-  padding: 8px 0;
   margin-top: 16px;
-  background: var(--ps-color-surface);
-  border: 1px solid var(--ps-color-line);
-  border-radius: 16px;
 }
 </style>

@@ -19,12 +19,18 @@ const copying = ref(false)
 let unsubscribe: (() => void) | undefined
 
 const summary = computed(() => formatNetworkSummary(details.value.summary))
+const connectionIcon = computed(() => {
+  const { connection } = details.value.summary
+  return connection.status === 'available' && connection.value !== 'wifi' && connection.value !== 'unknown'
+    ? '/features/network-info/signal-high.png'
+    : '/features/network-info/wifi.png'
+})
 const publicIpLabels = {
   disabled: '未启用',
   ready: '待查询',
   offline: '离线时无法查询',
-  paused: '测速期间暂停',
-  loading: '读取中',
+  paused: '测速中暂停',
+  loading: '查询中…',
   unavailable: '暂不可用',
 }
 const addresses = computed(() => {
@@ -53,6 +59,7 @@ const publicIpHelp = computed(() => {
 const publicIpAction = computed(() => {
   switch (details.value.publicIp.status) {
     case 'loading': return { label: '查询中…', disabled: true }
+    case 'paused': return { label: '测速结束后可查询', disabled: true }
     case 'ready': return { label: '查询公网出口 IP', disabled: false }
     case 'unavailable': return { label: '重试公网出口查询', disabled: false }
     case 'available': return { label: '重新查询公网出口 IP', disabled: false }
@@ -148,7 +155,7 @@ async function viewSignalHelp() {
     <scroll-view class="network-info__scroll" :scroll-y="true">
       <view class="network-info__content">
         <view class="network-info__connection">
-          <image class="network-info__connection-icon" src="/features/network-info/wifi.png" mode="aspectFit" :aria-hidden="true" />
+          <image class="network-info__connection-icon" :src="connectionIcon" mode="aspectFit" :aria-hidden="true" />
           <view class="network-info__connection-text">
             <text class="network-info__eyebrow">当前连接</text>
             <text class="network-info__type">{{ summary.connection }}</text>
@@ -163,7 +170,7 @@ async function viewSignalHelp() {
           <view v-for="address in addresses" :key="address.key" class="network-info__address">
             <view class="network-info__address-text">
               <text class="network-info__address-label">{{ address.label }}</text>
-              <text class="network-info__ip" :class="{ 'network-info__ip--unavailable': !address.canCopy }">{{ address.text }}</text>
+              <text class="network-info__ip">{{ address.text }}</text>
             </view>
             <button
               v-if="address.canCopy"
@@ -179,9 +186,12 @@ async function viewSignalHelp() {
           </view>
         </view>
         <text class="network-info__ip-help">{{ publicIpHelp }} 测速启用归属查询时，只使用当轮的粗略地区和运营商选点。</text>
+        <text v-if="details.publicIp.status === 'unavailable'" class="network-info__ip-failure" aria-live="polite">
+          本次未取得公网地址，请稍后重试。
+        </text>
         <button
           v-if="publicIpAction"
-          class="network-info__button network-info__refresh"
+          class="network-info__button network-info__query"
           hover-class="network-info__button--pressed"
           :disabled="publicIpAction.disabled"
           @tap="refreshPublicIp"
@@ -191,9 +201,10 @@ async function viewSignalHelp() {
         <button
           class="network-info__button network-info__refresh"
           hover-class="network-info__button--pressed"
+          aria-label="刷新设备网络信息"
           @tap="refresh"
         >
-          {{ loading ? '刷新中…' : '刷新设备网络信息' }}
+          {{ loading ? '刷新中…' : '刷新' }}
         </button>
         <view v-if="notice" class="network-info__notice" :class="{ 'network-info__notice--warning': notice.warning }">
           {{ notice.text }}
@@ -294,16 +305,15 @@ async function viewSignalHelp() {
 }
 
 .network-info__signal-value {
+  max-width: 45%;
   font-size: 13px;
   line-height: 20px;
   color: var(--ps-color-muted);
   text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .network-info__addresses {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
   margin-top: 12px;
 }
 
@@ -336,17 +346,19 @@ async function viewSignalHelp() {
   overflow-wrap: anywhere;
 }
 
-.network-info__ip--unavailable {
-  color: var(--ps-color-muted);
-}
-
-.network-info__ip-help {
+.network-info__ip-help,
+.network-info__ip-failure {
   display: block;
-  margin: 12px 15px 0;
-  font-size: 13px;
-  line-height: 21px;
+  margin: 12px 6px 0;
+  font-size: 12px;
+  line-height: 18px;
   color: var(--ps-color-muted);
   overflow-wrap: anywhere;
+}
+
+.network-info__ip-failure {
+  margin-top: 24px;
+  color: var(--ps-color-accent);
 }
 
 .network-info__button {
@@ -376,14 +388,38 @@ async function viewSignalHelp() {
 
 .network-info__copy {
   flex: none;
-  width: auto;
-  min-width: 55px;
+  width: 55px;
+  padding-right: 8px;
+  padding-left: 8px;
+}
+
+.network-info__query,
+.network-info__refresh {
+  width: 100%;
+}
+
+.network-info__query {
+  margin-top: 28px;
+  font-size: 13px;
+}
+
+.network-info__ip-failure + .network-info__query {
+  margin-top: 12px;
+}
+
+.network-info__query[disabled] {
+  color: var(--ps-color-accent);
+  background: var(--ps-color-surface);
+  opacity: 0.55;
 }
 
 .network-info__refresh {
-  width: 100%;
   min-height: 47px;
-  margin-top: 16px;
+  margin-top: 14px;
+}
+
+.network-info__ip-help + .network-info__refresh {
+  margin-top: 28px;
 }
 
 .network-info__notice {

@@ -58,7 +58,11 @@ const publicationLabel = computed(() => {
     case 'withdrawn': return '已撤回'
     case 'published': return '已公开'
     case 'expired': return '公开已结束'
-    default: return checking.value ? '读取中' : statusFailed.value ? '暂未读取' : '未公开'
+    default:
+      if (checking.value || statusFailed.value) {
+        return checking.value ? '读取中' : '暂未读取'
+      }
+      return snapshot.value?.eligibility === 'invalid' ? '仅本机' : '未公开'
   }
 })
 
@@ -86,6 +90,17 @@ const publicationNote = computed(() => {
 })
 
 const publishable = computed(() => snapshot.value?.eligibility === 'ready' && snapshot.value.publication.status !== 'published')
+const needsStatusCheck = computed(() => statusFailed.value || snapshot.value?.unknown === true)
+const showPublicationPeriod = computed(() => {
+  const status = snapshot.value?.publication.status
+  return !snapshot.value?.unknown && (status === 'published' || status === 'expired')
+})
+const canRetest = computed(() => {
+  const eligibility = snapshot.value?.eligibility
+  return !needsStatusCheck.value && (eligibility === 'invalid' || eligibility === 'expired' || eligibility === 'invalid-time')
+})
+const pairedRecoveryActions = computed(() => !publishable.value && !showPublicationPeriod.value && snapshot.value?.publication.status !== 'published'
+  && (needsStatusCheck.value || canRetest.value))
 const deleteAction = computed(() => {
   if (snapshot.value?.publication.status === 'published') {
     return { sheet: 'delete-withdraw', label: '删除并撤回' } as const
@@ -372,7 +387,7 @@ async function confirm() {
               @action="back"
             />
           </view>
-          <view v-else-if="readFailed" class="history-detail__status">
+          <view v-else-if="readFailed">
             <HistoryStatus
               kind="error"
               title="暂未读取记录"
@@ -390,48 +405,49 @@ async function confirm() {
               />
             </view>
             <view class="history-detail__publication">
-              <text class="history-detail__label">排行公开状态</text>
-              <text class="history-detail__value" aria-live="polite">{{ publicationLabel }}</text>
+              <view class="history-detail__publication-row">
+                <text class="history-detail__label">排行公开状态</text>
+                <text class="history-detail__value" aria-live="polite">{{ publicationLabel }}</text>
+              </view>
+              <text v-if="publicationNote && !showPublicationPeriod" class="history-detail__publication-note">{{ publicationNote }}</text>
             </view>
-            <text v-if="publicationNote" class="history-detail__publication-note">{{ publicationNote }}</text>
-            <button
-              v-if="statusFailed || snapshot?.unknown"
-              class="history-detail__action"
-              :disabled="checking"
-              @tap="refresh"
-            >
-              重试查询
-            </button>
-            <button
-              v-if="snapshot?.publication.status === 'published'"
-              class="history-detail__action"
-              :disabled="checking"
-              @tap="openSheet('withdraw')"
-            >
-              撤回公开成绩
-            </button>
-            <button
-              v-else-if="publishable"
-              class="history-detail__action"
-              :disabled="checking"
-              @tap="openSheet('publish')"
-            >
-              {{ snapshot?.unknown ? '重试公开' : '公开成绩' }}
-            </button>
-            <button
-              v-else-if="!snapshot?.unknown && !statusFailed && (snapshot?.eligibility === 'invalid' || snapshot?.eligibility === 'expired' || snapshot?.eligibility === 'invalid-time')"
-              class="history-detail__action"
-              @tap="retest"
-            >
-              去测速
-            </button>
-            <button
-              class="history-detail__action history-detail__action--danger"
-              :disabled="checking"
-              @tap="openSheet(deleteAction.sheet)"
-            >
-              {{ deleteAction.label }}
-            </button>
+            <text v-if="showPublicationPeriod" class="history-detail__publication-period">{{ publicationNote }}</text>
+            <view class="history-detail__actions" :class="{ 'history-detail__actions--paired': pairedRecoveryActions }">
+              <button
+                v-if="needsStatusCheck"
+                class="history-detail__action"
+                :disabled="checking"
+                @tap="refresh"
+              >
+                重试查询
+              </button>
+              <button
+                v-if="snapshot?.publication.status === 'published'"
+                class="history-detail__action"
+                :disabled="checking"
+                @tap="openSheet('withdraw')"
+              >
+                撤回公开成绩
+              </button>
+              <button
+                v-else-if="publishable"
+                class="history-detail__action history-detail__action--primary"
+                :disabled="checking"
+                @tap="openSheet('publish')"
+              >
+                {{ snapshot?.unknown ? '重试公开' : '公开成绩' }}
+              </button>
+              <button v-else-if="canRetest" class="history-detail__action" @tap="retest">
+                重新测速
+              </button>
+              <button
+                class="history-detail__action history-detail__action--danger"
+                :disabled="checking"
+                @tap="openSheet(deleteAction.sheet)"
+              >
+                {{ deleteAction.label }}
+              </button>
+            </view>
           </view>
           <view v-else class="history-detail__status">
             <HistoryStatus
@@ -480,6 +496,7 @@ async function confirm() {
 .history-detail__subtitle {
   display: block;
   padding: 17px 0 0;
+  overflow-wrap: anywhere;
 }
 
 .history-detail__scroll {
@@ -508,18 +525,22 @@ async function confirm() {
 }
 
 .history-detail__publication {
+  padding: 0 14px;
+  margin-top: 18px;
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 10px;
+}
+
+.history-detail__publication-row {
   display: flex;
   gap: 12px;
   align-items: center;
   justify-content: space-between;
   min-height: 46px;
-  padding: 0 14px;
-  margin-top: 18px;
   font-size: 14px;
   line-height: 20px;
-  background: var(--ps-color-surface);
-  border: 1px solid var(--ps-color-line);
-  border-radius: 10px;
+  overflow-wrap: anywhere;
 }
 
 .history-detail__label {
@@ -528,13 +549,45 @@ async function confirm() {
 
 .history-detail__value,
 .history-detail__publication-note {
+  min-width: 0;
+  font-size: 13px;
   color: var(--ps-color-muted);
+}
+
+.history-detail__publication-period {
+  display: block;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ps-color-muted);
+  overflow-wrap: anywhere;
+}
+
+.history-detail__value {
+  text-align: right;
 }
 
 .history-detail__publication-note {
   display: block;
-  font-size: 12px;
-  line-height: 18px;
+  padding-bottom: 16px;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+
+.history-detail__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin-top: 18px;
+}
+
+.history-detail__actions--paired {
+  flex-flow: row wrap;
+  gap: 12px;
+}
+
+.history-detail__actions--paired .history-detail__action {
+  flex: 1 1 120px;
+  min-width: 0;
 }
 
 .history-detail__action {
@@ -542,7 +595,7 @@ async function confirm() {
   width: 100%;
   min-height: 44px;
   padding: 10px 14px;
-  margin: 18px 0 0;
+  margin: 0;
   font-size: 14px;
   font-weight: 700;
   line-height: 22px;
@@ -554,6 +607,12 @@ async function confirm() {
 
 .history-detail__action::after {
   border: 0;
+}
+
+.history-detail__action--primary {
+  color: var(--ps-color-on-primary);
+  background: var(--ps-color-primary);
+  border-color: var(--ps-color-primary);
 }
 
 .history-detail__action--danger {

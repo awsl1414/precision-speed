@@ -121,9 +121,10 @@ async function openModeration() {
               :aria-hidden="true"
             />
           </button>
-          <view v-if="expanded === item.id" class="faq__answer">
-            {{ item.answer }}
-          </view>
+          <template v-if="expanded === item.id">
+            <view class="faq__answer-rule" />
+            <view class="faq__answer">{{ item.answer }}</view>
+          </template>
         </view>
         <InlineAd
           v-if="adEnabled"
@@ -175,20 +176,25 @@ async function openModeration() {
 }
 
 .faq {
-  padding: 0 var(--ps-page-gutter) 20px;
+  padding: 4px var(--ps-page-gutter) 20px;
 }
 
 .faq__item {
   border-bottom: 1px solid var(--ps-color-line);
 }
 
+.faq__item + .faq__item {
+  margin-top: 10px;
+}
+
 .faq__question {
+  box-sizing: border-box;
   display: flex;
   gap: 12px;
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  min-height: 68px;
+  min-height: 58px;
   padding: 16px 2px 16px 0;
   margin: 0;
   font-size: 14px;
@@ -196,6 +202,7 @@ async function openModeration() {
   line-height: 22px;
   color: var(--ps-color-text);
   text-align: left;
+  white-space: normal;
   background: transparent;
   border-radius: 0;
 }
@@ -209,6 +216,7 @@ async function openModeration() {
 }
 
 .faq__label {
+  flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -227,10 +235,16 @@ async function openModeration() {
   transform: rotate(-90deg);
 }
 
+.faq__answer-rule {
+  margin: 0 14px;
+  border-top: 1px solid var(--ps-color-line);
+}
+
 .faq__answer {
-  padding: 0 20px 24px 0;
+  padding: 12px 26px 30px 0;
   font-size: 13px;
   line-height: 20px;
   color: var(--ps-color-muted);
+  overflow-wrap: anywhere;
 }
 </style>

@@ -179,7 +179,8 @@ async function openMine() {
     <scroll-view
       class="community-page__scroll"
       scroll-y
-      :enhanced="adEnabled"
+      enhanced
+      :show-scrollbar="false"
       refresher-enabled
       :refresher-triggered="feed.status === 'refreshing'"
       :scroll-into-view="scrollAnchor"
@@ -189,20 +190,26 @@ async function openMine() {
     >
       <view :id="scrollAnchor" class="community-page__content community-list">
         <CommunityStatus v-if="feed.status === 'loading'" title="正在加载帖子…" />
-        <CommunityStatus
-          v-else-if="feed.status === 'first-error' && feed.items.length === 0"
-          title="暂时无法加载帖子"
-          :description="errorDescription"
-          action="重试"
-          @action="refresh"
-        />
-        <CommunityStatus
-          v-else-if="feed.status === 'ready' && visiblePosts.length === 0 && !feed.hasMore"
-          title="暂无帖子"
-          description="发帖分享你的网络体验或宽带套餐。"
-          action="发帖"
-          @action="compose"
-        />
+        <view v-else-if="feed.status === 'first-error' && feed.items.length === 0" class="community-list__state">
+          <CommunityStatus
+            panel
+            icon="error"
+            title="暂时无法加载帖子"
+            :description="errorDescription"
+            action="重新加载"
+            @action="refresh"
+          />
+        </view>
+        <view v-else-if="feed.status === 'ready' && visiblePosts.length === 0 && !feed.hasMore" class="community-list__state">
+          <CommunityStatus
+            panel
+            icon="discussion"
+            title="还没有相关讨论"
+            description="分享一次网络体验或你的宽带套餐。"
+            action="发布帖子"
+            @action="compose"
+          />
+        </view>
 
         <template v-for="group in postGroups" :key="group.key">
           <CommunityPostCard
@@ -274,12 +281,13 @@ async function openMine() {
   flex: 1;
   min-width: 0;
   min-height: 44px;
-  padding: 0;
+  padding: 12px 2px;
   margin: 0;
   font-size: 13px;
   font-weight: 500;
-  line-height: 44px;
+  line-height: 20px;
   color: var(--ps-color-muted);
+  white-space: normal;
   background: transparent;
   border-radius: 0;
 }
@@ -308,11 +316,20 @@ async function openMine() {
 }
 
 .community-compose {
-  flex: 0 0 23%;
+  flex: none;
+  width: 81px;
+  min-width: 0;
+  max-width: 29%;
+  padding-right: 8px;
+  padding-left: 8px;
   margin-left: 6px;
 }
 
 .community-list {
   padding-bottom: 12px;
+}
+
+.community-list__state {
+  margin-top: 46px;
 }
 </style>

@@ -35,7 +35,7 @@ const replyLabel = computed(() => props.post.replyCount === 0 ? '暂无回复' :
         </view>
         <view class="community-post-card__meta">
           <text class="community-post-card__author">{{ post.nickname }} · {{ publishedAt }}</text>
-          <text class="community-post-card__replies">{{ replyLabel }}</text>
+          <text class="community-post-card__replies" :class="{ 'community-post-card__replies--icon': !post.imageCount }">{{ replyLabel }}</text>
         </view>
       </button>
       <CommunityPostCover
@@ -54,7 +54,7 @@ const replyLabel = computed(() => props.post.replyCount === 0 ? '暂无回复' :
 
 <style scoped>
 .community-post-card {
-  padding: 14px 0 8px;
+  padding: 20px 0 10px;
   border-bottom: 1px solid var(--ps-color-line);
 }
 
@@ -62,6 +62,7 @@ const replyLabel = computed(() => props.post.replyCount === 0 ? '暂无回复' :
   box-sizing: border-box;
   display: block;
   flex: 1;
+  width: 0;
   min-width: 0;
   min-height: 44px;
   padding: 0;
@@ -70,6 +71,7 @@ const replyLabel = computed(() => props.post.replyCount === 0 ? '暂无回复' :
   line-height: 21px;
   color: var(--ps-color-text);
   text-align: left;
+  white-space: normal;
   background: transparent;
   border-radius: 0;
 }
@@ -83,13 +85,10 @@ const replyLabel = computed(() => props.post.replyCount === 0 ? '暂无回复' :
 }
 
 .community-post-card__category {
-  display: inline-block;
-  padding: 2px 7px;
+  display: block;
   font-size: 11px;
-  line-height: 16px;
-  color: var(--ps-color-accent);
-  background: var(--ps-color-accent-soft);
-  border-radius: 4px;
+  line-height: 18px;
+  color: var(--ps-color-muted);
 }
 
 .community-post-card__row {
@@ -115,7 +114,8 @@ const replyLabel = computed(() => props.post.replyCount === 0 ? '暂无回复' :
 }
 
 .community-post-card__excerpt {
-  margin-top: 4px;
+  min-height: 38px;
+  margin-top: 8px;
   font-size: 13px;
   color: var(--ps-color-muted);
 }
@@ -137,5 +137,18 @@ const replyLabel = computed(() => props.post.replyCount === 0 ? '暂无回复' :
 
 .community-post-card__replies {
   flex: none;
+}
+
+.community-post-card__replies--icon {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.community-post-card__replies--icon::before {
+  width: 14px;
+  height: 14px;
+  content: '';
+  background: url('../community/status-discussion.svg') center / contain no-repeat;
 }
 </style>

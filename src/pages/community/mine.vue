@@ -229,7 +229,7 @@ async function back() {
         <CommunityStatus v-else-if="view === 'error'" title="暂时无法加载" :description="feedback" action="重试" @action="load" />
 
         <view v-else-if="detail" class="author-card author-detail">
-          <text class="author-state">{{ authorStateLabels[detail.state] }}</text>
+          <text class="community-author-state" :data-state="detail.state">{{ authorStateLabels[detail.state] }}</text>
           <text class="author-title">{{ detail.title }}</text>
           <text class="author-meta">提交于 {{ formatCommunityTime(detail.submittedAtMs) }}</text>
           <template v-if="content">
@@ -275,7 +275,7 @@ async function back() {
             class="author-card author-row-layout"
           >
             <button class="author-row" @tap="openPost(item.postId)">
-              <text class="author-state">{{ authorStateLabels[item.state] }}</text>
+              <text class="community-author-state" :data-state="item.state">{{ authorStateLabels[item.state] }}</text>
               <text class="author-title">{{ item.title }}</text>
               <text class="author-meta">
                 {{ formatCommunityTime(item.submittedAtMs) }}<text v-if="item.state !== 'takenDown' && item.imageCount"> · {{ item.imageCount }} 张图片</text>
@@ -313,12 +313,12 @@ async function back() {
 .author-card {
   box-sizing: border-box;
   display: block;
-  padding: 16px;
-  margin: 0 0 10px;
+  padding: 14px 13px;
+  margin: 0 0 14px;
   color: var(--ps-color-text);
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
-  border-radius: 12px;
+  border-radius: 16px;
 }
 
 .author-row-layout {
@@ -329,11 +329,13 @@ async function back() {
 
 .author-row {
   flex: 1;
+  width: 0;
   min-width: 0;
   padding: 0;
   margin: 0;
   color: var(--ps-color-text);
   text-align: left;
+  white-space: normal;
   background: transparent;
 }
 
@@ -341,7 +343,6 @@ async function back() {
   border: 0;
 }
 
-.author-state,
 .author-title,
 .author-meta,
 .author-body {
@@ -349,15 +350,8 @@ async function back() {
   overflow-wrap: anywhere;
 }
 
-.author-state {
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 20px;
-  color: var(--ps-color-accent);
-}
-
 .author-title {
-  margin: 4px 0;
+  margin: 9px 0 4px;
   font-size: 16px;
   font-weight: 700;
   line-height: 24px;

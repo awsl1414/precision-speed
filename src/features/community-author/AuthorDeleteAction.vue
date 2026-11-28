@@ -18,6 +18,7 @@ const { identity } = cloudRuntime
 const open = ref(false)
 const busy = ref(false)
 const message = ref('')
+const retrySameRequest = ref(false)
 let token: string | undefined
 let command: ReturnType<typeof communityCommand<'community.deletePost'>> | undefined
 const viewer = bindCommunityOwnership(identity, (current) => {
@@ -43,6 +44,7 @@ function show() {
     token = sessionToken
     command = communityCommand('community.deletePost', { postId, expectedRevision: revision, unpublishedOnly: true })
     message.value = ''
+    retrySameRequest.value = false
   }
   open.value = true
 }
@@ -75,6 +77,7 @@ async function remove() {
     }
     else {
       message.value = result.status === 'failed' ? result.message : '暂时无法删除，请重试。'
+      retrySameRequest.value = result.status === 'failed' && pending.attempt?.uncertain === true && (result.error?.retryable ?? true)
     }
   }
   finally {
@@ -92,15 +95,16 @@ async function remove() {
       :open="open"
       kind="dialog"
       title="删除这篇帖子？"
-      description="帖子和其中的图片会一并删除。"
+      :description="message || '帖子和其中的图片会一并删除。'"
       :busy="busy"
       close-label="取消"
       :confirm-label="message ? '重试删除' : '确认删除'"
       confirm-tone="danger"
+      paired-actions
       @close="open = false"
       @confirm="remove"
     >
-      <text v-if="message" class="author-delete__message" role="alert">{{ message }}</text>
+      <text v-if="retrySameRequest" class="author-delete__message">再次确认可重试同一删除请求。</text>
     </ActionOverlay>
   </view>
 </template>
@@ -115,6 +119,8 @@ async function remove() {
 }
 
 .author-delete__message {
-  color: var(--ps-color-alert);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ps-color-muted);
 }
 </style>

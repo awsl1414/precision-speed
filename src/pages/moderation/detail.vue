@@ -277,7 +277,7 @@ async function returnToCommunity() {
             <text>举报理由</text>
             <text class="moderation-detail__value">{{ reportReasonLabel(report.reason) }}</text>
           </view>
-          <view class="moderation-detail__evidence">
+          <view class="moderation-detail__evidence" :class="{ 'moderation-detail__evidence--with-images': tiles.length }">
             <text v-if="report.category" class="moderation-detail__category">{{ categoryLabels[report.category] }}</text>
             <text v-if="report.title" class="moderation-detail__title">{{ report.title }}</text>
             <text class="moderation-detail__body" selectable>{{ report.body ?? (report.preview || '原内容已不可用。') }}</text>
@@ -308,6 +308,7 @@ async function returnToCommunity() {
       title="确认下架"
       description="下架后，读者会看到内容不可用。作者可看到下架状态。"
       :bottom-inset="layout.bottomInset"
+      :top-inset="layout.statusBarHeight + layout.navigationBarHeight"
       :busy="saving"
       close-label="取消"
       :confirm-label="saving ? '正在下架…' : saveError ? '重新下架' : '确认下架'"
@@ -331,11 +332,12 @@ async function returnToCommunity() {
 
 .moderation-detail__scroll {
   flex: 1 1 0;
+  height: 0;
   min-height: 0;
 }
 
 .moderation-detail__content {
-  padding: 12px 20px 24px;
+  padding: 12px var(--ps-page-gutter) 24px;
 }
 
 .moderation-detail__field {
@@ -355,37 +357,51 @@ async function returnToCommunity() {
 }
 
 .moderation-detail__value {
+  min-width: 0;
+  font-size: 13px;
   font-weight: 400;
   color: var(--ps-color-muted);
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .moderation-detail__evidence {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 8px;
   min-height: 155px;
-  padding: 18px 14px;
-  margin: 21px 0 23px;
+  padding: 14px 13px 16px;
+  margin: 21px 0 24px;
   overflow-wrap: anywhere;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 16px;
 }
 
+.moderation-detail__evidence--with-images {
+  margin-bottom: 14px;
+}
+
 .moderation-detail__category {
-  font-size: 12px;
+  display: flex;
+  align-items: center;
+  min-height: 26px;
+  font-size: 11px;
   color: var(--ps-color-muted);
 }
 
 .moderation-detail__title {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
   font-size: 17px;
   font-weight: 700;
   line-height: 1.5;
 }
 
 .moderation-detail__body {
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.7;
   color: var(--ps-color-muted);
   white-space: pre-wrap;
@@ -395,16 +411,21 @@ async function returnToCommunity() {
   display: block;
   font-size: 14px;
   font-weight: 700;
+  line-height: 24px;
 }
 
 .moderation-detail__action {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 100%;
   min-height: 48px;
-  padding: 0 12px;
+  padding: 8px 12px;
   margin: 0;
   font-size: 14px;
   font-weight: 700;
-  line-height: 46px;
+  line-height: 1.5;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;

@@ -60,6 +60,7 @@ const activeConnectingStage = computed(() => props.state.status === 'running' &&
   : props.connectingStage)
 const activeReading = computed(() => props.state.status === 'running' ? props.state.reading : null)
 const isStopped = computed(() => props.state.status === 'stopped')
+const hasNoNodes = computed(() => props.state.status === 'stopped' && props.state.reason === 'no-node')
 const result = computed(() => props.state.status === 'succeeded' && !activePhase.value ? props.state.result : undefined)
 const feedback = computed(() => result.value && props.state.status === 'succeeded' && props.resultFeedback?.roundId === props.state.roundId
   ? props.resultFeedback
@@ -183,9 +184,9 @@ function startOrRetest() {
             :aria-hidden="true"
           />
           <view class="speed-card__play" :aria-hidden="true" />
-          <text class="speed-card__start-label">{{ isStopped ? '重新测速' : '开始测速' }}</text>
+          <text class="speed-card__start-label">{{ isStopped && !hasNoNodes ? '重新测速' : '开始测速' }}</text>
         </button>
-        <text class="speed-card__hint" :class="{ 'speed-card__hint--alert': hasAlert }">{{ actionHint }}</text>
+        <text class="speed-card__hint" :class="{ 'speed-card__hint--alert': hasAlert && !hasNoNodes, 'speed-card__hint--info': hasNoNodes }">{{ actionHint }}</text>
         <view class="speed-card__divider" />
       </view>
 
@@ -213,7 +214,7 @@ function startOrRetest() {
         <text v-if="comparisonDetails" class="speed-card__comparison-detail">{{ comparisonDetails }}</text>
         <text
           v-else-if="comparison.status === 'failed' && feedback?.history === 'saved'"
-          class="speed-card__comparison-detail"
+          class="speed-card__comparison-detail speed-card__comparison-detail--failure"
         >
           本次实测结果已保存在历史中。
         </text>
@@ -290,7 +291,7 @@ function startOrRetest() {
 .speed-card__unit {
   flex: none;
   gap: 8px;
-  min-width: 88px;
+  width: 88px;
   min-height: 44px;
   margin-left: auto;
   font-size: 13px;
@@ -355,6 +356,11 @@ function startOrRetest() {
   color: var(--ps-color-alert);
 }
 
+.speed-card__hint--info {
+  font-size: 13px;
+  color: var(--ps-color-accent);
+}
+
 .speed-card__divider {
   margin-top: 2px;
   border-top: 1px solid var(--ps-color-line);
@@ -388,6 +394,7 @@ function startOrRetest() {
   font-size: 13px;
   line-height: 24px;
   color: var(--ps-color-muted);
+  overflow-wrap: anywhere;
 }
 
 .speed-card__metrics {
@@ -427,6 +434,7 @@ function startOrRetest() {
 .speed-card__comparison-title {
   display: flex;
   align-items: center;
+  color: var(--ps-color-text);
 }
 
 .speed-card__comparison-failure {
@@ -437,8 +445,15 @@ function startOrRetest() {
   justify-content: space-between;
 }
 
+.speed-card__comparison-failure .speed-card__comparison-title {
+  flex: 1 1 150px;
+}
+
 .speed-card__retry-comparison {
+  width: 112px;
+  max-width: 100%;
   min-height: 44px;
+  margin-left: auto;
 }
 
 .speed-card__comparison-detail {
@@ -447,6 +462,11 @@ function startOrRetest() {
   font-size: 13px;
   line-height: 26px;
   color: var(--ps-color-muted);
+}
+
+.speed-card__comparison-detail--failure {
+  font-size: 12px;
+  line-height: 20px;
 }
 
 .speed-card__result-actions {
@@ -473,7 +493,7 @@ function startOrRetest() {
   font-size: 13px;
   line-height: 20px;
   color: var(--ps-color-muted);
-  text-align: center;
+  text-align: left;
 }
 
 .speed-card__history-warning {

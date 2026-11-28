@@ -41,6 +41,7 @@ const images = useCommunityImageGroup()
 const { tiles } = images
 const removed = useRemovedPublicPosts()
 const layout = ref(readWindowLayout())
+const sheetTopInset = computed(() => layout.value.statusBarHeight + layout.value.navigationBarHeight)
 const post = ref<PostDetail | null>(null)
 const postStatus = ref<'loading' | 'ready' | 'error' | 'missing'>('loading')
 const refreshingPost = ref(false)
@@ -91,7 +92,7 @@ const adContentReady = computed(() => postStatus.value === 'ready' && !!post.val
 const hasPendingImageRetry = computed(() => tiles.value.some(tile => tile.status === 'failed' || tile.previewStatus === 'failed'))
 
 const canDeletePost = computed(() => ownershipAvailable.value && post.value?.mine === true)
-const contentStyle = computed(() => ({ paddingBottom: `${layout.value.bottomInset + (post.value ? 110 : 24)}px` }))
+const contentStyle = computed(() => ({ paddingBottom: `${24 + (postStatus.value === 'ready' ? 0 : layout.value.bottomInset)}px` }))
 const deleteTitle = computed(() => deleteKind.value === 'post' ? '删除帖子？' : '删除回复？')
 const deleteDescription = computed(() => deleteKind.value === 'post'
   ? '删除后，帖子与所属回复将从社区移除。'
@@ -490,9 +491,25 @@ async function openTopic(topicId: string) {
             <text class="community-detail__title">{{ post.title }}</text>
             <view class="community-detail__byline">
               <text class="community-detail__meta">{{ post.nickname }} · {{ formatCommunityTime(post.publishedAtMs) }}</text>
-              <text v-if="canDeletePost" class="community-detail__mine">本人</text>
-              <button v-if="canDeletePost" class="community-detail__delete" @tap="offerDeletePost">删除帖子</button>
-              <button v-else class="community-detail__report" @tap="openReport('post', post.postId)">举报帖子</button>
+              <view class="community-detail__tools">
+                <text v-if="canDeletePost" class="community-detail__mine">本人</text>
+                <button
+                  v-if="canDeletePost"
+                  class="community-detail__more"
+                  aria-label="删除帖子"
+                  @tap="offerDeletePost"
+                >
+                  ⋯
+                </button>
+                <button
+                  v-else
+                  class="community-detail__more"
+                  aria-label="举报帖子"
+                  @tap="openReport('post', post.postId)"
+                >
+                  ⋯
+                </button>
+              </view>
             </view>
           </view>
           <text class="community-detail__body">{{ post.body }}</text>
@@ -521,15 +538,25 @@ async function openTopic(topicId: string) {
           <view v-if="reply" class="community-reply">
             <view class="community-detail__byline">
               <text class="community-detail__meta">{{ reply.nickname }} · {{ formatCommunityTime(reply.publishedAtMs) }}</text>
-              <text v-if="ownershipAvailable && reply.mine" class="community-detail__mine">本人</text>
-              <button
-                v-if="ownershipAvailable && reply.mine"
-                class="community-detail__delete"
-                @tap="offerDeleteReply(reply)"
-              >
-                删除回复
-              </button>
-              <button v-else class="community-detail__report" @tap="openReport('reply', reply.replyId)">举报回复</button>
+              <view class="community-detail__tools">
+                <text v-if="ownershipAvailable && reply.mine" class="community-detail__mine">本人</text>
+                <button
+                  v-if="ownershipAvailable && reply.mine"
+                  class="community-detail__more community-detail__more--reply"
+                  aria-label="删除回复"
+                  @tap="offerDeleteReply(reply)"
+                >
+                  ⋯
+                </button>
+                <button
+                  v-else
+                  class="community-detail__more community-detail__more--reply"
+                  aria-label="举报回复"
+                  @tap="openReport('reply', reply.replyId)"
+                >
+                  ⋯
+                </button>
+              </view>
             </view>
             <text class="community-detail__body community-reply__body">{{ reply.body }}</text>
           </view>
@@ -587,8 +614,8 @@ async function openTopic(topicId: string) {
       :busy="busy"
       :covered="!!prompt"
       :bottom-inset="layout.bottomInset"
+      :top-inset="sheetTopInset"
       :close-on-backdrop="false"
-      close-label="返回帖子"
       :confirm-label="busy ? '处理中…' : '发送回复'"
       :confirm-disabled="replyExpired || postStatus !== 'ready'"
       @close="closeReply"
@@ -604,7 +631,7 @@ async function openTopic(topicId: string) {
         :show-confirm-bar="false"
         @input="editReply"
       />
-      <text class="community-reply__hint">最多 {{ textLimits.reply }} 字</text>
+      <text class="community-reply__hint">可填写 1–{{ textLimits.reply }} 字</text>
       <text v-if="replyFeedback" class="community-write-error" role="alert">{{ replyFeedback }}</text>
       <text v-else-if="postStatus === 'missing'" class="community-write-error" role="alert">帖子已不可用。</text>
     </ActionOverlay>
@@ -627,7 +654,7 @@ async function openTopic(topicId: string) {
       <text v-if="deleteFeedback" class="community-write-error" role="alert">{{ deleteFeedback }}</text>
     </ActionOverlay>
     <IdentityLogin :prompt="prompt" @login="confirmation.login" @cancel="confirmation.cancelLogin" />
-    <ReportPrompt :target="reportTarget" :bottom-inset="layout.bottomInset" @close="closeReport" />
+    <ReportPrompt :target="reportTarget" :bottom-inset="layout.bottomInset" :top-inset="sheetTopInset" @close="closeReport" />
   </view>
 </template>
 
@@ -692,11 +719,7 @@ async function openTopic(topicId: string) {
 }
 
 .community-detail__reply-bar {
-  position: fixed;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 10;
+  flex: none;
 }
 
 .community-write-reply {
@@ -707,13 +730,25 @@ async function openTopic(topicId: string) {
 .community-detail__byline {
   display: flex;
   flex-wrap: wrap;
+  gap: 4px 12px;
   align-items: center;
-  min-height: 26px;
+}
+
+.community-detail__byline .community-detail__meta {
+  flex: 1 1 136px;
+  min-width: 0;
+}
+
+.community-detail__tools {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  align-items: center;
+  margin-left: auto;
 }
 
 .community-detail__mine {
   padding: 2px 6px;
-  margin-left: 8px;
   font-size: 12px;
   line-height: 18px;
   color: var(--ps-color-accent);
@@ -721,35 +756,43 @@ async function openTopic(topicId: string) {
   border-radius: 4px;
 }
 
-.community-detail__delete,
-.community-detail__report {
-  min-height: 44px;
-  padding: 0 10px;
-  margin: 0 -10px 0 auto;
-  font-size: 13px;
-  line-height: 44px;
+.community-detail__more {
+  box-sizing: border-box;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
   color: var(--ps-color-muted);
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 50%;
+}
+
+.community-detail__more--reply {
   background: transparent;
+  border-color: transparent;
 }
 
-.community-detail__delete {
-  color: var(--ps-color-alert);
-}
-
-.community-detail__delete::after,
-.community-detail__report::after {
+.community-detail__more::after {
   border: 0;
 }
 
 .community-reply__input {
   box-sizing: border-box;
   width: 100%;
-  height: 116px;
+  height: 111px;
   padding: 10px 12px;
   font-size: 15px;
   line-height: 22px;
   color: var(--ps-color-text);
-  background: var(--ps-color-canvas);
+  background: var(--ps-color-neutral);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;
 }

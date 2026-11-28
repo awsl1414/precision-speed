@@ -105,6 +105,13 @@ const result = computed(() => !readOnly.value && current.value.post
   && (!isReviewFailure(current.value.post) || (current.value.boundImageIds && current.value.post.revision !== requested?.revision))
   ? current.value.post
   : undefined)
+const resultTitles = {
+  pending: '帖子已提交',
+  published: '帖子已发布',
+  rejected: '图片未通过审核',
+  reviewUnavailable: '图片暂无法审核',
+  takenDown: '帖子已下架',
+} as const
 const currentPost = computed(() => current.value.post)
 const revisionMessage = computed(() => current.value.revisionMessage)
 const confirmationImageCount = computed(() => current.value.retryInput?.imageIds.length ?? imageSnapshot.value?.images.length ?? 0)
@@ -794,10 +801,10 @@ async function back() {
 
     <scroll-view class="community-page__scroll" :scroll-into-view="scrollTarget" scroll-y>
       <view v-if="result" class="community-page__content compose-form">
-        <text class="compose-form__label">{{ authorStateLabels[result.state] }}</text>
-        <view v-if="result.state === 'pending'">
-          <text class="compose-form__label">帖子已提交</text>
-          <text class="compose-form__hint">图片通过审核后，帖子会公开。你可以在「我的发帖」查看结果。</text>
+        <view class="compose-result">
+          <text class="community-author-state" :data-state="result.state">{{ authorStateLabels[result.state] }}</text>
+          <text class="compose-result__title">{{ resultTitles[result.state] }}</text>
+          <text v-if="result.state === 'pending'" class="compose-result__hint">图片通过审核后，帖子会公开。你可以在「我的发帖」查看结果。</text>
         </view>
       </view>
       <view v-else-if="readOnly" class="community-page__content compose-form">
@@ -805,12 +812,15 @@ async function back() {
         <button v-if="continuation === 'missing'" class="community-more" @tap="retryRevisionLoad">重试</button>
       </view>
       <view v-else-if="retryingReview" class="community-page__content compose-form">
-        <text class="compose-form__label">审核暂不可用</text>
-        <text class="compose-form__hint">帖子已保留。你可以重新提交审核。</text>
+        <view class="compose-result">
+          <text class="community-author-state" data-state="reviewUnavailable">审核暂不可用</text>
+          <text class="compose-result__title">图片暂无法审核</text>
+          <text class="compose-result__hint">原有文字、配图顺序和已确认的测速附件会随同一篇帖子重提。</text>
+        </view>
         <text v-if="error && !confirmationOpen" class="compose-form__error" role="alert">{{ error }}</text>
       </view>
       <view v-else class="community-page__content compose-form">
-        <text class="compose-form__label">帖子分类</text>
+        <text class="compose-form__label">分类</text>
         <view class="compose-form__categories">
           <button
             v-for="category in categories"
@@ -828,20 +838,19 @@ async function back() {
         <text class="compose-form__label">标题</text>
         <input
           class="compose-form__input"
-          aria-label="帖子标题"
-          placeholder="填写帖子标题"
+          :aria-label="`帖子标题，最多 ${textLimits.title} 字`"
+          placeholder="概括你想讨论的问题"
           :value="draft.title"
           :maxlength="-1"
           :disabled="formLocked"
           @input="edit('title', $event.detail.value)"
         >
-        <text class="compose-form__hint">最多 {{ textLimits.title }} 字</text>
 
         <text class="compose-form__label">正文</text>
         <textarea
           class="compose-form__body"
           aria-label="帖子正文"
-          placeholder="分享你的网络体验或宽带套餐"
+          placeholder="描述使用场景、遇到的问题或已经试过的方法"
           :value="draft.body"
           :maxlength="-1"
           :disabled="formLocked"
@@ -856,7 +865,7 @@ async function back() {
           @compositionstart="onBodyCompositionStart"
           @compositionend="onBodyCompositionEnd"
         />
-        <text class="compose-form__hint">最多 {{ textLimits.post }} 字</text>
+        <text class="compose-form__hint compose-form__limit">最多 {{ textLimits.post }} 字</text>
 
         <view class="compose-topics">
           <view class="compose-topics__header">
@@ -876,7 +885,13 @@ async function back() {
               </button>
               <text v-if="topic.issue" class="compose-topics__issue" role="alert">{{ topic.issue }}</text>
             </view>
-            <button v-if="!topicsFull" class="compose-topics__add" :disabled="topicsLocked" @tap="openTopicPicker()">
+            <button
+              v-if="!topicsFull"
+              class="compose-topics__add"
+              :class="{ 'compose-topics__add--empty': topicRows.length === 0 }"
+              :disabled="topicsLocked"
+              @tap="openTopicPicker()"
+            >
               {{ topicAddLabel }}
             </button>
           </view>
@@ -923,7 +938,7 @@ async function back() {
         <button class="community-more compose-stop" @tap="stopUploadOpen = true">停止上传</button>
       </view>
       <button v-else class="community-primary compose-action" :disabled="publishDisabled" @tap="prepare">
-        {{ busy && !confirmationOpen ? '正在提交…' : recovering ? '确认提交状态' : retryingReview ? '重试审核' : failedImages ? '重试上传' : currentPost ? '重新提交' : '发布帖子' }}
+        {{ busy && !confirmationOpen ? '正在提交…' : recovering ? '确认提交状态' : retryingReview ? '原样重提' : failedImages ? '重试上传' : currentPost ? '重新提交' : '发布' }}
       </button>
       <AuthorDeleteAction v-if="currentPost" :post="currentPost" :disabled="busy || confirmationOpen || recovering" @removed="postRemoved" />
     </BottomActionBar>
@@ -1033,19 +1048,20 @@ async function back() {
     <ActionOverlay
       :open="confirmationOpen && !readOnly"
       kind="sheet"
-      :title="recovering ? '确认提交状态' : retryingReview ? '重试审核' : '确认发布'"
-      :description="recovering ? '先查询原草稿的提交结果，必要时重传原请求。' : retryingReview ? '将按原内容重新提交审核。' : '通过审核后，社区用户可看到这篇帖子。'"
+      :title="recovering ? '确认提交状态' : retryingReview ? '原样重提审核？' : '确认发布'"
+      :description="recovering ? '先查询原草稿的提交结果，必要时重传原请求。' : retryingReview ? '沿用原帖、已绑定图片及附件。' : '通过审核后，社区用户可看到这篇帖子。'"
       :busy="busy"
       :covered="!!prompt"
       :bottom-inset="layout.bottomInset"
       :top-inset="sheetTopInset"
       :close-on-backdrop="false"
-      close-label="返回草稿"
-      :confirm-label="busy ? '处理中…' : recovering ? '查询提交状态' : retryingReview ? '重试审核' : '确认发布'"
+      :close-label="retryingReview ? '取消' : '返回草稿'"
+      :confirm-label="busy ? '处理中…' : recovering ? '查询提交状态' : retryingReview ? '确认重提' : '确认发布'"
+      :confirm-tone="retryingReview && !recovering ? 'outline' : 'primary'"
       @close="closeConfirmation"
       @confirm="publish"
     >
-      <view class="compose-preview">
+      <view v-if="!retryingReview || recovering" class="compose-preview">
         <text class="compose-form__hint">{{ draft.category ? categoryLabels[draft.category] : '' }}</text>
         <text class="compose-preview__title">{{ draft.title }}</text>
         <text class="compose-preview__body">{{ draft.body }}</text>
@@ -1059,7 +1075,7 @@ async function back() {
           {{ confirmationImageCount }} 张图片
         </text>
       </view>
-      <view v-if="selectedScore" class="compose-score">
+      <view v-if="selectedScore && (!retryingReview || recovering)" class="compose-score">
         <ScoreAttachmentCard :record="selectedScore" preview />
       </view>
       <text v-if="error" class="compose-form__error" role="alert">{{ error }}</text>
@@ -1072,8 +1088,34 @@ async function back() {
 @import '../../features/community/read.wxss';
 
 .compose-form {
-  padding-top: 24px;
-  padding-bottom: 20px;
+  padding-top: 12px;
+  padding-bottom: 8px;
+}
+
+.compose-result {
+  padding: 16px;
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 16px;
+}
+
+.compose-result__title,
+.compose-result__hint {
+  display: block;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+
+.compose-result__title {
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 34px;
+}
+
+.compose-result__hint {
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--ps-color-muted);
 }
 
 .compose-form__label,
@@ -1093,27 +1135,32 @@ async function back() {
 
 .compose-form__categories {
   display: flex;
-  gap: 8px;
-  margin: 10px 0 24px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: 4px 0 10px;
 }
 
 .compose-form__category {
+  box-sizing: border-box;
+  width: fit-content;
+  min-width: 102px;
+  max-width: 100%;
   min-height: 44px;
-  padding: 8px 15px;
+  padding: 7px 15px;
   margin: 0;
   font-size: 14px;
   line-height: 28px;
   color: var(--ps-color-text);
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
-  border-radius: 10px;
+  border-radius: 999px;
 }
 
 .compose-form__category--selected {
   font-weight: 700;
   color: var(--ps-color-accent);
   background: var(--ps-color-accent-soft);
-  border-color: var(--ps-color-accent);
+  border-color: var(--ps-color-accent-soft);
 }
 
 .compose-form__category::after {
@@ -1125,11 +1172,11 @@ async function back() {
   box-sizing: border-box;
   width: 100%;
   padding: 12px;
-  margin: 8px 0 4px;
-  font-size: 15px;
+  margin: 4px 0;
+  font-size: 14px;
   line-height: 22px;
   background: var(--ps-color-surface);
-  border: 1px solid var(--ps-color-line);
+  border: 1px solid var(--ps-color-outline);
   border-radius: 10px;
 }
 
@@ -1137,10 +1184,11 @@ async function back() {
   height: 48px;
   padding-top: 0;
   padding-bottom: 0;
+  margin-bottom: 12px;
 }
 
 .compose-form__body {
-  height: 162px;
+  height: 102px;
 }
 
 .compose-form__hint {
@@ -1148,6 +1196,11 @@ async function back() {
   font-size: 12px;
   line-height: 20px;
   color: var(--ps-color-muted);
+}
+
+.compose-form__limit {
+  margin-bottom: 6px;
+  text-align: right;
 }
 
 .compose-form__error {
@@ -1158,12 +1211,6 @@ async function back() {
   color: var(--ps-color-alert);
   background: var(--ps-color-alert-soft);
   border-radius: 8px;
-}
-
-.compose-topics {
-  padding: 12px;
-  background: var(--ps-color-panel);
-  border-radius: 12px;
 }
 
 .compose-topics__header,
@@ -1182,7 +1229,7 @@ async function back() {
 }
 
 .compose-topics__list {
-  margin: 8px 0;
+  margin: 4px 0 0;
 }
 
 .compose-topics__item {
@@ -1191,9 +1238,12 @@ async function back() {
 
 .compose-topics__chip,
 .compose-topics__add {
+  box-sizing: border-box;
   display: flex;
   gap: 6px;
   align-items: center;
+  width: fit-content;
+  max-width: 100%;
   min-height: 44px;
   padding: 8px 10px;
   margin: 0;
@@ -1204,6 +1254,13 @@ async function back() {
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;
+}
+
+.compose-topics__add--empty {
+  justify-content: center;
+  width: 100%;
+  font-size: 14px;
+  font-weight: 700;
 }
 
 .compose-topics__chip::after,

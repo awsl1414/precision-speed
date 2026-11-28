@@ -12,7 +12,14 @@ import { reportReasons } from './presentation.ts'
 import { createReportPrompt } from './report-prompt.ts'
 import { moderation } from './runtime.ts'
 
-const props = withDefaults(defineProps<{ target: ReportTarget | null, bottomInset?: number }>(), { bottomInset: 0 })
+const props = withDefaults(defineProps<{
+  target: ReportTarget | null
+  bottomInset?: number
+  topInset?: number
+}>(), {
+  bottomInset: 0,
+  topInset: 0,
+})
 const emit = defineEmits<{ close: [] }>()
 const { identity } = cloudRuntime
 const state = ref<ReportPromptState>({ phase: 'editing', reasonLocked: false })
@@ -78,6 +85,7 @@ async function confirm() {
     kind="sheet"
     :title="title"
     :bottom-inset="bottomInset"
+    :top-inset="topInset"
     :covered="!!login"
     :busy="busy"
     :confirm-label="confirmLabel"
@@ -97,8 +105,14 @@ async function confirm() {
         :disabled="busy || state.reasonLocked || state.error?.retryable === false"
         @tap="prompt.select(option.value)"
       >
-        <text>{{ option.label }}</text>
-        <text v-if="state.reason === option.value" class="report-reason__check" aria-hidden="true">✓</text>
+        <text class="report-reason__label">{{ option.label }}</text>
+        <image
+          v-if="state.reason === option.value"
+          class="report-reason__check"
+          src="/features/moderation/check.png"
+          mode="aspectFit"
+          aria-hidden="true"
+        />
       </button>
     </view>
     <view v-if="state.error" class="report-prompt-error" aria-live="polite">{{ state.error.message }}</view>
@@ -121,20 +135,25 @@ async function confirm() {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  padding-top: 3px;
 }
 
 .report-reason {
+  box-sizing: border-box;
   display: flex;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   width: 100%;
   min-height: 48px;
-  padding: 0 15px;
+  padding: 9px 15px;
   margin: 0;
   font-size: 14px;
   font-weight: 600;
+  line-height: 1.4;
   color: var(--ps-color-text);
   text-align: left;
+  white-space: normal;
   background: var(--ps-color-neutral);
   border: 0;
   border-radius: 10px;
@@ -153,16 +172,22 @@ async function confirm() {
   background: var(--ps-color-accent-soft);
 }
 
+.report-reason__label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .report-reason__check {
-  font-size: 17px;
-  color: var(--ps-color-accent);
+  flex: none;
+  width: 21px;
+  height: 21px;
 }
 
 .report-prompt-error {
-  padding: 7px 12px;
+  padding: 6px 12px;
   margin-top: 5px;
-  font-size: 13px;
-  line-height: 17px;
+  font-size: 12px;
+  line-height: 18px;
   color: var(--ps-color-warning);
   background: var(--ps-color-warning-soft);
   border-radius: 10px;

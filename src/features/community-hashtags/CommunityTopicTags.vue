@@ -35,23 +35,25 @@ const overflowLabel = computed(() => `还有 ${props.moreTopics} 个话题`)
 .topic-tags {
   display: flex;
   flex-wrap: wrap;
-  column-gap: 8px;
+  column-gap: 6px;
   align-items: center;
 }
 
 .topic-tags__button {
   display: flex;
   align-items: center;
-  width: auto;
+  width: fit-content;
   min-width: 0;
   max-width: 100%;
   min-height: 44px;
-  padding: 0;
+  padding: 6px 12px;
   margin: 0;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 18px;
   color: var(--ps-color-accent);
+  text-align: left;
+  white-space: normal;
   background: transparent;
 }
 
@@ -62,10 +64,7 @@ const overflowLabel = computed(() => `还有 ${props.moreTopics} 个话题`)
 .topic-tags__label,
 .topic-tags__more {
   box-sizing: border-box;
-  padding: 3px 8px;
   overflow-wrap: anywhere;
-  background: var(--ps-color-accent-soft);
-  border-radius: 8px;
 }
 
 .topic-tags__button--pressed {
@@ -73,9 +72,9 @@ const overflowLabel = computed(() => `还有 ${props.moreTopics} 个话题`)
 }
 
 .topic-tags__more {
+  padding: 0 12px;
   font-size: 12px;
   line-height: 18px;
-  color: var(--ps-color-muted);
-  background: var(--ps-color-neutral);
+  color: var(--ps-color-accent);
 }
 </style>

@@ -11,7 +11,7 @@ const emit = defineEmits<{ retry: [], measure: [] }>()
 const record = computed(() => 'record' in props.state ? props.state.record : undefined)
 const completedAt = computed(() => record.value ? formatRankingTime(record.value.completedAt) : '')
 const detail = computed(() => 'data' in props.state
-  ? `${props.state.data.sampleCount} 条可比公开成绩 · 对比于 ${formatRankingQueryTime(props.state.data.asOfMs)}`
+  ? `同节点同口径 · ${props.state.data.sampleCount} 条 · 对比于 ${formatRankingQueryTime(props.state.data.asOfMs)}`
   : '')
 </script>
 
@@ -38,7 +38,7 @@ const detail = computed(() => 'data' in props.state
     <view v-if="state.status === 'ready' || state.status === 'insufficient'" class="ranking-comparison__summary">
       <text v-if="state.status === 'insufficient'" class="ranking-comparison__message">可比成绩不足 20 条</text>
       <text class="ranking-comparison__muted">{{ detail }}</text>
-      <text class="ranking-comparison__muted">基于同节点、同口径的近 7 天用户分享成绩，仅供参考。</text>
+      <text class="ranking-comparison__muted">近 7 天用户分享成绩，仅供参考。</text>
       <text v-if="state.status === 'ready' && state.downloadTarget" class="ranking-comparison__target">
         下个目标 · 下载超过 {{ state.downloadTarget }}% 的可比成绩
       </text>
@@ -49,7 +49,7 @@ const detail = computed(() => 'data' in props.state
     <view v-else class="ranking-comparison__status">
       <text v-if="state.status === 'failed'" class="ranking-comparison__message">我的对比暂时无法加载</text>
       <text v-else-if="state.status === 'history-failed'" class="ranking-comparison__message">无法读取本机测速历史</text>
-      <text v-else class="ranking-comparison__muted">近 7 天暂无可对比的本机成绩</text>
+      <text v-else class="ranking-comparison__muted ranking-comparison__empty">近 7 天暂无可对比的本机成绩</text>
       <button v-if="state.status === 'empty'" class="ranking-comparison__action" @tap="emit('measure')">去测速</button>
       <button v-else class="ranking-comparison__action" @tap="emit('retry')">重试对比</button>
     </view>
@@ -60,14 +60,13 @@ const detail = computed(() => 'data' in props.state
 @import '../../styles/theme.wxss';
 
 .ranking-comparison {
-  padding: 12px 15px;
+  padding: 11px 15px;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 16px;
 }
 
-.ranking-comparison__header,
-.ranking-comparison__status {
+.ranking-comparison__header {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 8px;
@@ -90,13 +89,14 @@ const detail = computed(() => 'data' in props.state
 
 .ranking-comparison__readings {
   display: flex;
-  padding-top: 9px;
+  padding-top: 6px;
   margin-top: 8px;
   border-top: 1px solid var(--ps-color-line);
 }
 
 .ranking-comparison__metric {
-  flex: 1;
+  box-sizing: border-box;
+  flex: 1 1 0;
   min-width: 0;
 }
 
@@ -116,7 +116,7 @@ const detail = computed(() => 'data' in props.state
 
 .ranking-comparison__number {
   font-size: 28px;
-  line-height: 34px;
+  line-height: 32px;
   color: var(--ps-color-accent);
 }
 
@@ -142,19 +142,33 @@ const detail = computed(() => 'data' in props.state
 }
 
 .ranking-comparison__status {
-  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  margin-top: 10px;
+}
+
+.ranking-comparison__empty {
+  font-size: 13px;
+  line-height: 21px;
 }
 
 .ranking-comparison__action {
-  flex: none;
+  box-sizing: border-box;
+  width: fit-content;
+  min-width: 100px;
+  max-width: 100%;
   min-height: 44px;
-  padding: 0 10px;
+  padding: 8px 12px;
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-  line-height: 44px;
+  line-height: 20px;
   color: var(--ps-color-accent);
-  background: transparent;
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 10px;
 }
 
 .ranking-comparison__action::after {

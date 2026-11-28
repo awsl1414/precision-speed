@@ -70,7 +70,13 @@ const rejected = computed(() => rows.value.filter(image => image.status === 'bou
         </text>
         <text class="compose-images__notice-line">移除或更换问题图片后，可重新提交。</text>
       </view>
-      <button v-if="!restrictChanges && snapshot.remaining" class="compose-images__add" :disabled="disabled" @tap="emit('add')">
+      <button
+        v-if="!restrictChanges && snapshot.remaining"
+        class="compose-images__add"
+        :class="{ 'compose-images__add--compact': rows.length }"
+        :disabled="disabled"
+        @tap="emit('add')"
+      >
         <text class="compose-images__plus" aria-hidden="true">＋</text>
         {{ snapshot.status === 'selecting' ? '正在检查图片…' : rows.length ? '继续添加' : '添加图片' }}
       </button>
@@ -85,7 +91,7 @@ const rejected = computed(() => rows.value.filter(image => image.status === 'bou
 
 <style scoped>
 .compose-images {
-  margin-top: 20px;
+  margin-top: 12px;
 }
 
 .compose-images__header {
@@ -166,12 +172,13 @@ const rejected = computed(() => rows.value.filter(image => image.status === 'bou
 }
 
 .compose-images__add {
+  box-sizing: border-box;
   display: flex;
-  gap: 10px;
+  gap: 12px;
   align-items: center;
   width: 100%;
-  min-height: 54px;
-  padding: 6px 12px;
+  min-height: 64px;
+  padding: 8px 12px;
   margin: 0;
   font-size: 14px;
   font-weight: 700;
@@ -181,18 +188,34 @@ const rejected = computed(() => rows.value.filter(image => image.status === 'bou
   border-radius: 10px;
 }
 
+.compose-images__add--compact {
+  gap: 4px;
+  width: fit-content;
+  min-height: 44px;
+  border-color: var(--ps-color-line);
+  border-style: solid;
+}
+
 .compose-images__tile::after,
 .compose-images__add::after {
   border: 0;
 }
 
 .compose-images__plus {
-  min-width: 32px;
-  font-size: 20px;
-  line-height: 32px;
+  flex: none;
+  min-width: 39px;
+  font-size: 24px;
+  line-height: 39px;
   text-align: center;
   background: var(--ps-color-accent-soft);
   border-radius: 8px;
+}
+
+.compose-images__add--compact .compose-images__plus {
+  min-width: 16px;
+  font-size: 17px;
+  line-height: 24px;
+  background: transparent;
 }
 
 .compose-images__notice,

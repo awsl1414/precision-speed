@@ -12,10 +12,10 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <view class="history-status">
+  <view class="history-status" :class="{ 'history-status--error': kind === 'error' }">
     <view
+      v-if="kind === 'empty'"
       class="history-status__icon"
-      :class="{ 'history-status__icon--empty': kind === 'empty' }"
       aria-hidden="true"
     />
     <text class="history-status__title">{{ title }}</text>
@@ -42,11 +42,7 @@ const emit = defineEmits<{
 .history-status__icon {
   width: 28px;
   height: 28px;
-  background: url('./history-alert.png') center / contain no-repeat;
-}
-
-.history-status__icon--empty {
-  background-image: url('./history-clock.png');
+  background: url('./history-clock.png') center / contain no-repeat;
 }
 
 .history-status__title {
@@ -79,5 +75,26 @@ const emit = defineEmits<{
 
 .history-status__action::after {
   border: 0;
+}
+
+.history-status--error {
+  gap: 10px;
+  align-items: flex-start;
+  padding: 13px 15px 15px;
+  text-align: left;
+}
+
+.history-status--error .history-status__title {
+  font-size: 17px;
+  line-height: 28px;
+}
+
+.history-status--error .history-status__description {
+  line-height: 24px;
+}
+
+.history-status--error .history-status__action {
+  width: 94px;
+  font-size: 13px;
 }
 </style>

@@ -19,6 +19,8 @@
 
 .community-primary {
   box-sizing: border-box;
+  width: fit-content;
+  max-width: 100%;
   min-height: 44px;
   padding: 10px 12px;
   margin: 0;
@@ -35,6 +37,9 @@
 }
 
 .community-more {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 100%;
   min-height: 44px;
   padding: 8px 16px;
   margin: 8px auto;
@@ -47,4 +52,39 @@
 
 .community-more::after {
   border: 0;
+}
+
+.community-author-state {
+  box-sizing: border-box;
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 12px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 19px;
+  color: var(--ps-color-accent);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  background: var(--ps-color-accent-soft);
+  border-radius: 10px;
+}
+
+.community-author-state[data-state='published'] {
+  color: var(--ps-color-positive);
+  background: var(--ps-color-positive-soft);
+}
+
+.community-author-state[data-state='rejected'] {
+  color: var(--ps-color-alert);
+  background: var(--ps-color-alert-soft);
+}
+
+.community-author-state[data-state='reviewUnavailable'] {
+  color: var(--ps-color-warning);
+  background: var(--ps-color-warning-soft);
+}
+
+.community-author-state[data-state='takenDown'] {
+  color: var(--ps-color-muted);
+  background: var(--ps-color-neutral);
 }

@@ -27,12 +27,12 @@ const emit = defineEmits<{
       >
         <image
           class="app-header__back-icon"
-          src="/assets/shell/chevron-down.png"
+          src="/assets/shell/arrow-left.svg"
           mode="aspectFit"
           :aria-hidden="true"
         />
       </button>
-      <text class="app-header__title">{{ title }}</text>
+      <text class="app-header__title" :class="{ 'app-header__title--secondary': showBack }">{{ title }}</text>
       <view class="app-header__actions">
         <slot name="actions" />
       </view>
@@ -67,6 +67,11 @@ const emit = defineEmits<{
   overflow-wrap: anywhere;
 }
 
+.app-header__title--secondary {
+  font-size: 22px;
+  line-height: 30px;
+}
+
 .app-header__actions {
   flex: none;
 }
@@ -83,10 +88,10 @@ const emit = defineEmits<{
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
   padding: 0;
-  margin: 0 4px 0 -12px;
+  margin: 0 14px 0 -7px;
   background: transparent;
 }
 
@@ -99,8 +104,7 @@ const emit = defineEmits<{
 }
 
 .app-header__back-icon {
-  width: 22px;
-  height: 22px;
-  transform: rotate(90deg);
+  width: 20px;
+  height: 20px;
 }
 </style>

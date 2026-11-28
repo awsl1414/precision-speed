@@ -17,6 +17,7 @@ const props = defineProps<{
   canPublish: boolean
   confirmDisabled?: boolean
   withdrawalTime?: number
+  withdrawalState?: 'pending' | 'stale' | 'unknown'
 }>()
 
 const emit = defineEmits<{
@@ -29,9 +30,17 @@ const copy = computed(() => {
     case 'publish':
       return { title: '公开测速成绩', description: '成绩将展示在近期记录，并计入同节点同口径的比较样本。', confirm: '确认公开' }
     case 'withdraw':
+      switch (props.withdrawalState) {
+        case 'pending':
+          return { title: '正在撤回公开', description: '这条成绩的撤回请求正在处理。', confirm: '撤回中…' }
+        case 'stale':
+          return { title: '公开记录已更新', description: '请刷新确认最新记录，再决定是否撤回。', confirm: '刷新记录' }
+        case 'unknown':
+          return { title: '撤回结果待确认', description: '列表暂时保留这条记录。再次确认会重试同一次撤回。', confirm: '重试撤回' }
+      }
       return { title: '撤回公开成绩', description: '撤回后，这条成绩将从近期记录和后续比较样本中移除。本机仍可查看。', confirm: '确认撤回' }
     case 'delete-check':
-      return { title: '核对公开状态', description: '删除前需核对排行公开状态。核对成功后会显示适用的删除确认。', confirm: '核对状态' }
+      return { title: '先核对公开状态', description: '核对后再确认仅删除本机记录，或同时撤回公开成绩。', confirm: '核对状态' }
     case 'delete-withdraw':
       return { title: '删除并撤回', description: '先撤回排行公开成绩，再从此设备删除这条记录。', confirm: '删除并撤回' }
     default:
@@ -41,7 +50,7 @@ const copy = computed(() => {
 
 const fields = computed(() => {
   const candidate = props.preview
-  if (props.action === 'withdraw' && props.withdrawalTime !== undefined) {
+  if (props.action === 'withdraw' && !props.withdrawalState && props.withdrawalTime !== undefined) {
     return [{ label: '完成时间', value: formatHistoryTime(props.withdrawalTime) }]
   }
   if (props.action !== 'publish' || !candidate) {
@@ -71,10 +80,10 @@ const fields = computed(() => {
     :busy="busy"
     :covered="covered"
     :bottom-inset="bottomInset"
-    close-label="取消"
+    :close-label="withdrawalState === 'unknown' ? '关闭' : '取消'"
     :confirm-label="copy.confirm"
     :confirm-disabled="confirmDisabled || (action === 'publish' && !canPublish)"
-    :confirm-tone="action === 'publish' || action === 'delete-check' ? 'primary' : 'danger'"
+    :confirm-tone="action === 'publish' ? 'primary' : action === 'delete-check' || withdrawalState ? 'outline' : 'danger'"
     @close="emit('close')"
     @confirm="emit('confirm')"
   >
@@ -82,7 +91,7 @@ const fields = computed(() => {
       <text>{{ field.label }}</text>
       <text>{{ field.value }}</text>
     </view>
-    <text v-if="feedback" class="history-sheet__feedback" aria-live="polite">{{ feedback }}</text>
+    <text v-if="feedback && !withdrawalState" class="history-sheet__feedback" aria-live="polite">{{ feedback }}</text>
   </ActionOverlay>
 </template>
 
@@ -98,7 +107,9 @@ const fields = computed(() => {
 }
 
 .history-sheet__field text:last-child {
+  min-width: 0;
   text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .history-sheet__feedback {

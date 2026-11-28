@@ -3,6 +3,8 @@ defineProps<{
   title: string
   description?: string
   action?: string
+  panel?: boolean
+  icon?: 'discussion' | 'error'
 }>()
 
 const emit = defineEmits<{
@@ -11,7 +13,8 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <view class="community-status">
+  <view class="community-status" :class="{ 'community-status--panel': panel }">
+    <view v-if="icon" class="community-status__icon" :class="`community-status__icon--${icon}`" aria-hidden="true" />
     <text class="community-status__title" aria-live="polite">{{ title }}</text>
     <text v-if="description" class="community-status__description">{{ description }}</text>
     <button v-if="action" class="community-status__action" @tap="emit('action')">
@@ -30,11 +33,41 @@ const emit = defineEmits<{
   text-align: center;
 }
 
+.community-status--panel {
+  gap: 16px;
+  padding: 24px 12px 12px;
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 16px;
+}
+
+.community-status__icon {
+  width: 30px;
+  height: 30px;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: contain;
+}
+
+.community-status__icon--discussion {
+  background-image: url('./status-discussion.svg');
+}
+
+.community-status__icon--error {
+  background-image: url('./status-error.svg');
+}
+
 .community-status__title {
   font-size: 15px;
   font-weight: 600;
   line-height: 22px;
   color: var(--ps-color-text);
+}
+
+.community-status--panel .community-status__title {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 28px;
 }
 
 .community-status__description {
@@ -44,6 +77,9 @@ const emit = defineEmits<{
 }
 
 .community-status__action {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 100%;
   min-height: 44px;
   padding: 8px 20px;
   margin: 4px 0 0;
@@ -54,6 +90,11 @@ const emit = defineEmits<{
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;
+}
+
+.community-status--panel .community-status__action {
+  min-width: min(166px, 100%);
+  margin-top: 6px;
 }
 
 .community-status__action::after {

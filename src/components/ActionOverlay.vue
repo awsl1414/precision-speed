@@ -16,6 +16,7 @@ const props = withDefaults(defineProps<{
   confirmLabel?: string
   confirmDisabled?: boolean
   confirmTone?: 'primary' | 'outline' | 'danger'
+  pairedActions?: boolean
 }>(), {
   busy: false,
   bottomInset: 0,
@@ -25,6 +26,7 @@ const props = withDefaults(defineProps<{
   closeOnBackdrop: true,
   confirmDisabled: false,
   confirmTone: 'primary',
+  pairedActions: false,
 })
 
 const emit = defineEmits<{
@@ -33,6 +35,7 @@ const emit = defineEmits<{
 }>()
 
 const locked = computed(() => !props.open || props.busy || props.covered)
+const showPairedActions = computed(() => !!props.closeLabel && !!props.confirmLabel && (props.kind === 'sheet' || props.pairedActions))
 const overlayZIndex = computed(() => 100 + props.layer)
 const sheetMaxHeight = computed(() =>
   props.kind === 'sheet' && props.topInset > 20 ? `calc(100% - ${props.topInset}px)` : undefined,
@@ -110,10 +113,10 @@ function stopPropagation() {}
           <view
             v-if="kind === 'dialog' || closeLabel || confirmLabel"
             class="action-overlay__actions"
-            :class="{ 'action-overlay__actions--paired': kind === 'sheet' && closeLabel && confirmLabel }"
+            :class="{ 'action-overlay__actions--paired': showPairedActions }"
           >
             <button
-              v-if="kind === 'sheet' && closeLabel"
+              v-if="(kind === 'sheet' || showPairedActions) && closeLabel"
               class="action-overlay__button action-overlay__button--outline"
               :disabled="locked"
               @tap.stop="requestClose"
@@ -130,7 +133,7 @@ function stopPropagation() {}
               {{ confirmLabel }}
             </button>
             <button
-              v-if="kind === 'dialog'"
+              v-if="kind === 'dialog' && !showPairedActions"
               class="action-overlay__button action-overlay__button--outline"
               :disabled="locked"
               @tap.stop="requestClose"
@@ -259,8 +262,8 @@ function stopPropagation() {}
 }
 
 .action-overlay__actions--paired {
-  flex-direction: row;
-  gap: 10px;
+  flex-flow: row wrap;
+  gap: 8px 16px;
 }
 
 .action-overlay__dismiss,
@@ -301,7 +304,7 @@ function stopPropagation() {}
 }
 
 .action-overlay__actions--paired .action-overlay__button {
-  flex: 1;
+  flex: 1 1 100px;
   min-width: 0;
 }
 

@@ -19,7 +19,7 @@ const emit = defineEmits<{
   retry: []
 }>()
 
-const actionLabel = computed(() => props.readFailed ? '重试' : props.records.length ? undefined : '去测速')
+const actionLabel = computed(() => props.readFailed ? '重试读取' : props.records.length ? undefined : '去测速')
 
 function takeAction() {
   if (props.readFailed) {
@@ -41,11 +41,13 @@ function takeAction() {
     :top-inset="topInset"
     :close-label="actionLabel ? '返回草稿' : undefined"
     :confirm-label="actionLabel"
+    :confirm-tone="readFailed ? 'outline' : 'primary'"
     @close="emit('close')"
     @confirm="takeAction"
   >
-    <view v-if="readFailed" class="score-picker__empty">
-      <text role="alert">暂时无法读取本机测速记录。</text>
+    <view v-if="readFailed" class="score-picker__empty score-picker__empty--error">
+      <text role="alert">暂未读取本机测速历史</text>
+      <text class="score-picker__hint">可重试读取，或返回继续编辑草稿。</text>
     </view>
     <view v-else-if="!records.length" class="score-picker__empty">
       <text>还没有可附加的测速记录</text>
@@ -100,6 +102,12 @@ function takeAction() {
   font-weight: 600;
   line-height: 24px;
   text-align: center;
+}
+
+.score-picker__empty--error {
+  padding-right: 0;
+  padding-left: 0;
+  text-align: left;
 }
 
 .score-picker__hint {

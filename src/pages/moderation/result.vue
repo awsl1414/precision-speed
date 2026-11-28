@@ -37,7 +37,7 @@ async function back() {
 <template>
   <view class="ps-theme">
     <AppHeader title="举报结果" :layout="layout" show-back @back="back" />
-    <view class="report-result">
+    <view class="report-result" :style="{ paddingBottom: `${layout.bottomInset + 24}px` }">
       <ModerationStatus
         v-if="result === 'submitted'"
         icon="check"
@@ -61,6 +61,6 @@ async function back() {
 
 <style scoped>
 .report-result {
-  padding: 108px 20px 24px;
+  padding: min(13vh, 108px) var(--ps-page-gutter) 24px;
 }
 </style>

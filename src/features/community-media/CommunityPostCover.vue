@@ -84,8 +84,8 @@ onDetached(() => {
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 98px;
-  height: 98px;
+  width: min(98px, 28vw);
+  height: min(98px, 28vw);
   padding: 0;
   margin: 0;
   overflow: hidden;
@@ -94,8 +94,8 @@ onDetached(() => {
 }
 
 .post-cover--mine {
-  width: 84px;
-  height: 88px;
+  width: min(84px, 26vw);
+  height: min(88px, 27vw);
 }
 
 .post-cover::after {
@@ -118,11 +118,11 @@ onDetached(() => {
   position: absolute;
   right: 5px;
   bottom: 5px;
-  padding: 1px 6px;
+  padding: 2px 10px;
   font-size: 11px;
   line-height: 19px;
-  color: var(--ps-color-text);
-  background: var(--ps-color-surface);
-  border-radius: 8px;
+  color: var(--ps-color-on-primary);
+  background: var(--ps-color-text);
+  border-radius: 999px;
 }
 </style>

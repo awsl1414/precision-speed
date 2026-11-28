@@ -38,6 +38,6 @@ const emit = defineEmits<{ retry: [], community: [] }>()
 
 <style scoped>
 .moderation-gate {
-  padding: 108px 20px 24px;
+  padding: min(13vh, 108px) var(--ps-page-gutter) 24px;
 }
 </style>

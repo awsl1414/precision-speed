@@ -6,11 +6,12 @@ interface Metric {
   ariaLabel: string
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   download: Metric
   upload: Metric
   latency: Metric
-}>()
+  separated?: boolean
+}>(), { separated: true })
 
 const metrics = computed(() => [
   { key: 'download', name: '下载', reading: props.download },
@@ -20,7 +21,7 @@ const metrics = computed(() => [
 </script>
 
 <template>
-  <view class="speed-metrics">
+  <view class="speed-metrics" :class="{ 'speed-metrics--separated': separated }">
     <view
       v-for="metric in metrics"
       :key="metric.key"
@@ -52,7 +53,7 @@ const metrics = computed(() => [
   text-align: center;
 }
 
-.speed-metrics__item + .speed-metrics__item::before {
+.speed-metrics--separated .speed-metrics__item + .speed-metrics__item::before {
   position: absolute;
   top: 4px;
   bottom: 5px;
@@ -99,7 +100,7 @@ const metrics = computed(() => [
   min-height: 29px;
   padding: 4px 0 5px;
   margin-top: 3px;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.45;
   color: var(--ps-color-text);

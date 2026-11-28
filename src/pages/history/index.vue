@@ -93,11 +93,11 @@ async function back() {
 
     <scroll-view class="history__scroll" scroll-y enhanced :show-scrollbar="false" :bindscroll="scrollEvent">
       <view class="history__content" :style="{ paddingBottom: `calc(20px + ${layout.bottomInset}px)` }">
-        <view v-if="readFailed" class="history__status">
+        <view v-if="readFailed" class="history__status--error">
           <HistoryStatus
             kind="error"
             title="暂未读取测速历史"
-            description="请重试读取本机测速记录。"
+            description="请重试读取本机记录。"
             action="重试"
             @action="refresh"
           />
@@ -186,6 +186,10 @@ async function back() {
   margin-top: 75px;
 }
 
+.history__status--error {
+  margin-top: 16px;
+}
+
 .history-row {
   box-sizing: border-box;
   width: 100%;
@@ -217,6 +221,7 @@ async function back() {
 }
 
 .history-row__time {
+  min-width: 0;
   font-size: 14px;
   font-weight: 700;
   line-height: 22px;

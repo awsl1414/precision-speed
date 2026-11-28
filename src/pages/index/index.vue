@@ -25,6 +25,7 @@ import { readWindowLayout } from '../../platform/wechat/window-layout'
 definePageJson({ navigationBarTitleText: '精准测速', disableScroll: true })
 
 const units: readonly SpeedUnit[] = ['Mbps', 'MB/s']
+const unitDescriptions: Record<SpeedUnit, string> = { 'Mbps': '兆比特每秒', 'MB/s': '兆字节每秒' }
 const layout = ref(readWindowLayout())
 const home = shallowRef(speedTestHome.getSnapshot())
 const network = shallowRef(initialNetworkDetails.summary)
@@ -96,6 +97,7 @@ const networkIcon = computed(() => connectionType.value === 'wifi' || connection
   ? '/features/network-info/wifi.png'
   : '/features/network-info/signal-high.png')
 const speedStatus = computed(() => home.value.state.status)
+const hasResult = computed(() => speedStatus.value === 'succeeded')
 const {
   enabled: adEnabled,
   adUnitIds,
@@ -323,7 +325,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
             百分比基于同节点、同口径的近 7 天用户分享成绩，仅供参考。
           </text>
 
-          <view class="speed-home__network">
+          <view class="speed-home__network" :class="{ 'speed-home__network--result': hasResult }">
             <button
               class="speed-home__tool"
               :disabled="unitPickerOpen"
@@ -332,13 +334,17 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
               @tap="openTool('pages/network-info/index')"
             >
               <image class="speed-home__tool-icon" :src="networkIcon" mode="aspectFit" aria-hidden="true" />
-              <view class="speed-home__tool-text">
+              <template v-if="hasResult">
+                <text class="speed-home__tool-text">当前网络</text>
+                <text class="speed-home__result-connection">{{ summary.connection }}</text>
+              </template>
+              <view v-else class="speed-home__tool-text">
                 <text class="speed-home__field-label">当前网络</text>
                 <text class="speed-home__connection">{{ summary.connection }}</text>
               </view>
               <image class="speed-home__chevron" src="/assets/shell/chevron-down.png" mode="aspectFit" aria-hidden="true" />
             </button>
-            <view v-if="home.state.status !== 'succeeded'" class="speed-home__network-fields">
+            <view v-if="!hasResult" class="speed-home__network-fields">
               <view class="speed-home__network-field">
                 <text class="speed-home__field-label">信号强度</text>
                 <text class="speed-home__field-value">{{ summary.signal }}</text>
@@ -352,6 +358,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
 
           <button
             class="speed-home__tool speed-home__history"
+            :class="{ 'speed-home__history--result': hasResult }"
             :disabled="unitPickerOpen"
             hover-class="speed-home__tool--pressed"
             @tap="openTool('pages/history/index')"
@@ -386,7 +393,6 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
       :open="unitPickerOpen"
       kind="sheet"
       title="速率单位"
-      description="8 Mbps = 1 MB/s"
       :bottom-inset="layout.bottomInset"
       @close="setUnitPicker(false)"
     >
@@ -397,13 +403,18 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
           class="speed-home__unit-option"
           :class="{ 'speed-home__unit-option--selected': option === unit }"
           aria-role="radio"
+          :aria-label="`${option}，${unitDescriptions[option]}`"
           :aria-checked="option === unit"
           @tap="chooseUnit(option)"
         >
-          <text>{{ option }}</text>
-          <text v-if="option === unit" aria-hidden="true">✓</text>
+          <view class="speed-home__unit-label" aria-hidden="true">
+            <text>{{ option }}</text>
+            <text v-if="option === unit" class="speed-home__unit-check">✓</text>
+          </view>
+          <text class="speed-home__unit-description">{{ unitDescriptions[option] }}</text>
         </button>
       </view>
+      <text class="speed-home__unit-note">1 MB/s = 8 Mbps</text>
     </ActionOverlay>
 
     <HistoryPublicationSheet
@@ -461,6 +472,10 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
   border-bottom: 1px solid var(--ps-color-line);
 }
 
+.speed-home__network--result {
+  margin-top: 8px;
+}
+
 .speed-home__tool {
   box-sizing: border-box;
   display: flex;
@@ -494,9 +509,24 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
   height: 20px;
 }
 
-.speed-home__network .speed-home__tool-icon {
+.speed-home__network:not(.speed-home__network--result) .speed-home__tool-icon {
   width: 30px;
   height: 18px;
+}
+
+.speed-home__network--result .speed-home__tool {
+  min-height: 48px;
+  padding-right: 15px;
+  padding-left: 14px;
+}
+
+.speed-home__result-connection {
+  max-width: 45%;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ps-color-muted);
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .speed-home__tool-text {
@@ -558,6 +588,12 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
   border-bottom: 1px solid var(--ps-color-line);
 }
 
+.speed-home__history--result {
+  min-height: 48px;
+  margin: 8px 0 12px;
+  border-bottom: 0;
+}
+
 .speed-home__units {
   display: flex;
   flex-direction: column;
@@ -566,24 +602,54 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
 }
 
 .speed-home__unit-option {
+  box-sizing: border-box;
   display: flex;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
   width: 100%;
   min-height: 48px;
-  padding: 0 14px;
+  padding: 5px 14px;
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 500;
+  line-height: 20px;
   color: var(--ps-color-text);
-  background: var(--ps-color-surface);
-  border: 1px solid var(--ps-color-line);
+  background: var(--ps-color-neutral);
   border-radius: 10px;
 }
 
 .speed-home__unit-option--selected {
-  color: var(--ps-color-accent);
   background: var(--ps-color-accent-soft);
-  border-color: var(--ps-color-accent);
+}
+
+.speed-home__unit-label {
+  display: flex;
+  flex: none;
+  gap: 14px;
+  align-items: center;
+}
+
+.speed-home__unit-check {
+  color: var(--ps-color-accent);
+}
+
+.speed-home__unit-description,
+.speed-home__unit-note {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  color: var(--ps-color-muted);
+}
+
+.speed-home__unit-description {
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.speed-home__unit-note {
+  display: block;
+  margin: 24px 0 10px;
 }
 </style>

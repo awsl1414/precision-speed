@@ -38,7 +38,7 @@ const pager = createCommunityPager(
   item => item.reportId,
   (state, error) => {
     page.value = state
-    pageError.value = describeModerationError(error, '请稍后重试。')
+    pageError.value = describeModerationError(error, '稍后可以重试查询。')
   },
 )
 
@@ -113,8 +113,16 @@ async function returnToCommunity() {
     <scroll-view class="moderation-list__scroll" scroll-y @scrolltolower="reachBottom">
       <ModerationGate v-if="access.phase !== 'ready'" :state="access" @retry="reload" @community="returnToCommunity" />
       <view v-else class="moderation-list__content" :style="{ paddingBottom: `${layout.bottomInset + 24}px` }">
+        <text v-if="!groups.length" class="moderation-list__heading">待处理的举报</text>
         <ModerationStatus v-if="page.status === 'loading' || page.status === 'refreshing'" title="正在加载举报…" />
-        <ModerationStatus v-else-if="page.status === 'first-error'" title="举报加载失败" :description="pageError" action="重试" @action="reload" />
+        <ModerationStatus
+          v-else-if="page.status === 'first-error'"
+          class="moderation-list__error"
+          title="举报列表加载失败"
+          :description="pageError"
+          action="重试列表"
+          @action="reload"
+        />
         <template v-else>
           <ModerationStatus
             v-if="!page.items.length && !page.hasMore"
@@ -162,16 +170,22 @@ async function returnToCommunity() {
 
 .moderation-list__scroll {
   flex: 1 1 0;
+  height: 0;
   min-height: 0;
 }
 
 .moderation-list__content {
-  padding: 12px 20px 24px;
+  padding: 12px var(--ps-page-gutter) 24px;
 }
 
 .moderation-list__empty {
   display: block;
-  margin-top: 94px;
+  margin-top: min(8vh, 68px);
+}
+
+.moderation-list__error {
+  display: block;
+  margin-top: 16px;
 }
 
 .moderation-list__group + .moderation-list__group {
@@ -181,22 +195,25 @@ async function returnToCommunity() {
 .moderation-list__heading {
   display: block;
   padding-bottom: 16px;
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--ps-color-muted);
 }
 
 .moderation-row {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 13px;
   align-items: flex-start;
   width: 100%;
-  padding: 20px 14px 15px;
+  padding: 13px 14px 15px;
   margin: 0;
   font-weight: 400;
   line-height: 1.5;
   color: var(--ps-color-text);
   text-align: left;
+  white-space: normal;
   background: transparent;
   border: 0;
   border-bottom: 1px solid var(--ps-color-line);
@@ -213,11 +230,11 @@ async function returnToCommunity() {
 }
 
 .moderation-row__status {
-  padding: 4px 15px;
-  font-size: 12px;
+  padding: 5px 15px;
+  font-size: 11px;
   color: var(--ps-color-accent);
   background: var(--ps-color-accent-soft);
-  border-radius: 18px;
+  border-radius: 13px;
 }
 
 .moderation-row__status--processed {
@@ -226,6 +243,7 @@ async function returnToCommunity() {
 }
 
 .moderation-row__title {
+  max-width: 100%;
   font-size: 17px;
   font-weight: 700;
   overflow-wrap: anywhere;
@@ -235,6 +253,7 @@ async function returnToCommunity() {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 20px;
+  max-width: 100%;
   font-size: 13px;
   color: var(--ps-color-muted);
 }
@@ -252,6 +271,7 @@ async function returnToCommunity() {
 }
 
 .moderation-list__more {
+  box-sizing: border-box;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;
