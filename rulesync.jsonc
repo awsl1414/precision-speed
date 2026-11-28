@@ -81,6 +81,12 @@
       "skills": ["motion-design"]
     },
     {
+      "source": "https://github.com/pbakaus/impeccable.git",
+      "transport": "git",
+      "path": ".agents/skills",
+      "skills": ["impeccable"]
+    },
+    {
       "source": "https://github.com/southleft/figma-console-mcp-skills.git",
       "transport": "git",
       "skills": [

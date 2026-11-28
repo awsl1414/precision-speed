@@ -445,6 +445,20 @@
         "motion-design"
       ],
       "skillsPath": "skills"
+    },
+    "pbakaus/impeccable": {
+      "requestedRef": "main",
+      "resolvedRef": "2fc5e1459efbbf06d92c7306517c286bf12490cf",
+      "resolvedAt": "2026-11-28T12:49:57.090Z",
+      "skills": {
+        "impeccable": {
+          "integrity": "sha256-af85bb538c2c239368d01af36686f43d1af0e913a30117ea7c79a8d8310ca33b"
+        }
+      },
+      "skillSelection": [
+        "impeccable"
+      ],
+      "skillsPath": ".agents/skills"
     }
   }
 }

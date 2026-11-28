@@ -41,24 +41,28 @@
 
 ```mermaid
 flowchart TD
-    Evaluate(["页面可用或业务状态变化"])
-    Testing{"有正在进行的测速？"}
-    Pause["收起广告并暂停加载"]
-    Eligible{"主内容可用且满足页面条件？"}
-    Ready{"素材已就绪？"}
-    Hide["广告区收起，主内容继续使用"]
-    Show["在指定位置展示广告"]
+    Recheck(["页面内容、浏览位置或操作状态变化"])
+    Busy{"正在测速或处于操作界面？"}
+    Pause["暂停加载并收起广告"]
+    Eligible{"页面内容与数量满足条件？"}
+    Near{"广告位已在一屏以内？"}
+    Load["加载广告"]
+    Ready{"素材就绪且尚未滚过插入点？"}
+    Wait["主内容继续展示"]
+    Show["在指定位置展示，保持阅读位置"]
 
-    Evaluate --> Testing
-    Testing -->|是| Pause
-    Testing -->|否| Eligible
-    Eligible -->|否| Hide
-    Eligible -->|是| Ready
-    Ready -->|否| Hide
+    Recheck --> Busy
+    Busy -->|是| Pause
+    Busy -->|否| Eligible
+    Eligible -->|否| Wait
+    Eligible -->|是| Near
+    Near -->|否| Wait
+    Near -->|是| Load --> Ready
     Ready -->|是| Show
-    Hide -->|素材或页面状态变化| Evaluate
-    Show -->|状态变化或开始测速| Evaluate
-    Pause -->|测速结束| Evaluate
+    Ready -->|否| Wait
+    Pause -->|操作结束| Recheck
+    Wait -->|浏览位置或素材状态变化| Recheck
+    Show -->|页面或操作状态变化| Recheck
 ```
 
 </details>
