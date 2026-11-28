@@ -10,6 +10,7 @@ const runtime = fileURLToPath(new URL('./runtime/', import.meta.url))
 const output = resolve(process.argv[2] ?? fileURLToPath(new URL('../dist/', import.meta.url)))
 const archive = 'precision_media_http.zip'
 const archiveTimestamp = new Date('2000-01-01T00:00:00Z')
+const runtimeDependencies = new Set(['@cloudbase/node-sdk', 'cos-nodejs-sdk-v5'])
 
 async function buildPackage() {
   mkdirSync(output, { recursive: true })
@@ -27,7 +28,7 @@ async function buildPackage() {
         target: 'node24',
         minify: false,
         lib: { entry: join(runtime, 'main.mts'), formats: ['es'], fileName: () => 'index.js' },
-        rolldownOptions: { platform: 'node', external: id => isBuiltin(id) || id === '@cloudbase/node-sdk' },
+        rolldownOptions: { platform: 'node', external: id => isBuiltin(id) || runtimeDependencies.has(id) },
       },
     })
     for (const file of ['package.json', 'package-lock.json', 'scf_bootstrap']) {
