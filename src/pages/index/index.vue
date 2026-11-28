@@ -3,6 +3,8 @@ import type { SpeedUnit } from '../../features/speed-units'
 import { computed, onHide, onResize, onShow, onUnload, ref, shallowRef } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
+import InlineAd from '../../features/advertising/ui/InlineAd.vue'
+import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
 import HistoryPublicationSheet from '../../features/history/components/HistoryPublicationSheet.vue'
 import { formatHistoryTime } from '../../features/history/format'
 import { speedHistory, speedUnitPreference } from '../../features/history/runtime'
@@ -93,6 +95,25 @@ const connectionType = computed(() => {
 const networkIcon = computed(() => connectionType.value === 'wifi' || connectionType.value === 'unknown'
   ? '/features/network-info/wifi.png'
   : '/features/network-info/signal-high.png')
+const speedStatus = computed(() => home.value.state.status)
+const {
+  enabled: adEnabled,
+  adUnitIds,
+  scrollEvent,
+  scrollSelector,
+  viewport,
+  layoutRevision,
+  speedTestActive,
+  operationActive,
+  runOperation,
+  restoreScroll,
+} = useInlineAdPlacement('speedTest', '.speed-home__scroll', () => [
+  speedStatus.value,
+  resultFeedback.value,
+  comparisonEligibility.value,
+  publicationNote.value,
+  summary.value,
+])
 
 function disconnectPage() {
   stopUpdates?.()
@@ -251,7 +272,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
   }
   navigating = true
   try {
-    await openPage({ path })
+    await runOperation(() => openPage({ path }))
   }
   catch {
     wx.showToast({ title: '暂无法打开页面，请重试', icon: 'none' })
@@ -271,7 +292,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
         </template>
       </AppHeader>
 
-      <scroll-view class="speed-home__scroll" :scroll-y="!unitPickerOpen && !action" enhanced :show-scrollbar="false">
+      <scroll-view class="speed-home__scroll" :scroll-y="!unitPickerOpen && !action" enhanced :show-scrollbar="false" :bindscroll="scrollEvent">
         <view class="speed-home__content">
           <SpeedTestCard
             :state="home.state"
@@ -344,6 +365,19 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
             <text class="speed-home__tool-text">测速历史</text>
             <image class="speed-home__chevron" src="/assets/shell/chevron-down.png" mode="aspectFit" aria-hidden="true" />
           </button>
+
+          <InlineAd
+            v-if="adEnabled"
+            page="speedTest"
+            :ad-unit-ids="adUnitIds"
+            :content-ready="speedStatus === 'idle' || speedStatus === 'succeeded'"
+            :operation-active="operationActive || unitPickerOpen || !!action || !!prompt || busy"
+            :speed-test-active="speedTestActive"
+            :viewport="viewport"
+            :layout-revision="layoutRevision"
+            :scroll-selector="scrollSelector"
+            @layoutchange="restoreScroll"
+          />
         </view>
       </scroll-view>
     </view>

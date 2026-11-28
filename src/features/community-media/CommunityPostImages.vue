@@ -7,6 +7,7 @@ defineProps<{
 }>()
 const emit = defineEmits<{
   'open': [imageId: string]
+  'image-load': []
   'render-error': [image: { imageId: string, path: string }]
 }>()
 </script>
@@ -30,6 +31,7 @@ const emit = defineEmits<{
         class="post-images__image"
         :src="tile.path"
         :mode="tiles.length === 1 && !evidence ? 'widthFix' : 'aspectFill'"
+        @load="emit('image-load')"
         @error="emit('render-error', { imageId: tile.imageId, path: tile.path })"
       />
       <view v-if="tile.status === 'failed' || tile.previewStatus" class="post-images__message">

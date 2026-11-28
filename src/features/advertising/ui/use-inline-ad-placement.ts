@@ -12,7 +12,10 @@ export function useInlineAdPlacement(
   page: AdvertisingPage,
   scrollSelector: string,
   readLayout: () => unknown,
-  adUnitIds: WechatInlineAdUnits = wechatInlineAdUnits,
+  { adUnitIds = wechatInlineAdUnits, readBottomOverlay }: {
+    adUnitIds?: WechatInlineAdUnits
+    readBottomOverlay?: () => string | undefined
+  } = {},
 ) {
   const enabled = import.meta.env.PLATFORM === 'weapp' && !!getWechatInlineAdUnit(page, adUnitIds)
   const viewport = shallowRef<WechatInlineAdViewport | null>(null)
@@ -24,6 +27,13 @@ export function useInlineAdPlacement(
   let viewportRevision = 0
   let scroller: WechatMiniprogram.ScrollViewContext | null = null
   let stopSpeedTest: (() => void) | undefined
+
+  function updateAnchor() {
+    if (visible) {
+      layoutRevision.value += 1
+    }
+  }
+
   const placement = {
     enabled,
     adUnitIds,
@@ -33,6 +43,7 @@ export function useInlineAdPlacement(
     layoutRevision,
     speedTestActive,
     operationActive,
+    updateAnchor,
     async runOperation<Result>(action: () => Promise<Result>): Promise<Result> {
       if (!enabled) {
         return action()
@@ -59,11 +70,6 @@ export function useInlineAdPlacement(
   }
 
   const instance = getCurrentInstance() as ReturnType<typeof getCurrentInstance> & { onInlineAdScroll?: () => void }
-  function updateAnchor() {
-    if (visible) {
-      layoutRevision.value += 1
-    }
-  }
 
   async function measureViewport() {
     const revision = ++viewportRevision
@@ -71,7 +77,7 @@ export function useInlineAdPlacement(
     if (!visible || revision !== viewportRevision) {
       return
     }
-    const bounds = await readWechatInlineAdScroller(scrollSelector)
+    const bounds = await readWechatInlineAdScroller(scrollSelector, readBottomOverlay?.())
     if (!visible || revision !== viewportRevision) {
       return
     }
@@ -96,6 +102,9 @@ export function useInlineAdPlacement(
     instance.onInlineAdScroll = updateAnchor
   }
   watch(readLayout, updateAnchor)
+  if (readBottomOverlay) {
+    watch(readBottomOverlay, measureViewport)
+  }
   onShow(() => {
     visible = true
     syncSpeedTest(speedTestHome.getSnapshot())

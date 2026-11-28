@@ -5,15 +5,22 @@ export interface WechatInlineAdScroller {
   readonly node: WechatMiniprogram.ScrollViewContext
 }
 
-export function readWechatInlineAdScroller(selector: string): Promise<WechatInlineAdScroller | null> {
+export function readWechatInlineAdScroller(selector: string, bottomOverlay?: string): Promise<WechatInlineAdScroller | null> {
   return new Promise((resolve) => {
-    wx.createSelectorQuery().select(selector).fields({ rect: true, size: true, scrollOffset: true, node: true }).exec(([result]) => {
+    const query = wx.createSelectorQuery()
+    query.select(selector).fields({ rect: true, size: true, scrollOffset: true, node: true })
+    if (bottomOverlay) {
+      query.select(bottomOverlay).boundingClientRect()
+    }
+    query.exec(([result, overlay]) => {
       const scroller = result as WechatInlineAdScroller | null
-      resolve(scroller && Number.isFinite(scroller.top) && Number.isFinite(scroller.height) && scroller.height > 0
-        && Number.isFinite(scroller.scrollTop)
-        && typeof scroller.node?.scrollTo === 'function'
-        ? scroller
-        : null)
+      if (!scroller || !Number.isFinite(scroller.top) || !Number.isFinite(scroller.height) || !Number.isFinite(scroller.scrollTop)
+        || typeof scroller.node?.scrollTo !== 'function') {
+        resolve(null)
+        return
+      }
+      const height = bottomOverlay ? Math.min(scroller.height, overlay?.top - scroller.top) : scroller.height
+      resolve(height > 0 ? { ...scroller, height } : null)
     })
   })
 }

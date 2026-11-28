@@ -7,6 +7,10 @@ import { computed, onHide, onLoad, onResize, onShow, onUnload, ref, watch } from
 import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
 import BottomActionBar from '../../components/BottomActionBar.vue'
+import { getAdvertisingPlacement } from '../../features/advertising/index'
+import { withInlineAdAnchor } from '../../features/advertising/ui/inline-ad-list'
+import InlineAd from '../../features/advertising/ui/InlineAd.vue'
+import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
 import CommunityTopicTags from '../../features/community-hashtags/CommunityTopicTags.vue'
 import { openCommunityTopic } from '../../features/community-hashtags/public-runtime'
 import CommunityPostImages from '../../features/community-media/CommunityPostImages.vue'
@@ -39,6 +43,7 @@ const removed = useRemovedPublicPosts()
 const layout = ref(readWindowLayout())
 const post = ref<PostDetail | null>(null)
 const postStatus = ref<'loading' | 'ready' | 'error' | 'missing'>('loading')
+const refreshingPost = ref(false)
 const postError = ref('')
 const replies = ref<CommunityPageState<ReplyItem>>({ items: [], status: 'loading', hasMore: false })
 const replyError = ref('')
@@ -55,6 +60,35 @@ const deleteBlocked = ref(false)
 const busy = ref(false)
 const prompt = ref<IdentityPrompt | null>(null)
 const reportTarget = ref<ReportTarget | null>(null)
+
+const {
+  enabled: adEnabled,
+  adUnitIds,
+  scrollEvent,
+  scrollSelector,
+  viewport,
+  layoutRevision,
+  speedTestActive,
+  operationActive,
+  runOperation,
+  restoreScroll,
+  updateAnchor,
+} = useInlineAdPlacement('publicPost', '.community-page__scroll', () => [
+  post.value,
+  postStatus.value,
+  replies.value,
+  tiles.value,
+  ownershipAvailable.value,
+], {
+  readBottomOverlay: () => postStatus.value === 'ready' ? '#public-post-reply-bar' : undefined,
+})
+const { count: adAfter } = getAdvertisingPlacement('publicPost')
+const visibleReplies = computed(() => postStatus.value === 'ready' && post.value ? replies.value.items : [])
+const entries = computed(() => withInlineAdAnchor(visibleReplies.value, reply => reply.replyId, adEnabled ? adAfter : undefined))
+const adContentReady = computed(() => postStatus.value === 'ready' && !!post.value && !refreshingPost.value
+  && (replies.value.status === 'ready' || replies.value.status === 'loading-more' || replies.value.status === 'more-error')
+  && !tiles.value.some(tile => tile.status === 'loading'))
+const hasPendingImageRetry = computed(() => tiles.value.some(tile => tile.status === 'failed' || tile.previewStatus === 'failed'))
 
 const canDeletePost = computed(() => ownershipAvailable.value && post.value?.mine === true)
 const contentStyle = computed(() => ({ paddingBottom: `${layout.value.bottomInset + (post.value ? 110 : 24)}px` }))
@@ -91,6 +125,7 @@ function markMissing() {
   images.leave()
   post.value = null
   ownershipAvailable.value = false
+  refreshingPost.value = false
   postStatus.value = 'missing'
   closeReport()
 }
@@ -103,6 +138,7 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
 
   const version = ++readVersion
   pager?.dispose()
+  refreshingPost.value = keepContent
   if (!keepContent) {
     images.leave()
     postStatus.value = 'loading'
@@ -153,6 +189,11 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
       ownershipAvailable.value = false
       postError.value = describeReadError(error, '请稍后重试。')
       postStatus.value = 'error'
+    }
+  }
+  finally {
+    if (!unloaded && version === readVersion) {
+      refreshingPost.value = false
     }
   }
 }
@@ -216,6 +257,10 @@ function reachBottom() {
   if (post.value && replies.value.status === 'ready') {
     loadMore()
   }
+}
+
+function openImage(imageId: string) {
+  return runOperation(() => images.open(imageId))
 }
 
 function openReply() {
@@ -386,13 +431,12 @@ async function back() {
   }
   images.closePreview()
   try {
-    const pages = getCurrentPages()
-    if (postStatus.value === 'missing' && pages[pages.length - 2]?.route !== tabPaths.community) {
-      await selectTab('community')
-    }
-    else {
-      await goBack('community')
-    }
+    await runOperation(() => {
+      const pages = getCurrentPages()
+      return postStatus.value === 'missing' && pages[pages.length - 2]?.route !== tabPaths.community
+        ? selectTab('community')
+        : goBack('community')
+    })
   }
   catch {
     wx.showToast({ title: '暂无法返回社区，请重试', icon: 'none' })
@@ -402,7 +446,7 @@ async function back() {
 async function openTopic(topicId: string) {
   images.closePreview()
   try {
-    await openCommunityTopic(topicId)
+    await runOperation(() => openCommunityTopic(topicId))
   }
   catch {
     wx.showToast({ title: '暂无法打开话题，请重试', icon: 'none' })
@@ -414,7 +458,13 @@ async function openTopic(topicId: string) {
   <view class="ps-theme community-page">
     <AppHeader title="帖子详情" :layout="layout" show-back @back="back" />
 
-    <scroll-view class="community-page__scroll" scroll-y @scrolltolower="reachBottom">
+    <scroll-view
+      class="community-page__scroll"
+      scroll-y
+      :enhanced="adEnabled"
+      :bindscroll="scrollEvent"
+      @scrolltolower="reachBottom"
+    >
       <view
         class="community-page__content community-detail"
         :style="contentStyle"
@@ -434,7 +484,7 @@ async function openTopic(topicId: string) {
           action="重试"
           @action="retryPost"
         />
-        <view v-else-if="post">
+        <template v-else-if="post">
           <view class="community-detail__heading">
             <text class="community-detail__category">{{ categoryLabels[post.category] }}</text>
             <text class="community-detail__title">{{ post.title }}</text>
@@ -447,7 +497,13 @@ async function openTopic(topicId: string) {
           </view>
           <text class="community-detail__body">{{ post.body }}</text>
           <CommunityTopicTags :topics="post.topics" @select="openTopic" />
-          <CommunityPostImages v-if="tiles.length" :tiles="tiles" @open="images.open" @render-error="images.failedToRender" />
+          <CommunityPostImages
+            v-if="tiles.length"
+            :tiles="tiles"
+            @open="openImage"
+            @image-load="updateAnchor"
+            @render-error="images.failedToRender"
+          />
           <PublicScoreAttachment v-if="post.attachment" :attachment="post.attachment" />
 
           <text class="community-detail__reply-count">回复 · {{ post.replyCount }}</text>
@@ -459,7 +515,10 @@ async function openTopic(topicId: string) {
             v-else-if="replies.status === 'ready' && replies.items.length === 0 && !replies.hasMore"
             title="暂无回复"
           />
-          <view v-for="reply in replies.items" :key="reply.replyId" class="community-reply">
+        </template>
+
+        <template v-for="{ key, item: reply } in entries" :key="key">
+          <view v-if="reply" class="community-reply">
             <view class="community-detail__byline">
               <text class="community-detail__meta">{{ reply.nickname }} · {{ formatCommunityTime(reply.publishedAtMs) }}</text>
               <text v-if="ownershipAvailable && reply.mine" class="community-detail__mine">本人</text>
@@ -474,7 +533,23 @@ async function openTopic(topicId: string) {
             </view>
             <text class="community-detail__body community-reply__body">{{ reply.body }}</text>
           </view>
+          <InlineAd
+            v-else
+            page="publicPost"
+            :ad-unit-ids="adUnitIds"
+            :content-ready="adContentReady"
+            :valid-item-count="visibleReplies.length"
+            :has-pending-image-retry="hasPendingImageRetry"
+            :operation-active="operationActive || replyOpen || !!deleteKind || !!reportTarget || !!prompt || busy"
+            :speed-test-active="speedTestActive"
+            :viewport="viewport"
+            :layout-revision="layoutRevision"
+            :scroll-selector="scrollSelector"
+            @layoutchange="restoreScroll"
+          />
+        </template>
 
+        <template v-if="postStatus === 'ready' && post">
           <CommunityStatus
             v-if="replies.status === 'first-error'"
             title="暂时无法加载回复"
@@ -493,15 +568,17 @@ async function openTopic(topicId: string) {
           <button v-else-if="replies.hasMore" class="community-more" @tap="loadMore">
             加载更多回复
           </button>
-        </view>
+        </template>
       </view>
     </scroll-view>
 
-    <BottomActionBar v-if="postStatus === 'ready'" fixed :bottom-inset="layout.bottomInset">
-      <button class="community-primary community-write-reply" @tap="openReply">
-        写回复
-      </button>
-    </BottomActionBar>
+    <view v-if="postStatus === 'ready'" id="public-post-reply-bar" class="community-detail__reply-bar">
+      <BottomActionBar :bottom-inset="layout.bottomInset">
+        <button class="community-primary community-write-reply" @tap="openReply">
+          写回复
+        </button>
+      </BottomActionBar>
+    </view>
 
     <ActionOverlay
       :open="replyOpen"
@@ -612,6 +689,14 @@ async function openTopic(topicId: string) {
 
 .community-reply__body {
   margin-top: 4px;
+}
+
+.community-detail__reply-bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 10;
 }
 
 .community-write-reply {

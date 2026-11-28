@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 使用项目指定 Node 版本的测试运行器，广告宿主测试无需安装平台模拟依赖。
 import { test } from 'node:test'
 import { createInlineAdHost, createInlineAdLayoutTracker, getInlineAdScrollTarget } from '../../src/features/advertising/ui/inline-ad-host.ts'
+import { readWechatInlineAdScroller } from '../../src/platform/wechat/advertising-scroll.ts'
 import { getWechatInlineAdUnit, readWechatInlineAdEvent } from '../../src/platform/wechat/advertising.ts'
 
 const ready = { contentReady: true, operationActive: false, speedTestActive: false }
@@ -121,6 +122,47 @@ test('使用布局变化前的滚动偏移补偿上方高度变化，避免容�
     assert.equal(getInlineAdScrollTarget({ ...collapsed, anchorTop }), null)
   }
   assert.equal(getInlineAdScrollTarget({ ...collapsed, scrollTopBefore: undefined }), null)
+})
+
+test('详情以固定写回复栏上沿截断可读视口，补偿仍使用原滚动偏移', async (t) => {
+  const context = { scrollTo() {} }
+  const scroller = { top: 100, height: 700, scrollTop: 540, node: context }
+  let overlay: { top: number } | null = { top: 700 }
+  let selectors: string[] = []
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'wx')
+  t.after(() => {
+    if (original) {
+      Object.defineProperty(globalThis, 'wx', original)
+    }
+    else {
+      Reflect.deleteProperty(globalThis, 'wx')
+    }
+  })
+  Object.defineProperty(globalThis, 'wx', {
+    configurable: true,
+    value: {
+      createSelectorQuery() {
+        selectors = []
+        return {
+          select(selector: string) {
+            selectors.push(selector)
+            return { fields() {}, boundingClientRect() {} }
+          },
+          exec(callback: (results: unknown[]) => void) {
+            callback(selectors.length === 1 ? [scroller] : [scroller, overlay])
+          },
+        }
+      },
+    },
+  })
+
+  const selector = '.community-page__scroll'
+  const replyBar = '#public-post-reply-bar'
+  assert.deepEqual(await readWechatInlineAdScroller(selector, replyBar), { ...scroller, height: 600 })
+  assert.deepEqual(selectors, [selector, replyBar])
+  assert.deepEqual(await readWechatInlineAdScroller(selector), scroller)
+  overlay = null
+  assert.equal(await readWechatInlineAdScroller(selector, replyBar), null)
 })
 
 test('社区分页跨过门槛后，滚动和刷新不会绕过操作暂停', () => {

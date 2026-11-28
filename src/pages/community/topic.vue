@@ -2,6 +2,10 @@
 import type { TopicFeedFilter, TopicFeedState } from '../../features/community-hashtags/topic-feed'
 import { computed, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
+import { getAdvertisingPlacement } from '../../features/advertising/index'
+import { withInlineAdAnchor } from '../../features/advertising/ui/inline-ad-list'
+import InlineAd from '../../features/advertising/ui/InlineAd.vue'
+import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
 import CommunityPostCard from '../../features/community-hashtags/CommunityPostCard.vue'
 import { openCommunityTopic, openTopicCompose, readCommunityTopicPosts } from '../../features/community-hashtags/public-runtime'
 import { createTopicFeed, filterTopicPosts } from '../../features/community-hashtags/topic-feed'
@@ -33,6 +37,22 @@ const countLabel = computed(() => feed.value.status === 'first-error'
   ? '暂时无法获取帖子数'
   : `${feed.value.topic?.publicPostCount ?? 0} 篇公开帖子`)
 const hasPublicPosts = computed(() => (feed.value.topic?.publicPostCount ?? 0) > 0)
+const {
+  enabled: adEnabled,
+  adUnitIds,
+  scrollEvent,
+  scrollSelector,
+  viewport,
+  layoutRevision,
+  speedTestActive,
+  operationActive,
+  runOperation,
+  restoreScroll,
+} = useInlineAdPlacement('topic', '.community-page__scroll', () => [feed.value, visiblePosts.value])
+const { count: adAfter } = getAdvertisingPlacement('topic')
+const entries = computed(() => withInlineAdAnchor(visiblePosts.value, post => post.postId, adEnabled ? adAfter : undefined))
+const adContentReady = computed(() => !!feed.value.topic
+  && (feed.value.status === 'ready' || feed.value.status === 'loading-more' || feed.value.status === 'more-error'))
 
 const pager = createTopicFeed(readCommunityTopicPosts, (state, error) => {
   if (state.status === 'loading' || state.status === 'refreshing') {
@@ -78,7 +98,7 @@ async function compose() {
   }
   composing.value = true
   try {
-    await openTopicCompose(topic)
+    await runOperation(() => openTopicCompose(topic))
   }
   catch {
     wx.showToast({ title: '暂无法打开发帖页，请重试', icon: 'none' })
@@ -90,7 +110,7 @@ async function compose() {
 
 async function openPost(postId: string) {
   try {
-    await openPage({ path: 'pages/community/detail', query: { postId } })
+    await runOperation(() => openPage({ path: 'pages/community/detail', query: { postId } }))
   }
   catch {
     wx.showToast({ title: '暂无法打开帖子，请重试', icon: 'none' })
@@ -102,7 +122,7 @@ async function openTopic(topicId: string) {
     return
   }
   try {
-    await openCommunityTopic(topicId)
+    await runOperation(() => openCommunityTopic(topicId))
   }
   catch {
     wx.showToast({ title: '暂无法打开话题，请重试', icon: 'none' })
@@ -111,7 +131,7 @@ async function openTopic(topicId: string) {
 
 async function back() {
   try {
-    await goBack('community')
+    await runOperation(() => goBack('community'))
   }
   catch {
     wx.showToast({ title: '暂无法返回社区，请重试', icon: 'none' })
@@ -125,8 +145,10 @@ async function back() {
     <scroll-view
       class="community-page__scroll"
       scroll-y
+      :enhanced="adEnabled"
       :refresher-enabled="feed.status !== 'missing'"
       :refresher-triggered="feed.status === 'refreshing'"
+      :bindscroll="scrollEvent"
       @refresherrefresh="refresh"
       @scrolltolower="reachBottom"
     >
@@ -181,15 +203,29 @@ async function back() {
           />
         </view>
 
-        <CommunityPostCard
-          v-for="post in visiblePosts"
-          :key="post.postId"
-          :post="post"
-          :cover-revision="coverRevision"
-          :pause-cover="feed.status === 'refreshing' || feed.status === 'first-error'"
-          @open="openPost"
-          @topic="openTopic"
-        />
+        <template v-for="{ key, item: post } in entries" :key="key">
+          <CommunityPostCard
+            v-if="post"
+            :post="post"
+            :cover-revision="coverRevision"
+            :pause-cover="feed.status === 'refreshing' || feed.status === 'first-error'"
+            @open="openPost"
+            @topic="openTopic"
+          />
+          <InlineAd
+            v-else
+            page="topic"
+            :ad-unit-ids="adUnitIds"
+            :content-ready="adContentReady"
+            :valid-item-count="visiblePosts.length"
+            :operation-active="operationActive || composing"
+            :speed-test-active="speedTestActive"
+            :viewport="viewport"
+            :layout-revision="layoutRevision"
+            :scroll-selector="scrollSelector"
+            @layoutchange="restoreScroll"
+          />
+        </template>
 
         <view v-if="feed.status === 'first-error'" class="topic-status">
           <CommunityStatus

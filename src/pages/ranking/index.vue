@@ -3,6 +3,10 @@ import type { RankListItem } from '../../features/ranking/index.ts'
 import { computed, onHide, onResize, onShow, onUnload, ref, shallowRef } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
 import SpeedMetrics from '../../components/SpeedMetrics.vue'
+import { getAdvertisingPlacement } from '../../features/advertising/index'
+import { withInlineAdAnchor } from '../../features/advertising/ui/inline-ad-list'
+import InlineAd from '../../features/advertising/ui/InlineAd.vue'
+import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
 import HistoryPublicationSheet from '../../features/history/components/HistoryPublicationSheet.vue'
 import { historyNetworkLabels } from '../../features/history/format.ts'
 import { speedUnitPreference } from '../../features/history/runtime.ts'
@@ -38,6 +42,23 @@ const rows = computed(() => list.value.items.map(item => ({
   network: historyNetworkLabels[item.networkType],
   metrics: formatRankingMetrics(item, unit.value),
 })))
+const {
+  enabled: adEnabled,
+  adUnitIds,
+  scrollEvent,
+  scrollSelector,
+  viewport,
+  layoutRevision,
+  speedTestActive,
+  operationActive,
+  runOperation,
+  restoreScroll,
+} = useInlineAdPlacement('ranking', '.ranking-scroll', () => [snapshot.value, unit.value])
+const { count: adAfter } = getAdvertisingPlacement('ranking')
+const entries = computed(() => withInlineAdAnchor(rows.value, row => row.item.recordId, adEnabled ? adAfter : undefined))
+const adContentReady = computed(() => list.value.updatedAtMs !== null
+  && list.value.activity !== 'refresh'
+  && !(list.value.failure && failedRequest.value === 'refresh'))
 
 function stopUpdates() {
   disconnect?.()
@@ -111,12 +132,7 @@ onResize(() => layout.value = readWindowLayout())
 
 async function navigate(destination: 'speed' | 'history') {
   try {
-    if (destination === 'speed') {
-      await selectTab('speed')
-    }
-    else {
-      await openPage({ path: 'pages/history/index' })
-    }
+    await runOperation(() => destination === 'speed' ? selectTab('speed') : openPage({ path: 'pages/history/index' }))
   }
   catch {
     wx.showToast({ title: '暂无法打开页面，请重试', icon: 'none' })
@@ -176,6 +192,7 @@ async function confirmWithdrawal() {
       :aria-hidden="!!action"
       :scroll-y="!action" enhanced :show-scrollbar="false"
       :refresher-enabled="!action" :refresher-triggered="pulling"
+      :bindscroll="scrollEvent"
       @refresherrefresh="pullRefresh" @scrolltolower="reachBottom"
     >
       <view class="ranking-content">
@@ -203,30 +220,45 @@ async function confirmWithdrawal() {
             <button v-if="hasComparisonRecord" class="ranking-control" @tap="navigate('history')">查看测速历史</button>
           </view>
 
-          <view v-for="row in rows" :key="row.item.recordId" class="ranking-row">
-            <view class="ranking-row__header">
-              <view class="ranking-row__info">
-                <text class="ranking-row__time">{{ row.time }}</text>
-                <text class="ranking-muted">{{ row.network }}<template v-if="row.item.deviceModel"> · {{ row.item.deviceModel }}</template></text>
+          <template v-for="{ key, item: row } in entries" :key="key">
+            <view v-if="row" class="ranking-row">
+              <view class="ranking-row__header">
+                <view class="ranking-row__info">
+                  <text class="ranking-row__time">{{ row.time }}</text>
+                  <text class="ranking-muted">{{ row.network }}<template v-if="row.item.deviceModel"> · {{ row.item.deviceModel }}</template></text>
+                </view>
+                <view v-if="row.item.mine" class="ranking-row__owner">
+                  <text class="ranking-row__mine">本人</text>
+                  <button
+                    v-if="row.item.mineRevision"
+                    class="ranking-control"
+                    :disabled="!!action"
+                    @tap="withdraw(row.item)"
+                  >
+                    撤回
+                  </button>
+                </view>
               </view>
-              <view v-if="row.item.mine" class="ranking-row__owner">
-                <text class="ranking-row__mine">本人</text>
-                <button
-                  v-if="row.item.mineRevision"
-                  class="ranking-control"
-                  :disabled="!!action"
-                  @tap="withdraw(row.item)"
-                >
-                  撤回
-                </button>
+              <view class="ranking-row__source">
+                <text class="ranking-muted">{{ row.item.nodeLabel }}</text>
+                <text class="ranking-muted">用户分享</text>
               </view>
+              <SpeedMetrics :download="row.metrics.download" :upload="row.metrics.upload" :latency="row.metrics.latency" />
             </view>
-            <view class="ranking-row__source">
-              <text class="ranking-muted">{{ row.item.nodeLabel }}</text>
-              <text class="ranking-muted">用户分享</text>
-            </view>
-            <SpeedMetrics :download="row.metrics.download" :upload="row.metrics.upload" :latency="row.metrics.latency" />
-          </view>
+            <InlineAd
+              v-else
+              page="ranking"
+              :ad-unit-ids="adUnitIds"
+              :content-ready="adContentReady"
+              :valid-item-count="rows.length"
+              :operation-active="operationActive || !!action || !!prompt || busy"
+              :speed-test-active="speedTestActive"
+              :viewport="viewport"
+              :layout-revision="layoutRevision"
+              :scroll-selector="scrollSelector"
+              @layoutchange="restoreScroll"
+            />
+          </template>
 
           <view v-if="rows.length && list.failure && failedRequest === 'more'" class="ranking-status">
             <text class="ranking-status__title">更早记录加载失败</text>
