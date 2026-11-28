@@ -1,9 +1,12 @@
 import type { CommunityDataByOperation, CommunityRequestV1, CommunityResponseV1 } from '../../../../shared/cloud/community.ts'
-import type { CloudErrorCode, CloudFailureV1, CloudIssueV1, CloudResponseV1, IdentityDataByOperation, IdentityOperation, IdentityRequestV1, IdentityResponseV1 } from '../../../../shared/cloud/index.ts'
+import type { CloudErrorCode, CloudFailureV1, CloudIssueV1, CloudRequestV1, CloudResponseV1, IdentityDataByOperation, IdentityOperation, IdentityRequestV1, IdentityResponseV1 } from '../../../../shared/cloud/index.ts'
 import type { IdentityPort, IdentityResult, TrustedIdentityContext } from '../../../modules/identity/index.ts'
+import type { RankingService } from '../../../modules/ranking/index.ts'
 import type { CommunityPort } from './community.ts'
+import type { RankingRouteData, RankingRouteDataByOperation, RankingRouteOperation } from './ranking.ts'
 import { randomUUID } from 'node:crypto'
 import { handleCommunityRequest, isCommunityRequest } from './community.ts'
+import { handleRankingRequest, isRankingRequest } from './ranking.ts'
 import { parseRequest } from './request.ts'
 
 export type { CommunityPort } from './community.ts'
@@ -16,6 +19,7 @@ export interface BusinessHandlerOptions {
   identity: IdentityPort
   community?: CommunityPort
   communityForRequest?: (openId: string | null) => CommunityPort
+  rankingForRequest?: () => RankingService | undefined
   now?: () => number
 }
 
@@ -30,6 +34,14 @@ export interface BusinessHandlerWithCommunity {
   (event: unknown): Promise<BusinessResponse>
 }
 
+type RankedBusinessResponse = BusinessResponse | CloudResponseV1<RankingRouteData>
+type RankedBusinessDataByOperation = BusinessDataByOperation & RankingRouteDataByOperation
+
+export interface BusinessHandlerWithRanking {
+  <Request extends BusinessRequest | CloudRequestV1<RankingRouteOperation>>(event: Request): Promise<CloudResponseV1<RankedBusinessDataByOperation[Request['op']]>>
+  (event: unknown): Promise<RankedBusinessResponse>
+}
+
 interface WechatContext {
   APPID?: unknown
   ENV?: unknown
@@ -41,8 +53,9 @@ type IdentityRoutes = {
   [Op in IdentityOperation]: (context: TrustedIdentityContext, sessionToken?: string) => Promise<IdentityResult<IdentityDataByOperation[Op]>>
 }
 
-export function createBusinessHandler(options: BusinessHandlerOptions & { community?: undefined, communityForRequest?: undefined }): BusinessHandler
-export function createBusinessHandler(options: BusinessHandlerOptions): BusinessHandlerWithCommunity
+export function createBusinessHandler(options: BusinessHandlerOptions & { community?: undefined, communityForRequest?: undefined, rankingForRequest?: undefined }): BusinessHandler
+export function createBusinessHandler(options: BusinessHandlerOptions & { rankingForRequest?: undefined }): BusinessHandlerWithCommunity
+export function createBusinessHandler(options: BusinessHandlerOptions): BusinessHandlerWithRanking
 export function createBusinessHandler({
   appId,
   environmentId,
@@ -51,8 +64,9 @@ export function createBusinessHandler({
   identity,
   community,
   communityForRequest,
+  rankingForRequest,
   now = Date.now,
-}: BusinessHandlerOptions): (event: unknown) => Promise<BusinessResponse> {
+}: BusinessHandlerOptions): (event: unknown) => Promise<RankedBusinessResponse> {
   if (!appId || appId.trim() !== appId || !environmentId || environmentId.trim() !== environmentId) {
     throw new Error('业务入口需要配置应用和云环境')
   }
@@ -128,6 +142,10 @@ export function createBusinessHandler({
       if (isCommunityRequest(decoded.request)) {
         const requestCommunity = communityForRequest?.(context.openId) ?? community
         const result = await handleCommunityRequest(decoded.request, context, identity, requestCommunity)
+        return { ...result, requestId, serverTimeMs }
+      }
+      if (rankingForRequest && isRankingRequest(decoded.request)) {
+        const result = await handleRankingRequest(decoded.request, context, rankingForRequest())
         return { ...result, requestId, serverTimeMs }
       }
       const { op, input, sessionToken } = decoded.request

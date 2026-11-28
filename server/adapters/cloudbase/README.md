@@ -1,6 +1,6 @@
 # `precision_business` 云函数
 
-事件入口处理微信会话和纯文字社区。数据库及审核配置见下文。 [微信云开发业务交付 ADR](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md)
+事件入口处理微信会话、纯文字社区和排行 V1。微信会话和社区的数据库、审核配置见下文。排行的启用条件、集合索引和配套的小程序构建输入见[排行 CloudBase 接入](business/ranking-integration.md)。 [微信云开发业务交付 ADR](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md)
 
 ## 本地构建
 

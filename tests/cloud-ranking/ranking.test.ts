@@ -1,17 +1,19 @@
 import type { RankingReleaseRegistration } from '../../server/adapters/cloudbase/business/ranking-release.ts'
 import type { RankingRouteData } from '../../server/adapters/cloudbase/business/ranking.ts'
-import type { TrustedIdentityContext } from '../../server/modules/identity/index.ts'
+import type { IdentityPort, TrustedIdentityContext } from '../../server/modules/identity/index.ts'
 import type { RankCompareData, RankListData, RankStatusData, ScoreReportV1 } from '../../server/modules/ranking/index.ts'
 import type { CloudFailureV1, CloudResponseV1 } from '../../shared/cloud/index.ts'
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
+import { spawnSync } from 'node:child_process'
+import process from 'node:process'
 // eslint-disable-next-line test/no-import-node-test -- 局部验收沿用排行领域的 Node 内置测试运行器。
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { createBusinessHandler } from '../../server/adapters/cloudbase/business/index.ts'
 import { createCloudbaseRankingService } from '../../server/adapters/cloudbase/business/ranking-assembly.ts'
 import { rankingReleases, selectRankingRelease } from '../../server/adapters/cloudbase/business/ranking-release.ts'
 import { cloudbaseScoreClaimTransaction, createCloudbaseRankingStore } from '../../server/adapters/cloudbase/business/ranking-store.ts'
-import { handleRankingRequest, isRankingRequest } from '../../server/adapters/cloudbase/business/ranking.ts'
-import { parseRequest } from '../../server/adapters/cloudbase/business/request.ts'
 import { openSampleRevision, prepareScoreClaim, rankingWindowMs, scoreKeyFor, validateScoreReport } from '../../server/modules/ranking/index.ts'
 import { alice, bob, guest, report, scope, startMs } from '../ranking/fixture.ts'
 import { transportManifest } from '../speed-test-http/fixture.ts'
@@ -51,12 +53,12 @@ function score(id: number, override: Partial<ScoreReportV1> = {}) {
   return report(id, { ...pair, ...override })
 }
 
-function assertData<Data extends RankingRouteData>(response: CloudResponseV1<RankingRouteData>): Data {
+function assertData<Data extends RankingRouteData>(response: CloudResponseV1<unknown>): Data {
   assert.ok(response.ok, JSON.stringify(response))
   return response.data as Data
 }
 
-function assertError(response: CloudResponseV1<RankingRouteData>, code: CloudFailureV1['error']['code']) {
+function assertError(response: CloudResponseV1<unknown>, code: CloudFailureV1['error']['code']) {
   assert.ok(!response.ok, JSON.stringify(response))
   assert.equal(response.error.code, code)
   assert.equal(response.error.retryable, code === 'UNAVAILABLE' || code === 'RATE_LIMITED')
@@ -65,24 +67,27 @@ function assertError(response: CloudResponseV1<RankingRouteData>, code: CloudFai
 
 function fixture(environment: NodeJS.ProcessEnv = {}) {
   let time = startMs
-  let requestCounter = 0
   const fake = fakeCloudbase()
   const getDatabase = () => fake.database
   function runTransaction<Data>(work: Parameters<typeof fake.database.runTransaction<Data>>[0]) {
     return fake.database.runTransaction(work, 3)
+  }
+  const identity: IdentityPort = {
+    async authenticate(context, token) {
+      return token && context.openId === `${token}-wx`
+        ? { ok: true, data: { userId: `${token}-internal-owner`, nickname: token, expiresAtMs: time + rankingWindowMs, canModerate: false } }
+        : { ok: false, code: 'AUTH_REQUIRED' }
+    },
+    open: () => assert.fail('排行请求无需开启会话'),
+    close: () => assert.fail('排行请求无需关闭会话'),
+    requireMaintainer: () => assert.fail('排行请求无需维护角色'),
   }
   const dependencies = {
     scope,
     getDatabase,
     runTransaction,
     identityHashKey: new Uint8Array(32).fill(23),
-    identity: {
-      async authenticate(context: TrustedIdentityContext, token?: string) {
-        return token && context.openId === `${token}-wx`
-          ? { ok: true as const, data: { userId: `${token}-internal-owner`, nickname: token, expiresAtMs: time + rankingWindowMs, canModerate: false } }
-          : { ok: false as const, code: 'AUTH_REQUIRED' as const }
-      },
-    },
+    identity,
     now: () => time,
     releases: [...rankingReleases, release, retiredRelease],
   }
@@ -99,21 +104,30 @@ function fixture(environment: NodeJS.ProcessEnv = {}) {
 
   function assemble(overrides: NodeJS.ProcessEnv = {}) {
     const ranking = createCloudbaseRankingService({ ...dependencies, environment: { ...configuration, ...overrides } })
-    async function invoke(event: unknown, context: TrustedIdentityContext = alice): Promise<CloudResponseV1<RankingRouteData>> {
-      const meta = { serverTimeMs: time, requestId: `server-${++requestCounter}` }
-      const parsed = parseRequest(event)
-      if (!parsed.ok) {
-        return { ...meta, ok: false, error: { code: parsed.code, retryable: false, issues: [parsed.issue] } }
-      }
-      assert.ok(isRankingRequest(parsed.request))
-      try {
-        return { ...meta, ...await handleRankingRequest(parsed.request, context, ranking) }
-      }
-      catch {
-        return { ...meta, ok: false, error: { code: 'UNAVAILABLE', retryable: true } }
-      }
+    function hostContext({ appId, environmentId, openId }: TrustedIdentityContext, source = 'wx_client') {
+      return { APPID: appId, ENV: environmentId, SOURCE: source, OPENID: openId }
     }
-    return { invoke, ranking }
+    let context = hostContext(alice)
+    let rankingRequests = 0
+    const handler = createBusinessHandler({
+      ...scope,
+      identity,
+      now: dependencies.now,
+      readWechatContext: () => context,
+      rankingForRequest: () => {
+        rankingRequests++
+        return ranking
+      },
+    })
+    function invoke(event: unknown, trustedContext: TrustedIdentityContext = alice, source?: string) {
+      context = hostContext(trustedContext, source)
+      return handler(event)
+    }
+    return {
+      invoke,
+      ranking,
+      get rankingRequests() { return rankingRequests },
+    }
   }
 
   function publish(scoreReport: ScoreReportV1, requestId: string, expectedRevision = 0, sessionToken = 'alice') {
@@ -147,12 +161,16 @@ function status(roundId: string, sessionToken = 'alice') {
 
 test('五项操作复用 V1 信封和领域校验，身份只取可信上下文', async () => {
   const { assemble, publish, withdraw, fake } = fixture()
-  const { invoke } = assemble()
+  const endpoint = assemble()
+  const { invoke } = endpoint
   const scoreReport = score(1)
   const recordId = scoreKeyFor(scope, scoreReport.roundId)
   const posting = publish(scoreReport, 'client-key')
   assertError(await invoke({ ...list(), v: 2 }), 'UNSUPPORTED_VERSION')
   assertError(await invoke({ ...list(), OPENID: alice.openId }, { ...alice, environmentId: 'other' }), 'FORBIDDEN')
+  assertError(await invoke({ ...list(), SOURCE: 'wx_client' }, alice, 'wx_devtools'), 'FORBIDDEN')
+  assertError(await invoke({ ...list(), op: 'ranking.unknown' }), 'BAD_REQUEST')
+  assert.equal(endpoint.rankingRequests, 0)
   assertError(await invoke({ ...posting, OPENID: alice.openId }, bob), 'AUTH_REQUIRED')
   assert.deepEqual(assertError(await invoke(list({ limit: '1' })), 'BAD_REQUEST').issues, [{ field: 'limit', reason: 'invalid_limit' }])
   assertError(await invoke(list({ checkRecordIds: [recordId, true] })), 'BAD_REQUEST')
@@ -174,6 +192,7 @@ test('五项操作复用 V1 信封和领域校验，身份只取可信上下文'
 
   const response = await invoke(posting)
   assert.notEqual(response.requestId, posting.mutation.requestId)
+  assert.equal(response.serverTimeMs, startMs)
   assert.deepEqual(assertData<RankStatusData>(response), {
     state: 'published',
     recordId,
@@ -192,6 +211,26 @@ test('五项操作复用 V1 信封和领域校验，身份只取可信上下文'
   assert.equal(assertData<RankStatusData>(await invoke(status(scoreReport.roundId))).state, 'published')
   assert.deepEqual(fake.writes.find(({ collection }) => collection === 'rank_records')?.data.downloadBps, { $numberDouble: '1000' })
   assert.deepEqual(fake.writes.find(({ collection }) => collection === 'rank_records')?.data.latencyMs, { $numberDouble: '12.3456789' })
+})
+
+test('发布导出从同一包内登记产生云端修订和 VITE 清单，无效修订不产生发布输入', () => {
+  const command = fileURLToPath(new URL('../../server/adapters/cloudbase/business/export-ranking-release.mjs', import.meta.url))
+  const revision = 'precision-speed-empty-v1'
+  const run = (value: string) => spawnSync(process.execPath, [command, value], { encoding: 'utf8' })
+  const selected = selectRankingRelease(revision)
+  const result = run(revision)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stderr, '')
+  assert.deepEqual(JSON.parse(result.stdout), {
+    SCORE_CATALOG_REVISION: selected.catalog.revision,
+    VITE_PRECISION_SPEED_TEST_MANIFEST: JSON.stringify(selected.transportManifest),
+  })
+  for (const invalid of ['', release.revision, 'unregistered-private-value']) {
+    const failed = run(invalid)
+    assert.equal(failed.status, 1)
+    assert.equal(failed.stdout, '')
+    assert.equal(failed.stderr, '排行发布登记无效或未收录\n')
+  }
 })
 
 test('提交失败回滚配额、登记、记录、区间、版本和回执，结果未知时重放读当前状态', async () => {

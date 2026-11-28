@@ -1,11 +1,9 @@
 import type { CloudFailureV1 } from '../../../../shared/cloud/index.ts'
 import type { TrustedIdentityContext } from '../../../modules/identity/index.ts'
-import type { RankCompareData, RankingResult, RankingService, RankListData, RankStatusData } from '../../../modules/ranking/index.ts'
+import type { RankingResult, RankingService } from '../../../modules/ranking/index.ts'
 import type { WireRequest } from './request.ts'
 
-export type RankingRouteData = RankListData | RankCompareData | RankStatusData
-
-type Route = (ranking: RankingService, request: WireRequest, context: TrustedIdentityContext) => Promise<RankingResult<RankingRouteData>>
+type Route = (ranking: RankingService, request: WireRequest, context: TrustedIdentityContext) => Promise<RankingResult<unknown>>
 
 const routes = {
   'ranking.list': (ranking, request, context) => ranking.list(context, request.input, request.sessionToken),
@@ -15,7 +13,12 @@ const routes = {
   'ranking.withdraw': (ranking, request, context) => ranking.withdraw(context, request.input, request.mutation, request.sessionToken),
 } satisfies Record<string, Route>
 
-type RankingWireRequest = WireRequest & { op: keyof typeof routes }
+export type RankingRouteOperation = keyof typeof routes
+export type RankingRouteDataByOperation = {
+  [Op in RankingRouteOperation]: Extract<Awaited<ReturnType<(typeof routes)[Op]>>, { ok: true }>['data']
+}
+export type RankingRouteData = RankingRouteDataByOperation[RankingRouteOperation]
+type RankingWireRequest = WireRequest & { op: RankingRouteOperation }
 
 export function isRankingRequest(request: WireRequest): request is RankingWireRequest {
   return Object.hasOwn(routes, request.op)

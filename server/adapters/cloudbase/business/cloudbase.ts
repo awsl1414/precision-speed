@@ -1,6 +1,8 @@
 import type { IdentitySessionRecord, IdentityStore, IdentityTransaction } from '../../../modules/identity/index.ts'
+import type { RankingService } from '../../../modules/ranking/index.ts'
 import type { CommunityCloudbaseDatabase } from './community-store.ts'
-import type { BusinessHandler, BusinessHandlerWithCommunity } from './index.ts'
+import type { BusinessHandler, BusinessHandlerWithCommunity, BusinessHandlerWithRanking } from './index.ts'
+import type { RankingCloudbaseDatabase } from './ranking-store.ts'
 import { Buffer } from 'node:buffer'
 import { createHmac } from 'node:crypto'
 import { setTimeout } from 'node:timers/promises'
@@ -9,6 +11,7 @@ import { createIdentityService } from '../../../modules/identity/index.ts'
 import { createWechatTextReviewer } from './community-review.ts'
 import { cloudbaseCommunityTransaction, createCloudbaseCommunityStore } from './community-store.ts'
 import { createBusinessHandler } from './index.ts'
+import { createCloudbaseRankingService } from './ranking-assembly.ts'
 
 type IdentityCollection = 'users' | 'nickname_claims' | 'sessions' | 'maintainers'
 
@@ -39,6 +42,10 @@ type BusinessDatabase = CloudbaseDatabase & CommunityCloudbaseDatabase
 
 export interface WechatBusinessCloud extends WechatCloud {
   database: (options: { throwOnNotFound: false }) => BusinessDatabase
+}
+
+export interface WechatRankingCloud extends WechatBusinessCloud {
+  database: (options: { throwOnNotFound: false }) => BusinessDatabase & RankingCloudbaseDatabase
 }
 
 interface CloudbaseBusinessOptions {
@@ -188,13 +195,14 @@ export function createCloudbaseIdentityStore(getDatabase: () => CloudbaseDatabas
   }
 }
 
+export function createCloudbaseBusinessHandler(cloud: WechatRankingCloud, environment: NodeJS.ProcessEnv, options?: CloudbaseBusinessOptions): BusinessHandlerWithRanking
 export function createCloudbaseBusinessHandler(cloud: WechatBusinessCloud, environment: NodeJS.ProcessEnv, options?: CloudbaseBusinessOptions): BusinessHandlerWithCommunity
 export function createCloudbaseBusinessHandler(cloud: WechatCloud, environment: NodeJS.ProcessEnv): BusinessHandler
 export function createCloudbaseBusinessHandler(
   cloud: WechatCloud,
   environment: NodeJS.ProcessEnv,
   { fetch, now = Date.now }: CloudbaseBusinessOptions = {},
-): BusinessHandlerWithCommunity {
+): BusinessHandlerWithRanking {
   const appId = requiredEnv(environment, 'PRECISION_WX_APPID')
   const environmentId = requiredEnv(environment, 'CLOUDBASE_ENV')
   const devTools = environment.ALLOW_WX_DEVTOOLS ?? 'false'
@@ -223,18 +231,41 @@ export function createCloudbaseBusinessHandler(
     return database as BusinessDatabase
   }
 
+  function getRankingDatabase(): RankingCloudbaseDatabase {
+    const database = getDatabase()
+    if (!('command' in database)) {
+      throw new Error('微信 SDK 未提供排行数据库查询接口')
+    }
+    return database as BusinessDatabase & RankingCloudbaseDatabase
+  }
+
   const identityHashKey = readIdentityKey(environment)
+  const identity = createIdentityService({ store: createCloudbaseIdentityStore(getDatabase), identityHashKey, now })
   const cursorScope = JSON.stringify(['precision.community.cursor.v1', appId, environmentId])
   const cursorSigningKey = readKey(environment.CURSOR_SIGNING_KEY ?? '') ?? createHmac('sha256', identityHashKey).update(cursorScope).digest()
   const reviewText = createWechatTextReviewer({ appId, appSecret: environment.WX_APP_SECRET, fetch, now })
   const communityStore = createCloudbaseCommunityStore(getCommunityDatabase)
+  let ranking: RankingService | undefined
+  function rankingForRequest() {
+    if (environment.SCORE_CATALOG_REVISION !== undefined) {
+      return ranking ??= createCloudbaseRankingService({
+        scope: { appId, environmentId },
+        getDatabase: getRankingDatabase,
+        runTransaction: work => runCloudbaseTransaction(getRankingDatabase(), work),
+        identity,
+        identityHashKey,
+        environment,
+        now,
+      })
+    }
+  }
 
   return createBusinessHandler({
     appId,
     environmentId,
     allowDevTools: devTools === 'true',
     readWechatContext: () => cloud.getWXContext(),
-    identity: createIdentityService({ store: createCloudbaseIdentityStore(getDatabase), identityHashKey, now }),
+    identity,
     communityForRequest: openId => createCommunityService({
       store: communityStore,
       runTransaction: work => runCloudbaseTransaction(
@@ -245,6 +276,7 @@ export function createCloudbaseBusinessHandler(
       cursorSigningKey,
       reviewText: (_actor, input) => reviewText(openId, input),
     }),
+    rankingForRequest,
     now,
   })
 }
