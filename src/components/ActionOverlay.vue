@@ -60,7 +60,7 @@ function stopPropagation() {}
 <template>
   <root-portal v-if="open">
     <view
-      class="action-overlay"
+      class="action-overlay ps-theme"
       :class="{ 'action-overlay--sheet': kind === 'sheet' }"
       :style="{ zIndex: overlayZIndex }"
       :aria-hidden="covered"
@@ -136,6 +136,11 @@ function stopPropagation() {}
     </view>
   </root-portal>
 </template>
+
+<style>
+/* root-portal 将弹层移出页面渲染树，遮罩、面板和按钮需要从弹层根节点继承主题变量。 */
+@import '../styles/theme.wxss';
+</style>
 
 <style scoped>
 .action-overlay {
