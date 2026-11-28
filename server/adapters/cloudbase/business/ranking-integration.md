@@ -16,15 +16,15 @@
 
 新版本结合 [测速节点签收](../../../../openspec/changes/add-network-speed-test/transport-decision.md#核心接口与可用替身) 提供正式登记。现有测速清单验证域名许可、协议、档位字节边界及 iOS 和 Android 证据。每个通过的档位须有该次签收对应的上传、下载数值上限。历史已签收档位退役时，把原 ID、名称、档位和上限移入 `retiredCombinations`，使旧记录可以显示、查询状态、撤回和按历史版本复算。部署环境只能从包内已登记的修订选取版本。验收替身放在测试目录，`kind: 'fixture'` 的登记会被拒绝。签收证据的审阅发生在登记入库之前。
 
-| 参数 | 用途 |
-| --- | --- |
-| `PRECISION_WX_APPID`、`CLOUDBASE_ENV`、`ALLOW_WX_DEVTOOLS` | 共用入口核验调用方和环境。每个业务数据库数据分区仅服务一个 AppID。 |
-| `SCORE_CATALOG_REVISION` | 小程序和业务环境共同选用的发布登记版本。 |
-| `CURSOR_SIGNING_KEY` | 服务端注入 32 个随机字节的无填充 base64url。轮换时已签发游标从首屏恢复。 |
-| `IDENTITY_HASH_KEY` | 沿用身份密钥。以独立用途摘要生成可信 OpenID 的比较限频键。限频记录保存键、计数和清理时间。缺失 OpenID 的可信微信调用共享该环境的游客额度。 |
-| `RANKING_PUBLICATION_LIMIT`、`RANKING_PUBLICATION_WINDOW_SECONDS` | 每账号每固定时段可转入公开状态的次数，含重发公开。配置正整数，时段最长 86400 秒。配额和发布原子提交。 |
-| `RANKING_COMPARISON_LIMIT`、`RANKING_COMPARISON_WINDOW_SECONDS` | 每可信微信调用者每固定时段的有效比较次数。配置正整数，时段最长 86400 秒。计数包含已开始但聚合失败的查询。 |
-| `RANKING_MAX_SAMPLES` | 单次聚合允许的匹配样本数。整型，至少 1。达到预算上限后再发现一条即返回 `UNAVAILABLE`。按隔离环境的索引和配额验证结果设定。 |
+| 参数                                                              | 用途                                                                                                                                       |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PRECISION_WX_APPID`、`CLOUDBASE_ENV`、`ALLOW_WX_DEVTOOLS`        | 共用入口核验调用方和环境。每个业务数据库数据分区仅服务一个 AppID。                                                                         |
+| `SCORE_CATALOG_REVISION`                                          | 小程序和业务环境共同选用的发布登记版本。                                                                                                   |
+| `CURSOR_SIGNING_KEY`                                              | 服务端注入 32 个随机字节的无填充 base64url。轮换时已签发游标从首屏恢复。                                                                   |
+| `IDENTITY_HASH_KEY`                                               | 沿用身份密钥。以独立用途摘要生成可信 OpenID 的比较限频键。限频记录保存键、计数和清理时间。缺失 OpenID 的可信微信调用共享该环境的游客额度。 |
+| `RANKING_PUBLICATION_LIMIT`、`RANKING_PUBLICATION_WINDOW_SECONDS` | 每账号每固定时段可转入公开状态的次数，含重发公开。配置正整数，时段最长 86400 秒。配额和发布原子提交。                                      |
+| `RANKING_COMPARISON_LIMIT`、`RANKING_COMPARISON_WINDOW_SECONDS`   | 每可信微信调用者每固定时段的有效比较次数。配置正整数，时段最长 86400 秒。计数包含已开始但聚合失败的查询。                                  |
+| `RANKING_MAX_SAMPLES`                                             | 单次聚合允许的匹配样本数。整型，至少 1。达到预算上限后再发现一条即返回 `UNAVAILABLE`。按隔离环境的索引和配额验证结果设定。                 |
 
 ### 配套构建
 
@@ -56,14 +56,14 @@
 
 每个集合应用客户端规则 `{"read":false,"write":false}`。下表未标方向的字段采用升序。数据格式、投影、窗口和保留期限见 [成绩接入及排行计算](../../../../openspec/changes/add-mini-program-experience/cloud-delivery.md#成绩接入及排行计算)。
 
-| 集合 | 主键与复合索引 |
-| --- | --- |
-| `score_claims` | 同排行与附件的 `scoreKey`。保留已接受轮次的所有者、摘要和首次接受时钟。 |
-| `rank_records` | `recordId = scoreKey`。索引 `(state, finishedAtMs DESC, publishedAtMs DESC, _id DESC)`、`(expiresAtMs, _id)`。撤回时整文档替换为最小状态。到期即时从读结果移出，后续清理保留状态和版本。 |
-| `rank_clocks` | 由应用、环境、节点和口径派生。变更时在同一事务更新版本；比较每次直接读最新已提交的版本。 |
-| `rank_intervals` | 由 `scoreKey` 和 `fromRevision` 派生。索引 `(nodeId, methodId, finishedAtMs, fromRevision, toRevision)`、`(purgeAtMs, _id)`。速率与记录中的速率及延迟使用 EJSON Double。样本在原截止后再保留 7 天。 |
-| `mutation_receipts` | 复用社区回执集合及 `(purgeAtMs, _id)` 索引。排行键有独立的哈希用途，并保存结果记录 ID 和摘要 30 天。 |
-| `rank_rate_limits` | 由应用、环境、操作类型、调用者、窗口宽度和时段起点派生。索引 `(purgeAtMs, _id)`。时段结束后额外留一段同等长度供清理延迟。 |
+| 集合                | 主键与复合索引                                                                                                                                                                                      |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `score_claims`      | 同排行与附件的 `scoreKey`。保留已接受轮次的所有者、摘要和首次接受时钟。                                                                                                                             |
+| `rank_records`      | `recordId = scoreKey`。索引 `(state, finishedAtMs DESC, publishedAtMs DESC, _id DESC)`、`(expiresAtMs, _id)`。撤回时整文档替换为最小状态。到期即时从读结果移出，后续清理保留状态和版本。            |
+| `rank_clocks`       | 由应用、环境、节点和口径派生。变更时在同一事务更新版本；比较每次直接读最新已提交的版本。                                                                                                            |
+| `rank_intervals`    | 由 `scoreKey` 和 `fromRevision` 派生。索引 `(nodeId, methodId, finishedAtMs, fromRevision, toRevision)`、`(purgeAtMs, _id)`。速率与记录中的速率及延迟使用 EJSON Double。样本在原截止后再保留 7 天。 |
+| `mutation_receipts` | 复用社区回执集合及 `(purgeAtMs, _id)` 索引。排行键有独立的哈希用途，并保存结果记录 ID 和摘要 30 天。                                                                                                |
+| `rank_rate_limits`  | 由应用、环境、操作类型、调用者、窗口宽度和时段起点派生。索引 `(purgeAtMs, _id)`。时段结束后额外留一段同等长度供清理延迟。                                                                           |
 
 ## 本地验收
 
