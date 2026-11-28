@@ -26,6 +26,7 @@ const emit = defineEmits<{
   'retry-comparison': [roundId: string]
 }>()
 
+const noNodeHint = '当前无可用测速节点，请稍后重试。'
 const stoppedMessages: Record<SpeedTestStopReason, string> = {
   'cancelled': '本次测速已取消',
   'offline': '当前网络不可用，请检查后重试。',
@@ -37,7 +38,7 @@ const stoppedMessages: Record<SpeedTestStopReason, string> = {
   'http': '测速服务响应异常，请稍后重试。',
   'protocol': '未获得有效的测速读数，请重试。',
   'unconfigured': '测速服务暂不可用，请稍后重试。',
-  'no-node': '当前无可用测速节点，请稍后重试。',
+  'no-node': noNodeHint,
   'timing': '本次测量计时异常，请重试。',
 }
 
@@ -188,7 +189,13 @@ function startOrRetest() {
           <view class="speed-card__play" :aria-hidden="true" />
           <text class="speed-card__start-label">{{ isStopped && !hasNoNodes ? '重新测速' : '开始测速' }}</text>
         </button>
-        <text class="speed-card__hint" :class="{ 'speed-card__hint--alert': hasAlert && !hasNoNodes, 'speed-card__hint--info': hasNoNodes }">{{ actionHint }}</text>
+        <view class="speed-card__hint">
+          <text class="speed-card__hint-line speed-card__hint--info speed-card__hint-line--reserve" aria-hidden="true">{{ noNodeHint }}</text>
+          <text
+            class="speed-card__hint-line"
+            :class="{ 'speed-card__hint--alert': hasAlert && !hasNoNodes, 'speed-card__hint--info': hasNoNodes }"
+          >{{ actionHint }}</text>
+        </view>
         <view class="speed-card__divider" />
       </view>
 
@@ -349,13 +356,23 @@ function startOrRetest() {
 }
 
 .speed-card__hint {
-  display: block;
+  display: grid;
   min-height: 23px;
   margin-top: 15px;
   font-size: 12px;
   line-height: 23px;
   color: var(--ps-color-muted);
   text-align: center;
+}
+
+.speed-card__hint-line {
+  grid-area: 1 / 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.speed-card__hint-line--reserve {
+  visibility: hidden;
 }
 
 .speed-card__hint--alert {

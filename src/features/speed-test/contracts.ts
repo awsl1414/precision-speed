@@ -118,6 +118,7 @@ export interface SpeedTestRunningState {
   readonly status: 'running'
   readonly roundId: string
   readonly phase: SpeedTestPhase
+  readonly checkingConnection?: true
   readonly reading: number | null
   readonly completed: Partial<SpeedTestMetrics>
 }

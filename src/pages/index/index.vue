@@ -31,7 +31,9 @@ const home = shallowRef(speedTestHome.getSnapshot())
 const network = shallowRef(initialNetworkDetails.summary)
 const unit = ref(speedUnitPreference.getUnit())
 const unitPickerOpen = ref(false)
-const result = computed(() => home.value.state.status === 'succeeded' ? home.value.state.result : undefined)
+const displayedHome = computed(() => home.value.display ?? home.value)
+const homeState = computed(() => displayedHome.value.state)
+const result = computed(() => homeState.value.status === 'succeeded' ? homeState.value.result : undefined)
 const resultRanking = rankingRuntime.createResultState(() => result.value)
 const resultComparison = shallowRef(resultRanking.getSnapshot().comparison)
 const publication = shallowRef<ReturnType<typeof rankingPublication.getSnapshot> | undefined>(undefined)
@@ -61,7 +63,7 @@ const publicationNote = computed(() => {
     case 'expired': return `公开已于 ${formatHistoryTime(state.publication.expiresAt)} 结束`
     default:
       if (retryPublication.value) {
-        return home.value.resultFeedback?.history === 'saved' ? '公开失败，本次成绩已保存。' : '公开失败，请重试。'
+        return displayedHome.value.resultFeedback?.history === 'saved' ? '公开失败，本次成绩已保存。' : '公开失败，请重试。'
       }
       return ''
   }
@@ -84,7 +86,7 @@ const resultFeedback = computed(() => {
     return undefined
   }
   return {
-    ...home.value.resultFeedback,
+    ...displayedHome.value.resultFeedback,
     roundId: record.id,
     comparison: toResultComparison(resultComparison.value, record.id),
     canOpenPublicPreview: !!publicationAction.value,
@@ -102,7 +104,7 @@ const connectionType = computed(() => {
 const networkIcon = computed(() => connectionType.value === 'wifi' || connectionType.value === 'unknown'
   ? '/features/network-info/wifi.png'
   : '/features/network-info/signal-high.png')
-const speedStatus = computed(() => home.value.state.status)
+const speedStatus = computed(() => homeState.value.status)
 const hasResult = computed(() => speedStatus.value === 'succeeded')
 const {
   enabled: adEnabled,
@@ -218,14 +220,14 @@ onUnload(disconnectPage)
 onResize(() => layout.value = readWindowLayout())
 
 function retryComparison(roundId: string) {
-  if (result.value?.id === roundId && !unitPickerOpen.value && !action.value) {
+  if (result.value?.id === roundId && home.value.state.status !== 'running' && !unitPickerOpen.value && !action.value) {
     void resultRanking.refreshComparison()
   }
 }
 
 function openPublicPreview(roundId: string) {
   const record = result.value
-  if (record?.id !== roundId || unitPickerOpen.value || action.value) {
+  if (record?.id !== roundId || home.value.state.status === 'running' || unitPickerOpen.value || action.value) {
     return
   }
   syncPublication()
@@ -313,7 +315,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
       <scroll-view class="speed-home__scroll" :scroll-y="!unitPickerOpen && !action" enhanced :show-scrollbar="false" :bindscroll="scrollEvent">
         <view class="speed-home__content">
           <SpeedTestCard
-            :state="home.state"
+            :state="homeState"
             :unit="unit"
             :connection-type="connectionType"
             :result-feedback="resultFeedback"

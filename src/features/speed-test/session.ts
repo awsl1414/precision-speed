@@ -271,6 +271,7 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
       throw new SpeedTestError('no-node')
     }
 
+    showProgress(round, 'connecting', null)
     const { lookupEgress } = deps
     const hint = lookupEgress
       ? await send(round, EGRESS_LIMIT_MS, context => lookupEgress.call(deps, context), 'fallback').catch(() => UNKNOWN_EGRESS)
@@ -347,7 +348,9 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
       catch (error) {
         configurationFailure = failureReason(error, 'unconfigured')
       }
-      showProgress(round, 'connecting', null)
+      checkTime(round)
+      // 读取连接期间也占用当前轮次，避免公网自查与测速并发。
+      publish({ status: 'running', roundId: round.id, phase: 'connecting', checkingConnection: true, reading: null, completed: round.completed })
       checkTime(round)
       const unsubscribe = deps.subscribeConnection((type) => {
         interrupt(round, type === 'offline' ? 'offline' : 'network-changed')

@@ -2,9 +2,13 @@ import type { createSpeedHistory } from '../../history/index.ts'
 import type { SpeedTestSession, SpeedTestState } from '../index.ts'
 import type { SpeedTestResultFeedback } from '../ui/result-feedback.ts'
 
-interface SpeedTestHomeSnapshot {
+interface SpeedTestHomeView {
   readonly state: SpeedTestState
   readonly resultFeedback?: SpeedTestResultFeedback
+}
+
+interface SpeedTestHomeSnapshot extends SpeedTestHomeView {
+  readonly display?: SpeedTestHomeView
 }
 
 type History = Pick<ReturnType<typeof createSpeedHistory>, 'saveSuccessfulResult' | 'onDeleted'>
@@ -22,6 +26,10 @@ export function createSpeedTestHome(session: SpeedTestSession, history: History)
   }
 
   function receiveState(state: SpeedTestState) {
+    if (state.status === 'running' && state.checkingConnection) {
+      publish({ state, display: snapshot.display ?? snapshot })
+      return
+    }
     if (state.status !== 'succeeded') {
       publish({ state })
       return
@@ -40,8 +48,11 @@ export function createSpeedTestHome(session: SpeedTestSession, history: History)
   session.subscribe(receiveState)
   receiveState(session.getState())
   history.onDeleted((id) => {
-    if (snapshot.state.status === 'succeeded' && snapshot.state.result.id === id) {
-      publish({ state: { status: 'idle' } })
+    const { state: displayed } = snapshot.display ?? snapshot
+    if (displayed.status === 'succeeded' && displayed.result.id === id) {
+      publish(snapshot.display
+        ? { state: snapshot.state, display: { state: { status: 'idle' } } }
+        : { state: { status: 'idle' } })
     }
   })
 

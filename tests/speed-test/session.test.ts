@@ -317,7 +317,9 @@ test('按同通道顺序发出七个单飞请求，发布暂时读数并提交�
     ['upload', 384 * KIB, 8, 8000],
   ])
   assert.ok(requests.every(request => request.channelId === 'measure-v1' && request.context.roundId === 'round-1'))
-  const readings = states.filter(state => state.status === 'running')
+  const [checkingConnection, ...readings] = states.filter(state => state.status === 'running')
+  assert.equal(checkingConnection.phase, 'connecting')
+  assert.equal(checkingConnection.checkingConnection, true)
   const expectedReadings = [
     ['connecting', null],
     ['latency', null],
@@ -334,6 +336,7 @@ test('按同通道顺序发出七个单飞请求，发布暂时读数并提交�
   assert.equal(readings.length, expectedReadings.length)
   for (const [index, [phase, reading]] of expectedReadings.entries()) {
     assert.equal(readings[index].phase, phase)
+    assert.equal(readings[index].checkingConnection, undefined)
     if (reading === null) {
       assert.equal(readings[index].reading, null)
     }
@@ -457,6 +460,18 @@ test('离线快照和缺少配置在发起任何请求前反馈终态', async ()
   assert.equal(missing.requests.length, 0)
   assert.equal(missing.probes.length, 0)
   missing.assertClean()
+
+  const failed = setup({
+    readCandidates() {
+      throw new Error('清单读取失败')
+    },
+    lookupEgress: () => assert.fail('清单读取失败时不查询出口'),
+  })
+  assert.deepEqual(await failed.testSession.start(), { status: 'stopped', roundId: 'round-1', reason: 'unconfigured', completed: {} })
+  assert.deepEqual(failed.states.map(state => state.status === 'running' ? state.checkingConnection : state.status), [true, 'stopped'])
+  assert.equal(failed.requests.length, 0)
+  assert.equal(failed.probes.length, 0)
+  failed.assertClean()
 })
 
 test('候选按本省、陆地邻省、其他及组内同网排序，归属字段独立降级', () => {
@@ -900,7 +915,11 @@ test('可解绑页面订阅并从另一处读取同一活动轮', async () => {
   await fixture.complete(20)
   assert.equal(stateAtReturn.status, 'running')
   assert.equal(stateAtReturn.phase, 'latency')
-  assert.equal(firstPage.length, 2)
+  assert.deepEqual(firstPage.map(state => state.status === 'running' && [state.phase, state.checkingConnection]), [
+    ['connecting', true],
+    ['connecting', undefined],
+    ['latency', undefined],
+  ])
   assert.equal(secondPage.length, 1)
   leaveSecond()
   fixture.testSession.cancel()

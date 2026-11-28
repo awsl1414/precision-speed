@@ -17,6 +17,7 @@ function fakeGuestRuntime() {
   let activeProbe: Promise<void> | undefined
   let round = 0
   let abortedPings = 0
+  let connection: ConnectionType = 'wifi'
   const connectionListeners = new Set<(type: ConnectionType) => void>()
 
   const history = createSpeedHistory({
@@ -60,7 +61,7 @@ function fakeGuestRuntime() {
     createRoundId: () => `fixture-${++round}`,
     readCandidates: () => candidates,
     lookupEgress: () => ({ promise: Promise.resolve({ province: '31', carrier: 'telecom' }), abort() {} }),
-    readConnection: async () => 'wifi',
+    readConnection: async () => connection,
     subscribeConnection(listener) {
       connectionListeners.add(listener)
       return () => connectionListeners.delete(listener)
@@ -77,6 +78,7 @@ function fakeGuestRuntime() {
     blockProbe(promise: Promise<void>) { activeProbe = promise },
     failWrites(fail: boolean) { writeFails = fail },
     connect(type: ConnectionType) {
+      connection = type
       for (const notify of connectionListeners) {
         notify(type)
       }
@@ -141,9 +143,28 @@ test('写入失败留在当轮成功结果，再测会清除提示', async () =>
 
   failWrites(false)
   const second = home.start()
-  assert.equal(home.getSnapshot().resultFeedback, undefined)
+  const pending = home.getSnapshot()
+  assert.deepEqual(pending.display, { state: first, resultFeedback: { roundId: first.roundId, history: 'failed' } })
+  assert.equal(pending.resultFeedback, undefined)
   const outcome = await second
   assert.deepEqual(home.getSnapshot(), { state: outcome })
+})
+
+test('成功后换到无适用档位的网络，重试从原结果直接更新为无节点', async () => {
+  const { home, history, connect } = fakeGuestRuntime()
+  const first = await home.start()
+  assert.equal(first.status, 'succeeded')
+  connect('4g')
+  const views: string[] = []
+  const stop = home.subscribe((snapshot) => {
+    const { state } = snapshot.display ?? snapshot
+    views.push(state.status === 'stopped' ? state.reason : state.status)
+  })
+  const outcome = await home.start()
+  stop()
+  assert.deepEqual(views, ['succeeded', 'no-node'])
+  assert.deepEqual(home.getSnapshot(), { state: outcome })
+  assert.deepEqual(history.getRecord(first.roundId), { status: 'ready', value: first.result })
 })
 
 test('游客可取消，应用进入后台或检测到切网也会结束该轮', async () => {
