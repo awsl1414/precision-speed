@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import autoRoutes from 'weapp-vite/auto-routes'
+import { onHide } from 'wevu'
 import { tabBarItems, tabPaths } from './platform/wechat/navigation'
+import { speedTestHome } from './platform/wechat/speed-test-runtime'
+
+onHide(speedTestHome.onAppHide)
 
 defineAppJson({
   pages: autoRoutes.pages,
