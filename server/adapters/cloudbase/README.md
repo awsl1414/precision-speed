@@ -1,39 +1,46 @@
-# `precision_business` 云函数
+# CloudBase 本地交付与管理员验收
 
-事件入口处理微信会话、纯文字社区、作者查询、公开话题、举报和排行 V1。微信会话和社区的数据库、审核配置见下文。 [举报 CloudBase 接入](business/moderation-integration.md) · [排行 CloudBase 接入](business/ranking-integration.md) · [微信云开发业务交付 ADR](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md)
+三个函数分别处理微信业务调用、审核回调与读图，以及社区配图审核和清理。交付以同一提交构建的三个 ZIP 和校验摘要为单位。 [微信云开发业务交付 ADR](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md)
 
 ## 本地构建
 
-在已安装根项目依赖的 macOS 或 Linux 工作区执行。构建使用项目的 Node 26、Vite、npm 11 和系统 `zip`。函数的运行目标为 Node.js 24.11。
+在 macOS 或 Linux 上按根项目约定安装锁定的构建依赖，再用实际的 Node.js **24.11.1** 和同套发行版的 npm 11 运行以下命令。准备系统 `zip` 和 `unzip`，并显式填写管理员确认的公开 AppID、环境 ID 和地域。`--out` 的上级目录须已存在，每次使用新的输出目录。
 
 ```sh
-node --test tests/cloud-identity/*.test.ts
-node server/adapters/cloudbase/business/build.mjs
-unzip -tq server/adapters/cloudbase/dist/precision_business.zip
+mkdir -p .tmp
+/path/to/node-v24.11.1/bin/node server/adapters/cloudbase/release.mjs \
+  --app-id "$TARGET_APP_ID" --env-id "$TARGET_ENV_ID" --region "$TARGET_REGION" \
+  --out .tmp/cloud-release
 ```
 
-构建生成 `dist/precision_business/` 和 `dist/precision_business.zip`。ZIP 根目录包含 CommonJS `index.js`（导出 `main`）、独立清单和锁文件，以及 `npm ci` 安装的生产依赖。应用代码由 Vite 从现有 TypeScript 模块打包，SDK 由函数自己的锁文件固定为 `wx-server-sdk` 4.0.2。构建只从 npm 公共 registry 安装锁定版本，跳过依赖安装脚本。
+交付目录包含 `precision_business.zip`、`precision_media_http.zip`、`precision_maintenance.zip` 和解包后的 `functions/`。构建从 npm 公共 registry 安装各函数锁定的 Linux x64 glibc 生产依赖，跳过安装脚本。预检解包并核对锁文件、版本和实际入口，检查 HTTP ZIP 根部 `scf_bootstrap` 的 `0755` 权限、LF 换行和启动命令，以及维护 ZIP 中 Sharp 和 libvips 的 Linux x64 glibc 二进制。`preflight.json` 记录本地 Node 版本、包体积、ZIP 与锁文件的 SHA-256、依赖与原生包版本。收到交付时可用 `shasum -a 256 *.zip` 对照摘要。
+
+`cloudbaserc.example.json` 声明目标 `envId`、`region`、相对的 `functionRoot` 和三项函数设置。`function-env.example.json` 按实际入口列出环境变量。`null` 表示保持未配置，或在获准启用相应能力后由管理员在官方控制台填写。构建只消费命令上的公开目标字段，不读取环境变量模板或现有云配置。交付样例默认保留空触发器、空网关路由和关闭配图的配置，仓库内已有的 [CloudBase 项目配置](cloudbaserc.json) 继续供原业务工位使用。 [CloudBase CLI 配置](https://docs.cloudbase.net/en/cli-v1/config) · [函数字段与环境变量更新规则](https://docs.cloudbase.net/en/cli-v1/functions/configs)
+
+本地预检范围为包体、依赖、入口和原生文件格式。锁定 SDK 的传输替身、Web 环回启动、维护入口及净化子进程的本地验证分别见 [业务包冒烟](business/media-integration.md#本地验证)、[Web 包冒烟](media-http/README.md#构建与本地验收) 和 [维护包冒烟](media-maintenance/execution.md#本地验收与打包)。运行状态、权限、回调和兼容性由隔离环境验收确认。
 
 ## 函数设置
 
-环境管理员先确认发布主体为 `wx4019422773c0513e`、环境为 `cloud1-d4glydpw2e4d6678f`，核对小程序绑定、环境区域与数据库额度，并在控制台确认后端为 V1（`scf`）且可选 `Nodejs24.11`。[CloudBase 后端类型](https://docs.cloudbase.net/cloud-function/v2) · [CloudBase 函数配置](https://docs.cloudbase.net/cli-v1/functions/configs)
+环境管理员先核对正式小程序 AppID `wx4019422773c0513e`、已登记的 CloudBase 环境 `cloud1-d4glydpw2e4d6678f`、小程序绑定、环境地域和额度。先指定隔离验收目标，核实后端为 V1（`scf`）且可选 `Nodejs24.11`。小程序构建的 `VITE_PRECISION_CLOUD_ENV`、DevTools 项目设置及三函数的预期 AppID、环境须对应同一目标。旧测试号只用于本地契约验证。 [CloudBase 后端版本](https://docs.cloudbase.net/cloud-function/v2) · [云交付目标](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md#部署和管理员手动清单)
 
-| 字段                 | 值                                                             |
-| -------------------- | -------------------------------------------------------------- |
-| `envId`              | `cloud1-d4glydpw2e4d6678f`                                     |
-| `functionRoot`       | `./dist`，相对 [cloudbaserc.json](./cloudbaserc.json)          |
-| 名称、类型、入口     | `precision_business`、`Event`、`index.main`                    |
-| 运行时、内存、超时   | `Nodejs24.11`、256 MB、30 秒                                   |
-| 依赖安装、触发器     | `installDependency: false`。微信云调用触发，定时触发器列表为空 |
-| `PRECISION_WX_APPID` | `wx4019422773c0513e`                                           |
-| `CLOUDBASE_ENV`      | `cloud1-d4glydpw2e4d6678f`                                     |
-| `ALLOW_WX_DEVTOOLS`  | 发布环境使用 `false`。独立验收环境可显式设为 `true`            |
+| 包 | CloudBase CLI 类型 / SCF 入口 | 初始超时 / 内存 |
+| --- | --- | --- |
+| `precision_business.zip` | `Event` / `index.main` | 30 秒 / 256 MB |
+| `precision_media_http.zip` | `HTTP` / Web，`scf_bootstrap` 使用 `/var/lang/node24/bin/node`，监听 `0.0.0.0:9000` | 15 秒 / 256 MB |
+| `precision_maintenance.zip` | `Event` / `index.main`，隔离验收后由管理员配置定时触发 | 60 秒 / 1024 MB |
 
-授权部署者可在本目录使用 CloudBase CLI，以 COS 上传模式从 `dist/precision_business/` 发布本地依赖，或通过支持关闭依赖安装的授权上传入口提交 ZIP。记录所用 Git 提交和环境中的函数版本。保持 SDK 调用作为该函数的入口，公网网关路径留空。[CloudBase CLI 部署配置](https://docs.cloudbase.net/cli-v1/functions/deploy)
+管理员可经 V1 控制台上传 ZIP 并保留执行权限。若使用 CloudBase CLI 的 COS 上传方式，代码目录取交付的 `functions/<函数名>`，关闭在线安装依赖并验证重打包保留 `node_modules` 和 Web 启动权限。CLI 的 `zip` 模式上限为 1.5 MB，与 SCF 控制台直接上传限制不同。样例用于审核设置差异，环境变量、触发器、网关和角色逐项在控制台确认。CLI 的覆盖选项可替换配置及触发器，环境变量的覆盖规则也随 CLI 版本变化。 [CLI 部署方式](https://docs.cloudbase.net/cli-v1/functions/deploy) · [SCF 代码包上传](https://cloud.tencent.com/document/product/583/73923) · [SCF 启动文件](https://cloud.tencent.com/document/product/583/56126) · [运行时路径](https://docs.cloudbase.net/cloud-function/runtime-support)
 
-ADR 的公开 AppID 配置 `WX_APPID` 在函数中以 `PRECISION_WX_APPID` 注入。`wx-server-sdk` 可能从宿主的 `WX_APPID` 读取当前调用 AppID，预期 AppID 需要独立的配置来源。[微信服务端 SDK](https://www.npmjs.com/package/wx-server-sdk/v/4.0.2)
+业务入口将预期 AppID 注入 `PRECISION_WX_APPID`，因为 `wx-server-sdk` 可能通过宿主的 `WX_APPID` 读取当前调用 AppID。HTTP 和维护入口使用 `WX_APPID`，三者同用 `CLOUDBASE_ENV`。发布环境用 `ALLOW_WX_DEVTOOLS=false`。隔离验收环境可显式放行 DevTools，真机仍按微信直达来源验收。 [微信服务端 SDK](https://www.npmjs.com/package/wx-server-sdk/v/4.0.2)
 
-密钥持有人在函数的服务端环境变量中注入 `IDENTITY_HASH_KEY`，值为 32 个随机字节的无填充 base64url 编码。环境变量变更后确认函数版本使用预期的密钥配置。使用稳定密钥，并在变更前规划用户键迁移，因为密钥变更会改变既有用户键和会话绑定。应用、构建和部署配置文件中只使用表中的公开参数。V1 运行身份使用平台自动下发的临时凭证，管理员需确认该身份对本环境集合的访问权限。[函数环境变量](https://docs.cloudbase.net/cloud-function/function-configuration/env) · [CloudBase 后端类型](https://docs.cloudbase.net/cloud-function/v2)
+## 管理员手动交付
+
+1. **记录隔离目标及恢复点。** 保存 Git 提交、三项包摘要、目标 AppID 和环境、当前可回退版本及各资源设置。核对版本真正生效的运行配置，保留原项目和现有权限。数据库集合、客户端拒绝读写规则与索引按各自维护入口配置。 [身份与文字社区](#集合和权限) · [排行](business/ranking-integration.md#集合与索引) · [举报](business/moderation-integration.md#集合权限与索引) · [作者](business/community-author-integration.md#部署索引和验收) · [话题](business/topic-integration.md#集合索引与验证) · [媒体](business/media-integration.md#集合和索引) · [审核工作](media-maintenance/README.md#扫描和权限) · [回调收件](media-http/README.md#管理员配置)
+2. **配好独占私有桶和运行角色。** 使用同地域、仅本环境和 AppID 使用的独占 COS 桶，保持私有 ACL、未启用版本控制，按 COS 接入配置 staging 生命周期和微信上传合法域名。业务事件角色签发表单、读取并条件封存暂存对象。维护事件角色处理所需前缀和数据库记录，只可扮演指定审核角色，审核角色只读净化大图。HTTP 使用独立最小权限 CAM 凭据，读授权和当前业务状态、写验签收件箱，COS 仅能读净化前缀。仅 `precision_business` 可由小程序 SDK 调用。 [COS 桶、角色与 STS](media-cos/README.md#桶与权限) · [审核角色](media-cos/README.md#图片审核签发) · [维护配置](media-maintenance/execution.md#目标配置) · [HTTP CAM 权限](media-http/README.md#管理员配置) · [函数调用规则](#集合和权限)
+3. **在官方控制台注入密钥。** 密钥持有人在微信官方后台取得应用密钥，业务与维护的 `WX_APP_SECRET` 仅经官方云控制台的各自函数环境变量注入。`IDENTITY_HASH_KEY` 使用稳定的 32 个随机字节作无填充 base64url 编码，变更前计划用户键和会话迁移。业务游标密钥及 HTTP 专用 CAM 密钥、回调 Token 和 EncodingAESKey 按对应函数在控制台分别注入。环境模板、公网客户端、构建产物和交付记录只携带公开配置或脱敏结果。对业务、维护的微信审核配置固定公网出口 IP、微信接口白名单、实际凭据刷新与额度。 [函数环境变量](https://docs.cloudbase.net/cloud-function/function-configuration/env) · [微信审核接入](#纯文字社区-v1) · [HTTP 回调配置](media-http/README.md#管理员配置)
+4. **接通媒体 HTTPS 和消息推送。** `llz.asia` 仅为已备案的媒体网关候选父域。子域、DNS 和证书由管理员确认后使用。把同一正式 HTTPS 源用于业务签发、HTTP、维护配置与小程序的 `VITE_PRECISION_COMMUNITY_IMAGE_ORIGIN`。在网关仅挂载 `/wechat/message`（GET、POST）和 `/v1/community/image/{imageId}/{variant}`（GET），保留原路径、查询串及请求体或授权头，关闭共享缓存、改写及重定向。微信后台登记独立 COS 桶为 `uploadFile` 合法域名、媒体网关为 `downloadFile` 合法域名，并将消息推送设为 `<MEDIA_ORIGIN>/wechat/message`、安全模式、JSON。以真实微信 GET 和媒体审核 V2 POST 完成验收，核对隐私说明、相册和拍照权限、内容安全及留存范围。 [HTTPS 与回调操作](media-http/README.md#管理员配置) · [上传域名](media-cos/README.md#桶与权限) · [微信消息推送](https://developers.weixin.qq.com/miniprogram/dev/framework/server-ability/message-push.html)
+5. **先隔离真机验收，再批准正式开放。** 用正式 AppID 的试验版与两微信账号在真实 iOS 和 Android 设备开启域名校验，记录系统、微信、基础库、renderer、试验版和对应函数版本。覆盖游客和登录换号、角色撤销、文字和九图发布与修订、真实上传与回调（含乱序、重投）、缩略图和大图、删帖和下架即时拒绝、过期对象清理和维护故障重跑。隔离目标核对真实 SCF 临时凭据、Sharp 原生冷启动、两图并发资源和库表索引、回滚与负权限。管理员核对部署代码、角色、菜单或小程序配置、网关和三函数实际配置一致后授权启用配图与正式定时触发。维护频率使用 ADR 的 `0 */1 * * * * *`，超时调整须同步维护预算与两种租约。 [联动验收矩阵](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md#验证与交付矩阵) · [配图联动验收](../../../openspec/changes/add-community-post-images/tasks.md#3-联动验收) · [维护验收](media-maintenance/execution.md#目标配置)
+6. **保留空测速登记。** `precision-speed-empty-v1` 是当前成绩登记，客户端正式测速节点继续留空。第三方测速由用户设备直连获准节点，禁止自建测速服务、通过媒体网关转发测速或把 COS 当测速节点。首个节点和档位沿用现有运营方许可、域名登记、小样本与全轮试验以及 iOS、Android 的发布签收流程。 [测速真机准入](../../../src/platform/speed-test/README.md#31-首次受限联调) · [成绩登记](business/ranking-integration.md#发布登记和配置)
 
 ## 集合和权限
 
@@ -80,7 +87,7 @@ ADR 的公开 AppID 配置 `WX_APPID` 在函数中以 `PRECISION_WX_APPID` 注�
 
 基线和更新后的函数 ZIP 均通过真实依赖安装、Vite 构建和 ZIP 完整性检查。使用禁网的 Node.js 24.11.1 加载解包后的 CommonJS 入口，替换最外层 HTTP 传输，以合成环境变量和响应验证 SDK 读取上下文、动态环境、临时凭证签名、缺失文档返回 `null`、单条插入与更新、事务提交和冲突回滚重试。两版的数据库动作序列和会话毫秒值的 EJSON 编码一致，Axios 元数据读取也通过内存适配器验证。现有服务端和客户端身份用例在禁网环境中通过 25 项。
 
-在仓库根目录运行以下命令复查，基线审计预期退出码为 1。已缓存锁定依赖时可为构建设置 `npm_config_offline=true`。身份用例使用 Node.js 24.11.1，构建使用本地构建一节的 Node 26。
+在仓库根目录运行以下命令复查，基线审计预期退出码为 1。已缓存锁定依赖时可为单独的业务包构建设置 `npm_config_offline=true`。构建和身份用例均使用实际 Node.js 24.11.1。
 
 ```sh
 runtime=server/adapters/cloudbase/business/runtime
@@ -90,7 +97,7 @@ for file in package.json package-lock.json; do
 done
 (cd "$baseline" && npm audit --omit=dev --json --registry=https://registry.npmjs.org)
 (cd "$runtime" && npm audit --omit=dev --json --registry=https://registry.npmjs.org)
-node server/adapters/cloudbase/business/build.mjs
+node24 server/adapters/cloudbase/business/build.mjs
 unzip -tq server/adapters/cloudbase/dist/precision_business.zip
 npm --prefix server/adapters/cloudbase/dist/precision_business ls --omit=dev \
   wx-server-sdk @cloudbase/node-sdk @cloudbase/database axios bson lodash.set lodash.unset
