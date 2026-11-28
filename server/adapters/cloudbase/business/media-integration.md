@@ -6,12 +6,12 @@
 
 集合使用内置唯一 `_id`。以下组合索引均为升序普通索引。为表中集合以及 `posts`、`sessions`、`maintainers`、`reports`、`report_cases` 应用小程序客户端规则 `{"read":false,"write":false}`。 [CloudBase 索引管理](https://docs.cloudbase.net/database/data-index) · [CloudBase 数据库安全规则](https://docs.cloudbase.net/database/security-rules)
 
-| 集合 | 主键和字段 | 清理索引 |
-| --- | --- | --- |
+| 集合            | 主键和字段                                                                                                                                                                                                                          | 清理索引                                                                            |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | `media_uploads` | 单槽位用 `(ownerId,draftId,localImageId)` 的域分隔摘要，保存 `imageId`、`state`、`stagingKey`、`uploadUntilMs` 和 `cleanupAtMs`。草稿索引用 `(ownerId,draftId)` 的独立域摘要，按序保存最多九个 `localImageId`。空草稿移除索引文档。 | `(state,cleanupAtMs,_id)`。资产到期、取消或绑定时，同事务退役槽位并从草稿索引移除。 |
-| `media_assets` | `_id` 为 `imageId`。保留所有者、草稿、本地图片 ID 和当前状态所需的字段，包括封存、净化变体、版本绑定或退役原因。绑定状态使用 `cleanupAtMs:null`。 | `(state,cleanupAtMs,_id)` |
-| `media_objects` | `_id` 为 `(environmentId,key)` 的域分隔摘要，保存环境、准确键、对象类型、可领取状态、清理时刻及适用的读写和清理租约。 | `(environmentId,state,cleanupAtMs,_id)` |
-| `image_grants` | `_id` 为随机凭证的 SHA-256 摘要。记录到期时刻、帖子版本、有序图片 ID、变体和视图。本人及举报视图记录业务会话摘要和使用者，举报视图额外记录举报 ID。 | `(expiresAtMs,_id)` |
+| `media_assets`  | `_id` 为 `imageId`。保留所有者、草稿、本地图片 ID 和当前状态所需的字段，包括封存、净化变体、版本绑定或退役原因。绑定状态使用 `cleanupAtMs:null`。                                                                                   | `(state,cleanupAtMs,_id)`                                                           |
+| `media_objects` | `_id` 为 `(environmentId,key)` 的域分隔摘要，保存环境、准确键、对象类型、可领取状态、清理时刻及适用的读写和清理租约。                                                                                                               | `(environmentId,state,cleanupAtMs,_id)`                                             |
+| `image_grants`  | `_id` 为随机凭证的 SHA-256 摘要。记录到期时刻、帖子版本、有序图片 ID、变体和视图。本人及举报视图记录业务会话摘要和使用者，举报视图额外记录举报 ID。                                                                                 | `(expiresAtMs,_id)`                                                                 |
 
 业务运行身份读写上述媒体集合，读帖子、会话、维护角色和举报证明。定时运行身份按工作职责读写媒体资产和对象登记、删除到期记录、读取帖子及案件证明。HTTP 读图身份只需读取 `image_grants`、`media_assets`、`media_objects`、`posts`、`sessions`、`maintainers`、`reports` 和 `report_cases`，以及完成只读事务所需的权限。HTTP 验签入口的收件箱写权限和 COS 净化前缀读取权限按云交付契约单独配置。 [部署与权限要求](../../../../openspec/changes/add-mini-program-experience/cloud-delivery.md#部署和管理员手动清单)
 
