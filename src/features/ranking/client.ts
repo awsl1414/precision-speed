@@ -52,7 +52,7 @@ export function createRankingClient(cloud: RankingCloudPort, now: () => number =
   }
 
   async function list(input: RankListInput = {}, sessionToken?: string): Promise<RankingClientResult<'ranking.list'>> {
-    const { cursor, limit, checkRecordIds } = input
+    const { cursor, limit, checkRecordIds, includeMineRevision } = input
     if (cursor !== undefined && !isCursor(cursor)) {
       return invalidInput('CURSOR_INVALID', 'cursor')
     }
@@ -65,6 +65,9 @@ export function createRankingClient(cloud: RankingCloudPort, now: () => number =
     if (sessionToken !== undefined && !isId(sessionToken)) {
       return invalidInput('AUTH_REQUIRED', 'sessionToken')
     }
+    if (includeMineRevision !== undefined && (includeMineRevision !== true || sessionToken === undefined)) {
+      return invalidInput('BAD_REQUEST', 'includeMineRevision')
+    }
     const checked = checkRecordIds ? [...new Set(checkRecordIds)] : []
     const request: RankingRequestV1<'ranking.list'> = {
       v: 1,
@@ -73,14 +76,24 @@ export function createRankingClient(cloud: RankingCloudPort, now: () => number =
         ...(cursor === undefined ? {} : { cursor }),
         ...(limit === undefined ? {} : { limit }),
         ...(checked.length ? { checkRecordIds: checked } : {}),
+        ...(includeMineRevision ? { includeMineRevision } : {}),
       },
       ...(sessionToken === undefined ? {} : { sessionToken }),
     }
-    return call(request, (data): data is RankListData =>
-      isRankListData(data) && data.items.length <= (limit ?? 20)
-      && (cursor === undefined || data.nextCursor !== cursor)
-      && (sessionToken !== undefined || data.items.every(item => item.mine === undefined))
-      && data.unavailableRecordIds.every(id => checked.includes(id)))
+    function validate(data: unknown, withRevision: boolean): data is RankListData {
+      return isRankListData(data) && data.items.length <= (limit ?? 20)
+        && (cursor === undefined || data.nextCursor !== cursor)
+        && (sessionToken !== undefined || data.items.every(item => item.mine === undefined))
+        && (withRevision || data.items.every(item => item.mineRevision === undefined))
+        && data.unavailableRecordIds.every(id => checked.includes(id))
+    }
+    const result = await call(request, (data): data is RankListData => validate(data, includeMineRevision === true))
+    if (includeMineRevision && !result.ok && result.error.code === 'BAD_REQUEST'
+      && result.error.issues?.some(issue => issue.field === 'input' && issue.reason === 'invalid_list_input')) {
+      const { includeMineRevision: _includeMineRevision, ...legacyInput } = request.input
+      return call({ ...request, input: legacyInput }, (data): data is RankListData => validate(data, false))
+    }
+    return result
   }
 
   async function compare(scoreReport: ScoreReportV1): Promise<RankingClientResult<'ranking.compare'>> {
@@ -148,7 +161,7 @@ export function createRankingClient(cloud: RankingCloudPort, now: () => number =
       sessionToken,
       mutation: { requestId: mutation.requestId, startedAtMs: mutation.startedAtMs },
     }, (data): data is RankingPublicationStatus =>
-      isRankStatusData(data) && data.state !== 'unpublished' && data.recordId === recordId)
+      isRankStatusData(data) && data.state !== 'unpublished' && data.recordId === recordId && data.revision >= expectedRevision)
   }
 
   return {

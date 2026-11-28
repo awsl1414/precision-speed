@@ -32,7 +32,7 @@ export function summarizeComparison(report: ScoreReportV1, basis: ComparisonBasi
 export function createRankingReads({ scope, catalog, store, cursorSigningKey }: RankingServiceOptions) {
   const cursorCodec = createRankCursor(scope, cursorSigningKey)
 
-  function listItem(record: RankRecord | undefined, ownerId: string | null, asOfMs: number, firstPageAsOfMs: number): RankListItem | null {
+  function listItem(record: RankRecord | undefined, ownerId: string | null, asOfMs: number, firstPageAsOfMs: number, includeMineRevision = false): RankListItem | null {
     if (record?.state !== 'published' || record.publishedAtMs > firstPageAsOfMs || !isInRankingWindow(record.score.finishedAtMs, asOfMs)) {
       return null
     }
@@ -46,16 +46,21 @@ export function createRankingReads({ scope, catalog, store, cursorSigningKey }: 
       nodeLabel: combination.nodeLabel,
       source: 'userShared',
       expiresAtMs: record.expiresAtMs,
-      ...(record.ownerId === ownerId ? { mine: true } : {}),
+      ...(record.ownerId === ownerId
+        ? { mine: true, ...(includeMineRevision ? { mineRevision: record.revision } : {}) }
+        : {}),
     }
   }
 
   return {
     async list(input: unknown, ownerId: string | null, asOfMs: number): Promise<RankingResult<RankListData>> {
-      if (!isInputObject(input) || !hasOnlyKeys(input, ['cursor', 'limit', 'checkRecordIds'])) {
+      if (!isInputObject(input) || !hasOnlyKeys(input, ['cursor', 'limit', 'checkRecordIds', 'includeMineRevision'])) {
         return failure('BAD_REQUEST', 'input', 'invalid_list_input')
       }
-      const { limit = 20, cursor, checkRecordIds = [] } = input
+      const { limit = 20, cursor, checkRecordIds = [], includeMineRevision } = input
+      if (Object.hasOwn(input, 'includeMineRevision') && includeMineRevision !== true) {
+        return failure('BAD_REQUEST', 'includeMineRevision', 'invalid_owner_projection')
+      }
       if (!isNonNegativeInteger(limit) || limit < 1 || limit > 50) {
         return failure('BAD_REQUEST', 'limit', 'invalid_limit')
       }
@@ -87,7 +92,7 @@ export function createRankingReads({ scope, catalog, store, cursorSigningKey }: 
           || record.publishedAtMs !== candidate.publishedAtMs || record.score.finishedAtMs !== candidate.finishedAtMs) {
           continue
         }
-        const item = listItem(record, ownerId, asOfMs, firstPageAsOfMs)
+        const item = listItem(record, ownerId, asOfMs, firstPageAsOfMs, includeMineRevision === true)
         if (item) {
           items.push(item)
           if (items.length === limit) {

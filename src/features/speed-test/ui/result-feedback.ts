@@ -15,6 +15,7 @@ export interface SpeedTestResultFeedback {
   readonly history?: 'saved' | 'failed'
   readonly comparison?: SpeedTestComparisonFeedback
   readonly canOpenPublicPreview?: boolean
+  readonly publicationAction?: 'publish' | 'withdraw'
 }
 
 export type SpeedTestConnectingStage = 'searching' | 'connecting'

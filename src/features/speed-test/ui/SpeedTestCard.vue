@@ -230,7 +230,7 @@ function startOrRetest() {
           class="speed-card__button speed-card__result-button"
           @tap="emit('open-public-preview', feedback.roundId)"
         >
-          公开成绩
+          {{ feedback.publicationAction === 'withdraw' ? '撤回公开' : '公开成绩' }}
         </button>
       </view>
       <text class="speed-card__result-note">结果反映当前设备到测速服务的连接。</text>

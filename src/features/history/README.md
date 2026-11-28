@@ -6,7 +6,7 @@
 
 微信适配层以一个键保存整份成绩列表，新增和淘汰在同一次同步写入完成。存储端口的 `read()` 用 `undefined` 表示缺少快照。读取错误和不识别的快照形状保留原数据并向调用方报告失败。有效快照中的损坏条目会被跳过。存储保留成绩提供的 `nodeId`、`nodeLabel`、`methodId`，缺少这三项的旧记录仍可回看和删除。同一 ID 的重复保存保留已存成绩，同一时间的新成绩优先。容量淘汰只影响本机历史。
 
-历史详情从 `runtime.ts` 使用 `rankingPublication` 和 `historyPublication`。前者以共用微信会话和已签收节点登记创建排行客户端，当前登记为空。公开和撤回的确认可复用于测速结果。
+历史详情从 `runtime.ts` 使用 `rankingPublication` 和 `historyPublication`。结果页与历史详情共享排行客户端、发布日志、服务时钟、确认状态机和微信会话。发布清单未匹配已签收登记时，未登记成绩仍可在本机查看。
 
 - `getSnapshot(record)` 提供当前公开状态、待核对标记、准入状态和公开字段预览。页面进入时可以刷新已有会话和公开状态。
 - 打开预览时调用 `createConfirmation(record, 'publish-score', { resultSaved })` 或 `createConfirmation(record, 'withdraw-score')`。用户明确确认后才调用该实例的 `confirm()`。

@@ -360,7 +360,7 @@ it('缺少已签收的登记时保留本机成绩，满 168 小时退出对比',
   await result.refreshComparison()
   assert.equal(result.getSnapshot().comparison.status, 'empty')
   assert.equal(runtime.resultEligibility(record), 'unavailable')
-  assert.equal(runtime.getOwnershipActions(), undefined)
+  assert.equal(runtime.page.getWithdrawalSession(item()), undefined)
   assert.equal(pending(), 0)
 
   registerRankingScoreCatalog({
@@ -376,6 +376,35 @@ it('缺少已签收的登记时保留本机成绩，满 168 小时退出对比',
   setNow(record.completedAt + RANKING_WINDOW_MS)
   assert.equal(result.getSnapshot().comparison.status, 'empty')
   assert.equal(runtime.resultEligibility(record), 'expired')
+})
+
+it('撤回入口只使用当前会话列表中的本人记录版本', async () => {
+  let token: string | undefined = TOKEN
+  const { ranking, setNow, take } = setupPage([], { readSessionToken: () => token, includeMineRevision: true })
+  const owned = { ...item(), mine: true, mineRevision: 3 } as const
+  const refresh = ranking.refreshList()
+  const first = take()
+  assert.deepEqual(first.request.input, { includeMineRevision: true })
+  first.succeed(page([owned, item(SECOND_ID)]))
+  await refresh
+  assert.equal(ranking.getWithdrawalSession(owned), TOKEN)
+  assert.equal(ranking.getWithdrawalSession({ ...owned, mineRevision: 1 }), undefined)
+  assert.equal(ranking.getWithdrawalSession(item(SECOND_ID)), undefined)
+
+  token = 'new-token'
+  assert.equal(ranking.getWithdrawalSession(owned), undefined)
+  const [old] = ranking.getSnapshot().list.items
+  assert.equal(old.mine, undefined)
+  assert.equal(old.mineRevision, undefined)
+
+  const updated = { ...owned, mineRevision: 5 }
+  const replaced = ranking.refreshList()
+  take().succeed(page([updated]))
+  await replaced
+  assert.equal(ranking.getWithdrawalSession(owned), undefined)
+  assert.equal(ranking.getWithdrawalSession(updated), token)
+  setNow(owned.expiresAtMs)
+  assert.equal(ranking.getWithdrawalSession(updated), undefined)
 })
 
 it('公开列表按查看者单位和日历边界格式化', () => {

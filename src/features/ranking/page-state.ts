@@ -54,6 +54,7 @@ interface RankingPageOptions {
   readonly history: Pick<ReturnType<typeof createSpeedHistory>, 'list'>
   readonly catalog: RankingScoreCatalog
   readonly readSessionToken?: () => string | undefined
+  readonly includeMineRevision?: boolean
   readonly schedule?: SpeedTestClock['schedule']
 }
 
@@ -73,7 +74,7 @@ function mergePage(existing: readonly RankListItem[], page: readonly RankListIte
   })
 }
 
-export function createRankingPageState({ client, history, catalog, readSessionToken = () => undefined, schedule }: RankingPageOptions) {
+export function createRankingPageState({ client, history, catalog, readSessionToken = () => undefined, includeMineRevision = false, schedule }: RankingPageOptions) {
   const listeners = new Set<(snapshot: RankingPageSnapshot) => void>()
   const publicationStatuses = new Map<string, Exclude<RankingPublicationStatus, { state: 'unpublished' }>>()
   let list: RankingListState = { items: [], nextCursor: null, updatedAtMs: null, activity: null, failure: null }
@@ -98,7 +99,7 @@ export function createRankingPageState({ client, history, catalog, readSessionTo
     if (readSessionToken() === listSessionToken) {
       return { list, comparison }
     }
-    const items = list.items.map(({ mine: _mine, ...item }) => item)
+    const items = list.items.map(({ mine: _mine, mineRevision: _mineRevision, ...item }) => item)
     return { list: { ...list, items, nextCursor: null }, comparison }
   }
 
@@ -153,7 +154,8 @@ export function createRankingPageState({ client, history, catalog, readSessionTo
     list = { ...list, activity, failure: null }
     notify()
     try {
-      const requests = [client.list(cursor ? { cursor, checkRecordIds: checkedIds.slice(0, MAX_CHECK_RECORD_IDS) } : {}, request.sessionToken)]
+      const projection = includeMineRevision && request.sessionToken ? { includeMineRevision: true } as const : {}
+      const requests = [client.list(cursor ? { ...projection, cursor, checkRecordIds: checkedIds.slice(0, MAX_CHECK_RECORD_IDS) } : projection, request.sessionToken)]
       if (cursor) {
         for (let start = MAX_CHECK_RECORD_IDS; start < checkedIds.length; start += MAX_CHECK_RECORD_IDS) {
           requests.push(client.list({ cursor, limit: 1, checkRecordIds: checkedIds.slice(start, start + MAX_CHECK_RECORD_IDS) }, request.sessionToken))
@@ -167,7 +169,7 @@ export function createRankingPageState({ client, history, catalog, readSessionTo
         cursor = null
         list = { ...list, activity: 'refresh' }
         notify()
-        pages = [await client.list({}, request.sessionToken)]
+        pages = [await client.list(projection, request.sessionToken)]
         if (!isCurrent(request)) {
           return
         }
@@ -275,6 +277,15 @@ export function createRankingPageState({ client, history, catalog, readSessionTo
 
   return {
     getSnapshot,
+    getWithdrawalSession(item: Readonly<RankListItem>) {
+      const token = readSessionToken()
+      sweepExpired()
+      if (token && token === listSessionToken && item.mine && item.mineRevision !== undefined
+        && list.items.some(current => current.recordId === item.recordId
+          && current.mineRevision === item.mineRevision && current.expiresAtMs === item.expiresAtMs)) {
+        return token
+      }
+    },
     subscribe,
     async refresh(): Promise<void> {
       const needsClock = client.getClockOffsetMs() === null

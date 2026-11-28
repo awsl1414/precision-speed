@@ -1,40 +1,13 @@
 import type { SpeedHistoryRecord } from '../history/index.ts'
-import type { RankingPublicationStatus, RankingScoreCatalog, RankListItem } from './index.ts'
 import { createRankingPageState, RANKING_WINDOW_MS, toScoreReport } from './index.ts'
 
 type PageOptions = Parameters<typeof createRankingPageState>[0]
-export interface RankingOwnershipActions {
-  canOpenResultPreview: (record: SpeedHistoryRecord) => boolean
-  openResultPreview: (record: SpeedHistoryRecord) => Promise<void>
-  openListWithdrawal: (item: Readonly<RankListItem>) => Promise<RankingPublicationStatus | undefined>
-}
 
-export function createRankingRuntime({
-  client,
-  history,
-  catalog,
-  readSessionToken,
-  schedule,
-}: Omit<PageOptions, 'catalog'> & { catalog: RankingScoreCatalog }) {
-  let ownership: RankingOwnershipActions | undefined
-  const ownershipListeners = new Set<(actions: RankingOwnershipActions) => void>()
-  const page = createRankingPageState({ client, history, catalog, readSessionToken, schedule })
+export function createRankingRuntime(options: PageOptions) {
+  const { client, catalog, schedule } = options
 
   return {
-    page,
-    getOwnershipActions: () => ownership,
-    registerOwnershipActions(actions: RankingOwnershipActions) {
-      ownership = actions
-      for (const listener of ownershipListeners) {
-        listener(actions)
-      }
-    },
-    subscribeOwnership(listener: (actions: RankingOwnershipActions) => void) {
-      ownershipListeners.add(listener)
-      return () => {
-        ownershipListeners.delete(listener)
-      }
-    },
+    page: createRankingPageState(options),
     resultEligibility(record: SpeedHistoryRecord) {
       const report = toScoreReport(record, catalog)
       const now = client.serverNowMs()

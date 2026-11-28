@@ -8,7 +8,8 @@ export interface RankingScope {
   readonly environmentId: string
 }
 
-export type ScoreNetworkType = 'wifi' | '2g' | '3g' | '4g' | '5g' | 'unknown'
+export const scoreNetworkTypes = ['wifi', '2g', '3g', '4g', '5g', 'unknown'] as const
+export type ScoreNetworkType = (typeof scoreNetworkTypes)[number]
 
 export interface ScoreReportV1 extends ScoreProjection {
   readonly v: 1
@@ -35,6 +36,7 @@ export interface RankListItem extends ScoreProjection {
   source: 'userShared'
   expiresAtMs: number
   mine?: true
+  mineRevision?: number
 }
 
 export interface RankListData extends CloudPageV1<RankListItem> {
@@ -85,6 +87,10 @@ export function isId(value: unknown): value is string {
 
 export function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+export function isPositiveFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
 export function isInRankingWindow(finishedAtMs: number, asOfMs: number): boolean {

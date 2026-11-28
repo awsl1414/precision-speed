@@ -1,25 +1,14 @@
-import type { RankingResult, RankingScope, ScoreNetworkType, ScorePair, ScoreProjection, ScoreReportV1 } from './model.ts'
+import type { ScoreCatalog } from './catalog.ts'
+import type { RankingResult, RankingScope, ScoreNetworkType, ScoreProjection, ScoreReportV1 } from './model.ts'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { failure, hasOnlyKeys, isId, isInputObject, isNonNegativeInteger, rankingWindowMs } from './model.ts'
+import { failure, hasOnlyKeys, isId, isInputObject, isNonNegativeInteger, isPositiveFinite, rankingWindowMs, scoreNetworkTypes } from './model.ts'
 
-const networkTypes = new Set<unknown>(['wifi', '2g', '3g', '4g', '5g', 'unknown'] satisfies ScoreNetworkType[])
 const roundIdPattern = /^[\w-]{22}$/
 const scoreKeys = ['v', 'roundId', 'nodeId', 'methodId', 'finishedAtMs', 'downloadBps', 'uploadBps', 'latencyMs', 'networkType', 'deviceModel']
 
-export interface ScoreCombination extends ScorePair {
-  readonly nodeLabel: string
-  readonly acceptsReports: boolean
-  readonly networkTypes: readonly ScoreNetworkType[]
-  readonly maxDownloadBps: number
-  readonly maxUploadBps: number
-}
-
-export interface ScoreCatalog {
-  readonly revision: string
-  getCombination: (pair: ScorePair) => ScoreCombination | undefined
-  hasDeviceModel: (model: string) => boolean
-}
+export { createScoreCatalog } from './catalog.ts'
+export type { ScoreCatalog, ScoreCombination } from './catalog.ts'
 
 export interface ValidatedScoreReport {
   readonly report: ScoreReportV1
@@ -28,41 +17,7 @@ export interface ValidatedScoreReport {
 }
 
 function isNetworkType(value: unknown): value is ScoreNetworkType {
-  return networkTypes.has(value)
-}
-
-function isPositiveFinite(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
-}
-
-export function createScoreCatalog({ revision, combinations, deviceModels }: {
-  revision: string
-  combinations: readonly ScoreCombination[]
-  deviceModels: readonly string[]
-}): ScoreCatalog {
-  if (!isId(revision) || !deviceModels.every(isId)) {
-    throw new Error('成绩登记版本或设备型号配置无效')
-  }
-  const pairs = new Map<string, ScoreCombination>()
-  const labels = new Map<string, string>()
-  const models = new Set(deviceModels)
-  for (const entry of combinations) {
-    const key = JSON.stringify([entry.nodeId, entry.methodId])
-    const existingLabel = labels.get(entry.nodeId)
-    if (!isId(entry.nodeId) || !isId(entry.methodId) || !isId(entry.nodeLabel)
-      || (existingLabel !== undefined && existingLabel !== entry.nodeLabel) || pairs.has(key)
-      || typeof entry.acceptsReports !== 'boolean' || entry.networkTypes.length === 0 || !entry.networkTypes.every(isNetworkType)
-      || !isPositiveFinite(entry.maxDownloadBps) || !isPositiveFinite(entry.maxUploadBps)) {
-      throw new Error('测速节点与口径组合配置无效')
-    }
-    labels.set(entry.nodeId, entry.nodeLabel)
-    pairs.set(key, Object.freeze({ ...entry, networkTypes: Object.freeze([...entry.networkTypes]) }))
-  }
-  return Object.freeze({
-    revision,
-    getCombination: ({ nodeId, methodId }: ScorePair) => pairs.get(JSON.stringify([nodeId, methodId])),
-    hasDeviceModel: (model: string) => models.has(model),
-  })
+  return (scoreNetworkTypes as readonly unknown[]).includes(value)
 }
 
 export function isCanonicalRoundId(value: unknown): value is string {

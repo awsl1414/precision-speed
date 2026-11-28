@@ -63,12 +63,14 @@ export function isScoreReport(value: unknown): value is ScoreReportV1 {
 }
 
 function isListItem(value: unknown, asOfMs: number): value is RankListItem {
-  return hasFields(value, ['recordId', 'nodeLabel', 'source', 'expiresAtMs', ...projectionFields], ['deviceModel', 'mine'])
+  return hasFields(value, ['recordId', 'nodeLabel', 'source', 'expiresAtMs', ...projectionFields], ['deviceModel', 'mine', 'mineRevision'])
     && hasValidProjection(value)
     && isRecordId(value.recordId) && isId(value.nodeLabel) && value.source === 'userShared'
     && typeof value.finishedAtMs === 'number' && isInRankingWindow(value.finishedAtMs, asOfMs)
     && value.expiresAtMs === value.finishedAtMs + RANKING_WINDOW_MS
     && (!Object.getOwnPropertyDescriptor(value, 'mine') || value.mine === true)
+    && (!Object.getOwnPropertyDescriptor(value, 'mineRevision')
+      || (value.mine === true && isNonNegativeInteger(value.mineRevision) && value.mineRevision > 0))
 }
 
 export function isRankListData(value: unknown): value is RankListData {

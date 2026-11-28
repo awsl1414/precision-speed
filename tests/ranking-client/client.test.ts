@@ -79,6 +79,33 @@ it('五个 V1 操作共用注入的云端口，回执返回当前公开状态', 
   assert.deepEqual(toHistoryPublication(statuses[2], expiresAtMs), { status: 'expired', expiresAt: expiresAtMs })
 })
 
+it('只在旧服务拒绝本人投影参数后退回原 V1 列表', async () => {
+  const inputs: unknown[] = []
+  const cloud = createWechatCloud({ enabled: true, env: 'fixture' }, {
+    cloud: {
+      init() {},
+      async callFunction({ data }) {
+        inputs.push(data.input)
+        const projection = data.input as { includeMineRevision?: true }
+        return {
+          result: {
+            requestId: 'fixture',
+            serverTimeMs: NOW,
+            ...(projection.includeMineRevision
+              ? { ok: false, error: { code: 'BAD_REQUEST', retryable: false, issues: [{ field: 'input', reason: 'invalid_list_input' }] } }
+              : { ok: true, data: page([{ ...item(), mine: true }]) }),
+          },
+        }
+      },
+    },
+  })
+  const client = createRankingClient(cloud, () => NOW)
+  const result = await client.list({ limit: 10, includeMineRevision: true }, TOKEN)
+  assert.deepEqual(inputs, [{ limit: 10, includeMineRevision: true }, { limit: 10 }])
+  assert.ok(result.ok)
+  assert.equal(result.data.items[0].mineRevision, undefined)
+})
+
 it('丢弃超出契约、错配或泄露字段的成功回执', async () => {
   const sys = setupClient()
   const report = scoreReport()
@@ -86,6 +113,9 @@ it('丢弃超出契约、错配或泄露字段的成功回执', async () => {
   const cases = [
     [() => sys.client.list(), page([itemWithIp])],
     [() => sys.client.list(), page([{ ...item(), mine: true }])],
+    [() => sys.client.list({}, TOKEN), page([{ ...item(), mine: true, mineRevision: 3 }])],
+    [() => sys.client.list({ includeMineRevision: true }, TOKEN), page([{ ...item(), mineRevision: 3 }])],
+    [() => sys.client.list({ includeMineRevision: true }, TOKEN), page([{ ...item(), mine: true, mineRevision: 0 }])],
     [() => sys.client.list(), page([], { unavailableRecordIds: [RECORD_ID] })],
     [() => sys.client.list(), page([item(RECORD_ID, NOW - RANKING_WINDOW_MS)])],
     [() => sys.client.list({ cursor: 'page-2' }), page([], { nextCursor: 'page-2' })],

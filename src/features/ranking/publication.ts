@@ -1,7 +1,7 @@
-import type { ScoreReportV1 } from '../../../server/modules/ranking/model.ts'
+import type { RankListItem, ScoreReportV1 } from '../../../server/modules/ranking/model.ts'
 import type { CloudMutationV1 } from '../../../shared/cloud/index.ts'
 import type { HistoryPublication, SpeedHistoryRecord } from '../history/index.ts'
-import type { IdentityFailure, IdentityPrompt, IdentitySnapshot } from '../identity/index.ts'
+import type { EnsureSessionResult, IdentityFailure, IdentityPrompt, IdentitySnapshot } from '../identity/index.ts'
 import type { RankingClient } from './client.ts'
 import type { RankingPublicationStatus } from './contracts.ts'
 import type { RankingScoreCatalog } from './report.ts'
@@ -10,6 +10,7 @@ import { isCanonicalRoundId, isId, isNonNegativeInteger, isRankStatusData, isRec
 
 type Identity = ReturnType<typeof import('../identity/index.ts').createIdentityClient>
 type Action = 'publish-score' | 'withdraw-score' | 'delete-published-history'
+type SessionAction = Action | 'withdraw-ranking-score'
 type Intent = (
   | { action: 'publish', report: ScoreReportV1 }
   | { action: 'withdraw', recordId: string }
@@ -29,7 +30,8 @@ export interface RankingPublicationPreview {
 }
 
 export type PublicationConfirmationResult
-  = | { status: 'complete' | 'busy' | 'cancelled' | 'confirm-again' | 'unknown' }
+  = | { status: 'complete', publication?: RankingPublicationStatus }
+    | { status: 'busy' | 'cancelled' | 'confirm-again' | 'unknown' | 'stale' }
     | { status: 'invalid' | 'expired' | 'not-configured' }
     | { status: 'failed', error: IdentityFailure }
 
@@ -83,7 +85,9 @@ function restoreRounds(journal?: PublicationJournal): Map<string, RoundPublicati
 const unpublished = { state: 'unpublished', revision: 0 } as const
 const complete = { status: 'complete' } as const
 const unavailable = { status: 'failed', error: { code: 'UNAVAILABLE', retryable: true } } as const
+const sessionChanged = { status: 'failed', error: { code: 'AUTH_REQUIRED', retryable: true } } as const
 const notOwner = { status: 'failed', error: { code: 'NOT_FOUND', retryable: false } } as const
+const stale = { status: 'stale' } as const
 
 export function createRankingPublication({ client, identity, catalog, createRequestId, configured = true, journal }: {
   client: Pick<RankingClient, 'status' | 'publish' | 'withdraw' | 'serverNowMs'>
@@ -145,6 +149,10 @@ export function createRankingPublication({ client, identity, catalog, createRequ
     return { publication, eligibility, preview: candidate, unknown, expiresAtMs, asOfMs: now } as const
   }
 
+  function newMutation(): CloudMutationV1 {
+    return { requestId: createRequestId(), startedAtMs: client.serverNowMs() }
+  }
+
   async function verify(record: SpeedHistoryRecord, round: RoundPublication, sessionToken: string): Promise<PublicationConfirmationResult> {
     const result = await client.status(record.id, sessionToken)
     if (!result.ok) {
@@ -155,7 +163,7 @@ export function createRankingPublication({ client, identity, catalog, createRequ
     }
     const status = result.data
     if (identity.currentCredential()?.sessionToken !== sessionToken) {
-      return { status: 'failed', error: { code: 'AUTH_REQUIRED', retryable: true } }
+      return sessionChanged
     }
     if (status.state === 'unpublished' && round.verified.state !== 'unpublished') {
       return notOwner
@@ -229,10 +237,11 @@ export function createRankingPublication({ client, identity, catalog, createRequ
     return current
   }
 
-  function createConfirmation(record: SpeedHistoryRecord, action: Action, options: { resultSaved?: boolean, checkOnly?: boolean } = {}) {
-    const round = findRound(record)
+  function createFlow(action: SessionAction, key: string, perform: (flow: {
+    ensureSession: (options?: { resultSaved?: boolean }) => Promise<EnsureSessionResult>
+    isDisposed: () => boolean
+  }) => Promise<PublicationConfirmationResult>) {
     const owner = {}
-    let reviewedRevision = round.verified.revision
     let disposed = false
 
     function prompt(snapshot: IdentitySnapshot): IdentityPrompt | null {
@@ -245,161 +254,24 @@ export function createRankingPublication({ client, identity, catalog, createRequ
       }
     }
 
-    async function confirm(): Promise<PublicationConfirmationResult> {
-      return runExclusive(record.id, async () => {
-        if (disposed) {
-          return { status: 'cancelled' }
-        }
-        const publishing = action === 'publish-score'
-        const desired = publishing ? 'publish' : 'withdraw'
-        function finish(): PublicationConfirmationResult {
-          round.pending = undefined
-          persist()
-          return complete
-        }
-        function eligibility(): PublicationConfirmationResult | undefined {
-          const current = getSnapshot(record)
-          if (!publishing) {
-            return current.publication.status === 'expired' ? finish() : undefined
-          }
-          switch (current.eligibility) {
-            case 'ready': return undefined
-            case 'expired': return { status: 'expired' }
-            case 'not-configured': return { status: 'not-configured' }
-            default: return { status: 'invalid' }
-          }
-        }
-        if (!options.checkOnly) {
-          const blocked = eligibility()
-          if (blocked) {
-            return blocked
-          }
-        }
-        else if (record.completedAt + RANKING_WINDOW_MS <= client.serverNowMs()) {
-          return complete
-        }
-        if (!configured) {
-          return { status: 'not-configured' }
-        }
-        if (!isCanonicalRoundId(record.id) || record.id.startsWith('local-')) {
-          return { status: 'invalid' }
-        }
-        if (loginOwner || identity.getSnapshot().prompt) {
-          return { status: 'busy' }
-        }
-        loginOwner = owner
-        const session = await identity.ensureSession(action, options).finally(() => {
-          loginOwner = undefined
-        })
-        if (disposed) {
-          return { status: 'cancelled' }
-        }
-        if (session.status !== 'ready' && session.status !== 'confirm-again') {
-          return session
-        }
-        const credential = session.status === 'ready' ? session.credential : identity.currentCredential()
-        if (!credential) {
-          return unavailable
-        }
-        const checked = await verify(record, round, credential.sessionToken)
-        if (disposed) {
-          return { status: 'cancelled' }
-        }
-        if (checked.status !== 'complete') {
-          return round.pending?.unknown ? { status: 'unknown' } : checked
-        }
-        const verified = round.verified
-        if (options.checkOnly) {
-          return round.pending?.unknown && verified.state !== 'published' ? { status: 'unknown' } : complete
-        }
-        const reached = publishing ? verified.state === 'published' : verified.state === 'withdrawn' || verified.state === 'ended'
-        if (session.status === 'confirm-again' || (reviewedRevision !== verified.revision && !reached)) {
-          reviewedRevision = verified.revision
-          return publishing ? eligibility() ?? { status: 'confirm-again' } : { status: 'confirm-again' }
-        }
-        if (round.pending?.unknown && round.pending.action !== desired) {
-          return { status: 'unknown' }
-        }
-        if (reached) {
-          return finish()
-        }
-        const rechecked = eligibility()
-        if (rechecked) {
-          return rechecked
-        }
-        const candidate = preview(record)
-        const input = publishing && candidate
-          ? { action: 'publish', report: candidate.report } as const
-          : !publishing && verified.state === 'published'
-              ? { action: 'withdraw', recordId: verified.recordId } as const
-              : null
-        if (!input) {
-          return round.pending?.unknown ? { status: 'unknown' } : notOwner
-        }
-        const intent = round.pending?.action === desired
-          ? round.pending
-          : {
-              ...input,
-              revision: verified.revision,
-              mutation: { requestId: createRequestId(), startedAtMs: client.serverNowMs() },
-              unknown: false,
-            }
-        const previouslyUnknown = intent.unknown
-        intent.unknown = true
-        round.pending = intent
-        persist()
-        const result = intent.action === 'publish'
-          ? await client.publish(intent.report, intent.revision, credential.sessionToken, intent.mutation)
-          : await client.withdraw(intent.recordId, intent.revision, credential.sessionToken, intent.mutation)
-        if (result.ok) {
-          round.verified = result.data
-          if (intent.action === 'publish' ? result.data.state === 'published' : result.data.state !== 'published') {
-            return finish()
-          }
-          round.pending = undefined
-          persist()
-          reviewedRevision = result.data.revision
-          return eligibility() ?? { status: 'confirm-again' }
-        }
-        if (result.error.code === 'AUTH_REQUIRED') {
-          identity.invalidateSession(credential.sessionToken)
-        }
-        if (result.outcome === 'unknown') {
-          const checked = await verify(record, round, credential.sessionToken)
-          if (checked.status === 'complete') {
-            const status = getSnapshot(record).publication.status
-            if (intent.action === 'publish' ? status === 'published' : status === 'withdrawn' || status === 'expired') {
-              return finish()
-            }
-            if (round.pending !== intent) {
-              reviewedRevision = round.verified.revision
-              return { status: 'confirm-again' }
-            }
-          }
-          return { status: 'unknown' }
-        }
-        intent.unknown = previouslyUnknown
-        if (result.error.code === 'CONFLICT' || result.error.code === 'REQUEST_EXPIRED') {
-          const checked = await verify(record, round, credential.sessionToken)
-          if (checked.status === 'complete') {
-            round.pending = undefined
-            persist()
-            reviewedRevision = round.verified.revision
-            return eligibility() ?? { status: 'confirm-again' }
-          }
-          persist()
-          return intent.unknown ? { status: 'unknown' } : checked
-        }
-        if (!intent.unknown && !result.error.retryable && result.error.code !== 'AUTH_REQUIRED') {
-          round.pending = undefined
-        }
-        persist()
-        return result.kind === 'not-configured' ? { status: 'not-configured' } : { status: 'failed', error: result.error }
-      })
+    async function ensureSession(options?: { resultSaved?: boolean }): Promise<EnsureSessionResult> {
+      if (loginOwner || identity.getSnapshot().prompt) {
+        return { status: 'busy' }
+      }
+      loginOwner = owner
+      try {
+        const session = await identity.ensureSession(action, options)
+        return disposed ? { status: 'cancelled' } : session
+      }
+      finally {
+        loginOwner = undefined
+      }
     }
 
     return {
-      confirm,
+      confirm: (): Promise<PublicationConfirmationResult> => runExclusive(key, () => disposed
+        ? Promise.resolve({ status: 'cancelled' })
+        : perform({ ensureSession, isDisposed: () => disposed })),
       prompt,
       login: () => loginOwner === owner ? identity.login() : undefined,
       cancelLogin,
@@ -410,7 +282,222 @@ export function createRankingPublication({ client, identity, catalog, createRequ
     }
   }
 
-  return { getSnapshot, read, createConfirmation, withCheckedStatus }
+  function createConfirmation(record: SpeedHistoryRecord, action: Action, options: { resultSaved?: boolean, checkOnly?: boolean } = {}) {
+    const round = findRound(record)
+    let reviewedRevision = round.verified.revision
+    let reviewedSessionToken = identity.currentCredential()?.sessionToken
+
+    return createFlow(action, record.id, async ({ ensureSession, isDisposed }) => {
+      const publishing = action === 'publish-score'
+      const desired = publishing ? 'publish' : 'withdraw'
+      function finish(): PublicationConfirmationResult {
+        round.pending = undefined
+        persist()
+        return complete
+      }
+      function eligibility(): PublicationConfirmationResult | undefined {
+        const current = getSnapshot(record)
+        if (!publishing) {
+          return current.publication.status === 'expired' ? finish() : undefined
+        }
+        switch (current.eligibility) {
+          case 'ready': return undefined
+          case 'expired': return { status: 'expired' }
+          case 'not-configured': return { status: 'not-configured' }
+          default: return { status: 'invalid' }
+        }
+      }
+      if (!options.checkOnly) {
+        const blocked = eligibility()
+        if (blocked) {
+          return blocked
+        }
+      }
+      else if (record.completedAt + RANKING_WINDOW_MS <= client.serverNowMs()) {
+        return complete
+      }
+      if (!configured) {
+        return { status: 'not-configured' }
+      }
+      if (!isCanonicalRoundId(record.id) || record.id.startsWith('local-')) {
+        return { status: 'invalid' }
+      }
+      const session = await ensureSession(options)
+      if (session.status !== 'ready' && session.status !== 'confirm-again') {
+        return session
+      }
+      const credential = session.status === 'ready' ? session.credential : identity.currentCredential()
+      if (!credential) {
+        return unavailable
+      }
+      const checked = await verify(record, round, credential.sessionToken)
+      if (isDisposed()) {
+        return { status: 'cancelled' }
+      }
+      if (checked.status !== 'complete') {
+        return round.pending?.unknown ? { status: 'unknown' } : checked
+      }
+      if (identity.currentCredential()?.sessionToken !== credential.sessionToken) {
+        return sessionChanged
+      }
+      const verified = round.verified
+      if (options.checkOnly) {
+        return round.pending?.unknown && verified.state !== 'published' ? { status: 'unknown' } : complete
+      }
+      const reached = publishing ? verified.state === 'published' : verified.state === 'withdrawn' || verified.state === 'ended'
+      const needsSessionConfirmation = reviewedSessionToken !== credential.sessionToken
+      if (session.status === 'confirm-again' || needsSessionConfirmation || (reviewedRevision !== verified.revision && !reached)) {
+        reviewedRevision = verified.revision
+        reviewedSessionToken = credential.sessionToken
+        return publishing ? eligibility() ?? { status: 'confirm-again' } : { status: 'confirm-again' }
+      }
+      if (round.pending?.unknown && round.pending.action !== desired) {
+        return { status: 'unknown' }
+      }
+      if (reached) {
+        return finish()
+      }
+      const rechecked = eligibility()
+      if (rechecked) {
+        return rechecked
+      }
+      const candidate = preview(record)
+      const input = publishing && candidate
+        ? { action: 'publish', report: candidate.report } as const
+        : !publishing && verified.state === 'published'
+            ? { action: 'withdraw', recordId: verified.recordId } as const
+            : null
+      if (!input) {
+        return round.pending?.unknown ? { status: 'unknown' } : notOwner
+      }
+      const intent = round.pending?.action === desired
+        ? round.pending
+        : {
+            ...input,
+            revision: verified.revision,
+            mutation: newMutation(),
+            unknown: false,
+          }
+      const previouslyUnknown = intent.unknown
+      intent.unknown = true
+      round.pending = intent
+      persist()
+      const result = intent.action === 'publish'
+        ? await client.publish(intent.report, intent.revision, credential.sessionToken, intent.mutation)
+        : await client.withdraw(intent.recordId, intent.revision, credential.sessionToken, intent.mutation)
+      if (identity.currentCredential()?.sessionToken !== credential.sessionToken) {
+        return sessionChanged
+      }
+      if (result.ok) {
+        round.verified = result.data
+        if (intent.action === 'publish' ? result.data.state === 'published' : result.data.state !== 'published') {
+          return finish()
+        }
+        round.pending = undefined
+        persist()
+        reviewedRevision = result.data.revision
+        return eligibility() ?? { status: 'confirm-again' }
+      }
+      if (result.error.code === 'AUTH_REQUIRED') {
+        identity.invalidateSession(credential.sessionToken)
+      }
+      if (result.outcome === 'unknown') {
+        const checked = await verify(record, round, credential.sessionToken)
+        if (checked.status === 'complete') {
+          const status = getSnapshot(record).publication.status
+          if (intent.action === 'publish' ? status === 'published' : status === 'withdrawn' || status === 'expired') {
+            return finish()
+          }
+          if (round.pending !== intent) {
+            reviewedRevision = round.verified.revision
+            return { status: 'confirm-again' }
+          }
+        }
+        return { status: 'unknown' }
+      }
+      intent.unknown = previouslyUnknown
+      if (result.error.code === 'CONFLICT' || result.error.code === 'REQUEST_EXPIRED') {
+        const checked = await verify(record, round, credential.sessionToken)
+        if (checked.status === 'complete') {
+          round.pending = undefined
+          persist()
+          reviewedRevision = round.verified.revision
+          return eligibility() ?? { status: 'confirm-again' }
+        }
+        persist()
+        return intent.unknown ? { status: 'unknown' } : checked
+      }
+      if (!intent.unknown && !result.error.retryable && result.error.code !== 'AUTH_REQUIRED') {
+        round.pending = undefined
+      }
+      persist()
+      return result.kind === 'not-configured' ? { status: 'not-configured' } : { status: 'failed', error: result.error }
+    })
+  }
+
+  function createListWithdrawal(item: Readonly<RankListItem>, sessionToken: string) {
+    const { recordId, mineRevision, expiresAtMs } = item
+    if (!configured || !item.mine || mineRevision === undefined
+      || identity.currentCredential()?.sessionToken !== sessionToken) {
+      return
+    }
+    const local = [...rounds.values()].find(round => round.verified.state !== 'unpublished' && round.verified.recordId === recordId)
+    let mutation: CloudMutationV1 | undefined
+    let needsRefresh = false
+
+    return createFlow('withdraw-ranking-score', local?.roundId ?? recordId, async ({ ensureSession, isDisposed }) => {
+      if (needsRefresh || identity.currentCredential()?.sessionToken !== sessionToken) {
+        return stale
+      }
+      if (client.serverNowMs() >= expiresAtMs) {
+        return { status: 'expired' }
+      }
+      const session = await ensureSession()
+      if (session.status !== 'ready') {
+        return session.status === 'confirm-again' ? stale : session
+      }
+      if (isDisposed()) {
+        return { status: 'cancelled' }
+      }
+      if (session.credential.sessionToken !== sessionToken || identity.currentCredential()?.sessionToken !== sessionToken) {
+        return stale
+      }
+      if (client.serverNowMs() >= expiresAtMs) {
+        return { status: 'expired' }
+      }
+      mutation ??= newMutation()
+      const result = await client.withdraw(recordId, mineRevision, sessionToken, mutation)
+      if (identity.currentCredential()?.sessionToken !== sessionToken) {
+        return stale
+      }
+      if (!result.ok) {
+        if (result.error.code === 'AUTH_REQUIRED') {
+          identity.invalidateSession(sessionToken)
+        }
+        if (result.error.code === 'CONFLICT' || result.error.code === 'REQUEST_EXPIRED'
+          || result.error.code === 'AUTH_REQUIRED' || result.error.code === 'NOT_FOUND') {
+          needsRefresh = true
+          return stale
+        }
+        return result.outcome === 'unknown' ? { status: 'unknown' } : { status: 'failed', error: result.error }
+      }
+      const status = result.data
+      if (status.state === 'unpublished' || status.state === 'published' || status.expiresAtMs !== expiresAtMs) {
+        needsRefresh = true
+        return stale
+      }
+      if (local && local.verified.revision <= status.revision && local.verified.state !== 'ended') {
+        local.verified = status
+        if (local.pending && local.pending.revision < status.revision) {
+          local.pending = undefined
+        }
+        persist()
+      }
+      return { status: 'complete', publication: status }
+    })
+  }
+
+  return { getSnapshot, read, createConfirmation, createListWithdrawal, withCheckedStatus }
 }
 
 export type RankingPublication = ReturnType<typeof createRankingPublication>

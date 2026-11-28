@@ -12,7 +12,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createBusinessHandler } from '../../server/adapters/cloudbase/business/index.ts'
 import { createCloudbaseRankingService } from '../../server/adapters/cloudbase/business/ranking-assembly.ts'
-import { rankingReleases, selectRankingRelease } from '../../server/adapters/cloudbase/business/ranking-release.ts'
+import { buildRankingManifest, rankingReleases, readRankingReleaseCatalog, selectRankingRelease } from '../../server/adapters/cloudbase/business/ranking-release.ts'
 import { cloudbaseScoreClaimTransaction, createCloudbaseRankingStore } from '../../server/adapters/cloudbase/business/ranking-store.ts'
 import { openSampleRevision, prepareScoreClaim, rankingWindowMs, scoreKeyFor, validateScoreReport } from '../../server/modules/ranking/index.ts'
 import { alice, bob, guest, report, scope, startMs } from '../ranking/fixture.ts'
@@ -201,16 +201,31 @@ test('五项操作复用 V1 信封和领域校验，身份只取可信上下文'
   })
   const ownPage = assertData<RankListData>(await invoke(list({}, 'alice')))
   assert.equal(ownPage.items[0].mine, true)
+  assert.equal(ownPage.items[0].mineRevision, undefined)
+  const ownerProjection = assertData<RankListData>(await invoke(list({ includeMineRevision: true }, 'alice')))
+  assert.deepEqual(ownerProjection.items, [{ ...ownPage.items[0], mineRevision: 1 }])
+  assert.deepEqual(assertData<RankListData>(await invoke(list({ includeMineRevision: true }, 'bob'), bob)).items, [
+    Object.fromEntries(Object.entries(ownPage.items[0]).filter(([key]) => key !== 'mine')),
+  ])
   for (const token of [undefined, 'unknown', 'bob']) {
-    const { items } = assertData<RankListData>(await invoke({ ...list({}, token), OPENID: alice.openId }))
+    const { items } = assertData<RankListData>(await invoke({ ...list({ includeMineRevision: true }, token), OPENID: alice.openId }))
     assert.ok(!Object.hasOwn(items[0], 'mine'))
-    assert.ok(!JSON.stringify(items).includes('internal-owner'))
+    assert.ok(!Object.hasOwn(items[0], 'mineRevision'))
+    for (const field of ['roundId', 'ownerId', 'publicIp', 'localIp']) {
+      assert.ok(!Object.hasOwn(items[0], field))
+      assert.ok(!Object.hasOwn(ownerProjection.items[0], field))
+    }
   }
   assert.deepEqual(assertData(await invoke(status(scoreReport.roundId, 'bob'), bob)), { state: 'unpublished', revision: 0 })
   assertError(await invoke({ ...withdraw(recordId, 'other-owner'), sessionToken: 'bob' }, bob), 'NOT_FOUND')
   assert.equal(assertData<RankStatusData>(await invoke(status(scoreReport.roundId))).state, 'published')
   assert.deepEqual(fake.writes.find(({ collection }) => collection === 'rank_records')?.data.downloadBps, { $numberDouble: '1000' })
   assert.deepEqual(fake.writes.find(({ collection }) => collection === 'rank_records')?.data.latencyMs, { $numberDouble: '12.3456789' })
+  const remote = withdraw(recordId, 'cross-device', ownerProjection.items[0].mineRevision)
+  assert.equal(assertData<RankStatusData>(await invoke(remote)).state, 'withdrawn')
+  assert.equal(assertData<RankStatusData>(await invoke(publish(scoreReport, 'republish', 2))).revision, 3)
+  assertError(await invoke(withdraw(recordId, 'stale-confirmation', 1)), 'CONFLICT')
+  assert.equal(assertData<RankStatusData>(await invoke(status(scoreReport.roundId))).state, 'published')
 })
 
 test('发布导出从同一包内登记产生云端修订和 VITE 清单，无效修订不产生发布输入', () => {
@@ -223,7 +238,7 @@ test('发布导出从同一包内登记产生云端修订和 VITE 清单，无�
   assert.equal(result.stderr, '')
   assert.deepEqual(JSON.parse(result.stdout), {
     SCORE_CATALOG_REVISION: selected.catalog.revision,
-    VITE_PRECISION_SPEED_TEST_MANIFEST: JSON.stringify(selected.transportManifest),
+    VITE_PRECISION_SPEED_TEST_MANIFEST: JSON.stringify(buildRankingManifest(selected)),
   })
   for (const invalid of ['', release.revision, 'unregistered-private-value']) {
     const failed = run(invalid)
@@ -231,6 +246,16 @@ test('发布导出从同一包内登记产生云端修订和 VITE 清单，无�
     assert.equal(failed.stdout, '')
     assert.equal(failed.stderr, '排行发布登记无效或未收录\n')
   }
+})
+
+test('小程序只使用与发布清单匹配的已签收排行登记', () => {
+  const select = (revision: string) => selectRankingRelease(revision, [release])
+  const manifest = buildRankingManifest(select(release.revision))
+  const catalog = readRankingReleaseCatalog(JSON.stringify(manifest, null, 2), select)
+  assert.equal(catalog?.getCombination(score(1))?.acceptsReports, true)
+  assert.equal(readRankingReleaseCatalog(JSON.stringify(release.transportManifest), select), undefined)
+  assert.equal(readRankingReleaseCatalog(JSON.stringify({ ...manifest, nodes: [] }), select), undefined)
+  assert.equal(readRankingReleaseCatalog(JSON.stringify({ ...manifest, rankingRevision: 'unknown' }), select), undefined)
 })
 
 test('提交失败回滚配额、登记、记录、区间、版本和回执，结果未知时重放读当前状态', async () => {

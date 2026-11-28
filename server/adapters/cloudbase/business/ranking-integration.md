@@ -6,6 +6,8 @@
 
 [业务入口](index.ts)先核验 SDK 提供的微信上下文，再使用共用 V1 解码器校验信封。解码器接受字符串操作名，各业务路由按归属匹配操作并校验输入。排行成功响应沿用领域 DTO，请求号和服务时间由共用入口生成。
 
+`ranking.list` 可选传入 `includeMineRevision: true`。通过身份核验的记录所有者收到 `mine: true` 和 `mineRevision`，用于在另一台设备上确认 `ranking.withdraw` 的 `expectedRevision`。其余列表项省略本人字段。旧调用方省略参数时仍使用原 V1 响应。轮次 ID、内部所有者和 IP 均不进入查询投影。
+
 [CloudBase 装配](cloudbase.ts)在首个已通过入口核验的排行请求上读取发布配置，成功初始化后在实例内复用排行服务。身份、社区和排行共用延迟连接的 `database({ throwOnNotFound: false })`，排行与社区共用事务冲突重试。未知提交结果使用原 V1 `mutation` 重试，由回执返回当前状态。配置缺失或无效，以及 SDK 或存储异常，均以脱敏、可重试的 `UNAVAILABLE` 响应。排行配置异常仅影响排行操作。
 
 未来启用社区成绩附件时，在帖子版本写入的同一 SDK 事务调用 `cloudbaseScoreClaimTransaction(transaction)`，与 `validateScoreReport`、`prepareScoreClaim` 一起复用发布版本和 `score_claims`。重复报告保留第一次接受时间，附件可在独立于排行的生命周期内使用。
@@ -50,7 +52,7 @@
 )
 ```
 
-保存提交、修订和两个校验和。小程序接收清单 JSON，云函数使用包内登记解析排行口径。
+保存提交、修订和两个校验和。导出的清单 JSON 含 `rankingRevision`。小程序用它选择同一包内登记，并核对有效节点与口径是否一致。未匹配发布登记的测量结果只供本机查看。
 
 ## 集合与索引
 

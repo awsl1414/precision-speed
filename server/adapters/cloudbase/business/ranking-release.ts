@@ -1,6 +1,7 @@
-import type { ScoreCombination, ScoreNetworkType } from '../../../modules/ranking/index.ts'
+import type { ScoreCombination } from '../../../modules/ranking/catalog.ts'
+import type { ScoreNetworkType } from '../../../modules/ranking/model.ts'
 import { DEFAULT_SPEED_TEST_MANIFEST, readEnabledNodes } from '../../../../src/platform/speed-test/manifest.ts'
-import { createScoreCatalog } from '../../../modules/ranking/index.ts'
+import { createScoreCatalog } from '../../../modules/ranking/catalog.ts'
 
 interface RateBounds {
   readonly nodeId: string
@@ -68,4 +69,22 @@ export function selectRankingRelease(revision: string, releases = rankingRelease
     throw new Error('排行速率上限包含尚未签收的测速口径')
   }
   return { transportManifest, catalog: createScoreCatalog({ revision, combinations, deviceModels }) }
+}
+
+export function buildRankingManifest(release: ReturnType<typeof selectRankingRelease>) {
+  return { ...release.transportManifest as object, rankingRevision: release.catalog.revision }
+}
+
+export function readRankingReleaseCatalog(manifestJson: string | undefined, select = selectRankingRelease) {
+  if (manifestJson) {
+    try {
+      const manifest = JSON.parse(manifestJson)
+      const selected = select(manifest.rankingRevision)
+      if (manifest.version === 1 && Array.isArray(manifest.nodes)
+        && JSON.stringify(readEnabledNodes(manifest)) === JSON.stringify(readEnabledNodes(selected.transportManifest))) {
+        return selected.catalog
+      }
+    }
+    catch {}
+  }
 }

@@ -15,6 +15,8 @@ const props = defineProps<{
   bottomInset: number
   feedback: string
   canPublish: boolean
+  confirmDisabled?: boolean
+  withdrawalTime?: number
 }>()
 
 const emit = defineEmits<{
@@ -39,6 +41,9 @@ const copy = computed(() => {
 
 const fields = computed(() => {
   const candidate = props.preview
+  if (props.action === 'withdraw' && props.withdrawalTime !== undefined) {
+    return [{ label: '完成时间', value: formatHistoryTime(props.withdrawalTime) }]
+  }
   if (props.action !== 'publish' || !candidate) {
     return []
   }
@@ -51,6 +56,7 @@ const fields = computed(() => {
     { label: '上传', value: formatSpeed(report.uploadBps / 1_000_000, props.unit) },
     { label: '请求延迟', value: formatLatency(report.latencyMs) },
     { label: '网络类型', value: historyNetworkLabels[report.networkType] },
+    ...(report.deviceModel ? [{ label: '设备型号', value: report.deviceModel }] : []),
     { label: '公开截止', value: formatHistoryTime(candidate.expiresAtMs) },
   ]
 })
@@ -67,7 +73,7 @@ const fields = computed(() => {
     :bottom-inset="bottomInset"
     close-label="取消"
     :confirm-label="copy.confirm"
-    :confirm-disabled="action === 'publish' && !canPublish"
+    :confirm-disabled="confirmDisabled || (action === 'publish' && !canPublish)"
     :confirm-tone="action === 'publish' || action === 'delete-check' ? 'primary' : 'danger'"
     @close="emit('close')"
     @confirm="emit('confirm')"

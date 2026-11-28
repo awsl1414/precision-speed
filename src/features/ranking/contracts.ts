@@ -6,6 +6,7 @@ export interface RankListInput {
   cursor?: string
   limit?: number
   checkRecordIds?: readonly string[]
+  includeMineRevision?: true
 }
 
 interface RankingInputByOperation {

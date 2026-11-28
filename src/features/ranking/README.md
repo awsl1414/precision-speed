@@ -12,7 +12,9 @@
 
 - `toScoreReport(record, catalog)` 投影成功测量或本机历史。用当前环境已签收的节点和测量口径实现 `catalog.getCombination(pair)`，提供是否接收、网络类型及速率上限。映射返回 `null` 时保留本机记录。映射仅使用本机历史模型中的成绩字段，当前历史模型没有设备型号字段。
 - `compare(report)` 支持游客。`status(roundId, sessionToken)` 返回本人当前的公开状态和版本，可用 `toHistoryPublication(data, client.serverNowMs())` 转为历史状态。查询失败时由历史接入方保留待核对状态。
+- 榜单只在已验证的会话中请求 `includeMineRevision: true`。使用 `getWithdrawalSession(item)` 核对该项仍属于当前列表和会话，再打开撤回确认。即使该设备没有本机历史，也可用榜单返回的 `recordId` 和 `mineRevision` 撤回。会话变更或版本冲突后，从刷新后的本人记录重新确认。
 - `publish(report, expectedRevision, sessionToken, mutation)` 和 `withdraw(recordId, expectedRevision, sessionToken, mutation)` 使用调用方确认时保存的操作参数。失败结果的 `error` 保留业务错误码、可重试标记和字段信息。`outcome: 'unknown'` 表示写入结果未确认，先查询当前状态，重试同一确认时复用原请求号、时间、版本和负载。
 - 成功回执可能是重复请求后读取的**当前**状态。页面按回执中的状态决定是否公开或已撤回。把已核对状态交给排行页的 `applyPublicationStatus(data)`，已撤回或已到期项会立即从当前列表移除。
+- 榜单撤回不持有轮次 ID。结果不明时，用户再次确认可按原请求号和版本重试。服务端通过回执或事务中的版本检查处理重放。
 
 服务端 DTO 和既有微信云调用签名均通过类型导入复用。V1 响应数据的校验在 `validation.ts` 维护，字段更新时需同时核对服务端模型及 [成绩接入契约](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md#成绩接入及排行计算)。

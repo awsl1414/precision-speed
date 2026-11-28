@@ -1,5 +1,5 @@
 import process from 'node:process'
-import { selectRankingRelease } from './ranking-release.ts'
+import { buildRankingManifest, selectRankingRelease } from './ranking-release.ts'
 
 if (process.argv.length !== 3) {
   process.stderr.write('用法：node server/adapters/cloudbase/business/export-ranking-release.mjs <revision>\n')
@@ -7,10 +7,10 @@ if (process.argv.length !== 3) {
 }
 else {
   try {
-    const { catalog, transportManifest } = selectRankingRelease(process.argv[2])
+    const release = selectRankingRelease(process.argv[2])
     process.stdout.write(`${JSON.stringify({
-      SCORE_CATALOG_REVISION: catalog.revision,
-      VITE_PRECISION_SPEED_TEST_MANIFEST: JSON.stringify(transportManifest),
+      SCORE_CATALOG_REVISION: release.catalog.revision,
+      VITE_PRECISION_SPEED_TEST_MANIFEST: JSON.stringify(buildRankingManifest(release)),
     }, null, 2)}\n`)
   }
   catch {

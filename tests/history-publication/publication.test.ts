@@ -10,7 +10,7 @@ import { createRankingClient, RANKING_WINDOW_MS } from '../../src/features/ranki
 import { createRankingPublication } from '../../src/features/ranking/publication.ts'
 import { createSpeedTestHome } from '../../src/features/speed-test/home/session.ts'
 import { createWechatCloud } from '../../src/platform/wechat/cloud.ts'
-import { catalog, historyRecord, NOW, RECORD_ID, TOKEN } from '../ranking-client/fixture.ts'
+import { catalog, historyRecord, item, NOW, RECORD_ID, TOKEN } from '../ranking-client/fixture.ts'
 
 const registered: RankingPublicationCatalog = {
   getCombination(pair) {
@@ -23,13 +23,13 @@ const score = historyRecord()
 const expiresAt = score.completedAt + RANKING_WINDOW_MS
 const unlisted = { state: 'unpublished', revision: 0 } as const
 
-function rig(options: { configured?: boolean, catalog?: RankingPublicationCatalog } = {}) {
+function rig(options: { configured?: boolean, catalog?: RankingPublicationCatalog, emptyHistory?: boolean } = {}) {
   let now = NOW
   let failWrite = false
   let failRead = false
   let requestId = 0
   let journalData: unknown
-  let disk: unknown = [score]
+  let disk: unknown = options.emptyHistory ? [] : [score]
   let remote: RankingPublicationStatus = unlisted
   let ownerVisible = true
   let sessionToken = TOKEN
@@ -138,6 +138,73 @@ async function signIn(model: Rig) {
   await model.identity.login()
   assert.deepEqual(await pending, { status: 'confirm-again' })
 }
+
+test('跨设备撤回无需本机历史，未知结果经再次确认才复用已确认版本和幂等参数', async () => {
+  const model = rig({ emptyHistory: true })
+  const owned = { ...item(), mine: true, mineRevision: 1 } as const
+  assert.equal(model.publication.createListWithdrawal(owned, TOKEN), undefined)
+  await signIn(model)
+  assert.equal(model.publication.createListWithdrawal(item(), TOKEN), undefined)
+  assert.equal(model.publication.createListWithdrawal({ ...owned, mineRevision: undefined }, TOKEN), undefined)
+  model.changeRemote('published')
+
+  const flow = model.publication.createListWithdrawal(owned, TOKEN)
+  assert.ok(flow)
+  assert.deepEqual(model.writes(), [])
+  model.setBeforeCall((request) => {
+    if (request.op === 'ranking.withdraw') {
+      model.changeRemote('withdrawn')
+      throw new Error('回执丢失')
+    }
+  })
+  assert.deepEqual(await flow.confirm(), { status: 'unknown' })
+  assert.equal(model.writes().length, 1)
+  model.setBeforeCall(request => request.op === 'ranking.withdraw'
+    ? model.success({ state: 'withdrawn', recordId: RECORD_ID, expiresAtMs: expiresAt, revision: 2 })
+    : undefined)
+  assert.deepEqual(await flow.confirm(), {
+    status: 'complete',
+    publication: { state: 'withdrawn', recordId: RECORD_ID, expiresAtMs: expiresAt, revision: 2 },
+  })
+  assert.equal(model.writes().length, 2)
+  assert.deepEqual(model.writes()[0], model.writes()[1])
+  assert.deepEqual(model.writes()[0].input, { recordId: RECORD_ID, expectedRevision: 1 })
+  assert.ok(!model.calls.some(call => call.op === 'ranking.status'))
+})
+
+test('已打开的本人撤回确认遇到版本冲突或会话切换后失效', async () => {
+  const model = rig()
+  await signIn(model)
+  const owned = { ...item(), mine: true, mineRevision: 1 } as const
+  const conflicted = model.publication.createListWithdrawal(owned, TOKEN)
+  assert.ok(conflicted)
+  model.setBeforeCall(request => request.op === 'ranking.withdraw' ? model.failure('CONFLICT', false) : undefined)
+  assert.deepEqual(await conflicted.confirm(), { status: 'stale' })
+  assert.deepEqual(await conflicted.confirm(), { status: 'stale' })
+  assert.equal(model.writes().length, 1)
+
+  const replacement = model.publication.createListWithdrawal({ ...owned, mineRevision: 3 }, TOKEN)
+  assert.ok(replacement)
+  model.identity.invalidateSession(TOKEN)
+  model.setSessionToken('new-session')
+  await signIn(model)
+  assert.deepEqual(await replacement.confirm(), { status: 'stale' })
+  assert.equal(model.writes().length, 1)
+})
+
+test('本机预览打开后切换会话，必须在新会话再次确认', async () => {
+  const model = rig()
+  await signIn(model)
+  const flow = model.publication.createConfirmation(score, 'publish-score')
+  model.identity.invalidateSession(TOKEN)
+  model.setSessionToken('new-session')
+  await signIn(model)
+
+  assert.deepEqual(await flow.confirm(), { status: 'confirm-again' })
+  assert.deepEqual(model.writes(), [])
+  assert.deepEqual(await flow.confirm(), { status: 'complete' })
+  assert.equal(model.writes()[0].sessionToken, 'new-session')
+})
 
 test('公开预览只含允许的成绩字段，取消、登录和回页复验都不提交', async () => {
   const model = rig()

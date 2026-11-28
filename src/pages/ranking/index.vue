@@ -3,11 +3,14 @@ import type { RankListItem } from '../../features/ranking/index.ts'
 import { computed, onHide, onResize, onShow, onUnload, ref, shallowRef } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
 import SpeedMetrics from '../../components/SpeedMetrics.vue'
+import HistoryPublicationSheet from '../../features/history/components/HistoryPublicationSheet.vue'
 import { historyNetworkLabels } from '../../features/history/format.ts'
 import { speedUnitPreference } from '../../features/history/runtime.ts'
+import IdentityLogin from '../../features/identity/IdentityLogin.vue'
 import { formatRankingMetrics, formatRankingQueryTime, formatRankingTime } from '../../features/ranking/presentation.ts'
-import { rankingRuntime } from '../../features/ranking/ranking-runtime.ts'
+import { createRankListWithdrawal, rankingRuntime } from '../../features/ranking/ranking-runtime.ts'
 import RankingComparison from '../../features/ranking/RankingComparison.vue'
+import { useRankingConfirmation } from '../../features/ranking/use-confirmation.ts'
 import { cloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
 import { openPage, selectTab, syncTabBar } from '../../platform/wechat/navigation.ts'
 import { readWindowLayout } from '../../platform/wechat/window-layout.ts'
@@ -19,9 +22,10 @@ const { identity } = cloudRuntime
 const snapshot = shallowRef(page.getSnapshot())
 const layout = ref(readWindowLayout())
 const unit = ref(speedUnitPreference.getUnit())
-const ownership = shallowRef(rankingRuntime.getOwnershipActions())
+const confirmation = useRankingConfirmation()
+const { action, busy, prompt, feedback, blocked } = confirmation
 const pulling = ref(false)
-const withdrawing = ref('')
+const withdrawalTime = ref<number | undefined>(undefined)
 const failedRequest = ref<'refresh' | 'more'>('refresh')
 let disconnect: (() => void) | undefined
 
@@ -38,6 +42,7 @@ function stopUpdates() {
   disconnect?.()
   disconnect = undefined
   pulling.value = false
+  confirmation.close()
 }
 
 async function refresh() {
@@ -81,10 +86,8 @@ onShow(() => {
   layout.value = readWindowLayout()
   syncTabBar()
   unit.value = speedUnitPreference.getUnit()
-  ownership.value = rankingRuntime.getOwnershipActions()
   const stopPage = page.subscribe(next => snapshot.value = next)
   const stopUnit = speedUnitPreference.subscribe(() => unit.value = speedUnitPreference.getUnit())
-  const stopOwnership = rankingRuntime.subscribeOwnership(actions => ownership.value = actions)
   let token = identity.currentCredential()?.sessionToken
   const stopIdentity = identity.subscribe(() => {
     const next = identity.currentCredential()?.sessionToken
@@ -96,7 +99,6 @@ onShow(() => {
   disconnect = () => {
     stopPage()
     stopUnit()
-    stopOwnership()
     stopIdentity()
   }
   void identity.refreshSession()
@@ -120,24 +122,34 @@ async function navigate(destination: 'speed' | 'history') {
   }
 }
 
-async function withdraw(item: Readonly<RankListItem>) {
-  const actions = ownership.value
-  if (!actions || !item.mine || withdrawing.value) {
+function withdraw(item: Readonly<RankListItem>) {
+  if (action.value) {
     return
   }
-  withdrawing.value = item.recordId
-  try {
-    const status = await actions.openListWithdrawal(item)
-    if (status) {
-      page.applyPublicationStatus(status)
-      void page.refreshComparison()
-    }
+  const flow = createRankListWithdrawal(item)
+  if (!flow) {
+    retryList()
+    return
   }
-  catch {
-    wx.showToast({ title: '暂无法撤回成绩，请重试', icon: 'none' })
+  withdrawalTime.value = item.finishedAtMs
+  confirmation.open('withdraw', flow)
+  syncTabBar(true)
+}
+
+function closeWithdrawal() {
+  confirmation.close()
+  syncTabBar()
+}
+
+async function confirmWithdrawal() {
+  const result = await confirmation.confirm()
+  if (result?.status === 'complete' && result.publication) {
+    page.applyPublicationStatus(result.publication)
+    void page.refreshComparison()
+    syncTabBar()
   }
-  finally {
-    withdrawing.value = ''
+  if (result?.status === 'expired' || result?.status === 'stale') {
+    retryList()
   }
 }
 </script>
@@ -160,8 +172,9 @@ async function withdraw(item: Readonly<RankListItem>) {
 
     <scroll-view
       class="ranking-scroll"
-      scroll-y enhanced :show-scrollbar="false"
-      refresher-enabled :refresher-triggered="pulling"
+      :aria-hidden="!!action"
+      :scroll-y="!action" enhanced :show-scrollbar="false"
+      :refresher-enabled="!action" :refresher-triggered="pulling"
       @refresherrefresh="pullRefresh" @scrolltolower="reachBottom"
     >
       <view class="ranking-content">
@@ -198,9 +211,9 @@ async function withdraw(item: Readonly<RankListItem>) {
               <view v-if="row.item.mine" class="ranking-row__owner">
                 <text class="ranking-row__mine">本人</text>
                 <button
-                  v-if="ownership"
+                  v-if="row.item.mineRevision"
                   class="ranking-control"
-                  :disabled="!!withdrawing"
+                  :disabled="!!action"
                   @tap="withdraw(row.item)"
                 >
                   撤回
@@ -229,6 +242,23 @@ async function withdraw(item: Readonly<RankListItem>) {
         </view>
       </view>
     </scroll-view>
+
+    <HistoryPublicationSheet
+      v-if="action"
+      action="withdraw"
+      :preview="null"
+      :withdrawal-time="withdrawalTime"
+      :unit="unit"
+      :busy="busy"
+      :covered="!!prompt"
+      :bottom-inset="layout.bottomInset"
+      :feedback="feedback"
+      :can-publish="false"
+      :confirm-disabled="blocked"
+      @close="closeWithdrawal"
+      @confirm="confirmWithdrawal"
+    />
+    <IdentityLogin :prompt="prompt" @login="confirmation.login()" @cancel="confirmation.cancelLogin()" />
   </view>
 </template>
 
