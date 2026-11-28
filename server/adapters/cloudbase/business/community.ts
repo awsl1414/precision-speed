@@ -79,7 +79,7 @@ const routes: CommunityRoutes = {
     read: async (port, input, actor) => projectPage(await port.replies(input, actor), projectReply),
   },
   'community.submitPost': {
-    inputKeys: ['draftId', 'postId', 'expectedRevision', 'category', 'title', 'body', 'imageIds', 'topics', 'scoreReport'],
+    inputKeys: ['draftId', 'postId', 'expectedRevision', 'category', 'title', 'body', 'imageIds', 'topics', 'scoreReport', 'reuseConfirmedAttachment', 'retryUnchanged'],
     async write(port, input, actor, mutation) {
       const { postId, revision, state, submittedAtMs, publishedAtMs } = await port.submitPost(input, actor, mutation)
       return state === 'published' ? { postId, revision, state, submittedAtMs, publishedAtMs } : { postId, revision, state, submittedAtMs }
@@ -93,7 +93,7 @@ const routes: CommunityRoutes = {
     },
   },
   'community.deletePost': {
-    inputKeys: ['postId', 'expectedRevision'],
+    inputKeys: ['postId', 'expectedRevision', 'unpublishedOnly'],
     async write(port, input, actor, mutation) {
       const { removed } = await port.deletePost(input, actor, mutation)
       return { removed }

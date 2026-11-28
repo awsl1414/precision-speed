@@ -1,3 +1,4 @@
+import type { AuthorPostDetail } from '../../shared/cloud/community-author.ts'
 import type { CloudRequestV1 } from '../../shared/cloud/index.ts'
 import type { PostSubmissionInput } from '../../src/features/community/write.ts'
 import type { WechatCommunityMediaUploadHost } from '../../src/platform/wechat/community-media.ts'
@@ -6,7 +7,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createCommunityAuthorClient } from '../../src/features/community-author/client.ts'
-import { createAuthorDraft, createAuthorDrafts, createAuthorDraftSubmission } from '../../src/features/community-author/draft.ts'
+import { createAuthorDraft, createAuthorDrafts, createAuthorDraftSubmission, restoreAuthorRevision } from '../../src/features/community-author/draft.ts'
 import { addDraftTopic } from '../../src/features/community-hashtags/draft-topics.ts'
 import { createComposeImageFactory, createComposeImages } from '../../src/features/community-media/compose-runtime.ts'
 import { createCommunityWriter } from '../../src/features/community/write.ts'
@@ -30,8 +31,10 @@ function fixture(config: Partial<typeof buildConfig> = buildConfig, uploadUrl = 
   const transfers: { options: Upload, aborted: boolean }[] = []
   const slots = new Map<string, { localImageId: string, imageId: string, uploaded: boolean }>()
   let slotId = 0
-  let writeMode: 'save' | 'reject-images' | 'lost' | 'legacy-text' = 'save'
+  let writeMode: 'save' | 'reject-images' | 'lost' | 'legacy-text' | 'conflict' = 'save'
   let saved: unknown = null
+  let detail: AuthorPostDetail | undefined
+  let sessionToken = 'session-1'
   let completion: Promise<void> | undefined
   const now = () => 100
   const cloud = createWechatCloud({ enabled: true, env: buildConfig.cloudEnv }, {
@@ -43,7 +46,7 @@ function fixture(config: Partial<typeof buildConfig> = buildConfig, uploadUrl = 
         const ok = (data: unknown) => wrap({ ok: true, data })
         switch (request.op) {
           case 'identity.open':
-            return ok({ sessionToken: 'session-1', nickname: '测速用户', canModerate: false, expiresAtMs: 1000 })
+            return ok({ sessionToken, nickname: '测速用户', canModerate: false, expiresAtMs: 1000 })
           case 'identity.session':
             return ok({ nickname: '测速用户', canModerate: false, expiresAtMs: 1000 })
           case 'community.reserveImages': {
@@ -78,7 +81,7 @@ function fixture(config: Partial<typeof buildConfig> = buildConfig, uploadUrl = 
             return ok({ cancelledImageIds: imageIds })
           }
           case 'community.submitPost': {
-            const { imageIds } = request.input as PostSubmissionInput
+            const { imageIds, postId, expectedRevision } = request.input as PostSubmissionInput
             if (writeMode === 'reject-images' && imageIds.length) {
               return wrap({
                 ok: false,
@@ -88,13 +91,19 @@ function fixture(config: Partial<typeof buildConfig> = buildConfig, uploadUrl = 
             if (writeMode === 'lost') {
               throw new Error('提交未到达')
             }
-            saved = writeMode === 'legacy-text' || !imageIds.length ? textResult : pending
+            if (writeMode === 'conflict') {
+              return wrap({ ok: false, error: { code: 'CONFLICT', retryable: false } })
+            }
+            saved = {
+              ...(writeMode === 'legacy-text' || !imageIds.length ? textResult : pending),
+              ...(postId ? { postId, revision: expectedRevision! + 1 } : {}),
+            }
             return ok(saved)
           }
           case 'community.draftStatus':
             return ok({ post: saved })
           case 'community.myPost':
-            return ok({
+            return ok(detail ?? {
               ...textResult,
               title: '测速',
               category: 'networkExperience',
@@ -145,9 +154,21 @@ function fixture(config: Partial<typeof buildConfig> = buildConfig, uploadUrl = 
     confirmation,
     media,
     transfers,
+    createImages,
+    author,
     get writes() { return requests.filter(({ op }) => op === 'community.submitPost') },
     get communityRequests() { return requests.filter(({ op }) => op.startsWith('community.')) },
-    submit: () => submission.submit(draft),
+    submit: (selected = draft) => submission.submit(selected),
+    setPost(post: AuthorPostDetail) {
+      detail = post
+      const { postId, revision, state, submittedAtMs } = post
+      saved = { postId, revision, state, submittedAtMs, ...(post.state === 'published' ? { publishedAtMs: post.publishedAtMs } : {}) }
+    },
+    async switchAccountWithSameNickname() {
+      runtime.identity.invalidateSession(sessionToken)
+      sessionToken = 'session-2'
+      await this.login()
+    },
     blockCompletion() {
       const { promise, resolve } = Promise.withResolvers<void>()
       completion = promise
@@ -335,7 +356,7 @@ test('结果未知时以草稿查询和冻结附件、图片顺序、话题及�
   assert.equal(f.draft.attempt, undefined)
   complete()
   assert.match(await lost, /暂时无法确认提交结果/)
-  const frozen = f.drafts.unresolved('测速用户')!
+  const frozen = f.drafts.unresolved('测速用户', 'session-1')!
   assert.equal(frozen, f.draft)
   assert.equal(Object.isFrozen(frozen.attempt?.command.input), true)
   assert.equal(Object.isFrozen(frozen.attempt?.command.input.imageIds), true)
@@ -363,4 +384,174 @@ test('带图写入收到文字发布回执时仍保持待确认，作者详情�
   assert.equal(f.draft.post, undefined)
   assert.equal(f.draft.attempt?.outcome, 'uncertain')
   assert.equal(f.communityRequests.at(-1)?.op, 'community.myPost')
+})
+
+const rejectedReport = {
+  ...pending,
+  revision: 2,
+  state: 'rejected' as const,
+  category: 'networkExperience' as const,
+  title: '测速',
+  body: '测速正文',
+  imageIds: ['bound-first', 'bound-problem', 'bound-third'],
+  imageCount: 3,
+  coverImageId: 'bound-first',
+  topics: [{ topicId: 'a'.repeat(64), name: '上海网络' }, { name: '网速波动' }],
+  attachment: {
+    source: 'userShared' as const,
+    nodeLabel: '登记测速节点',
+    downloadBps: 300_000_000,
+    uploadBps: 30_000_000,
+    latencyMs: 20,
+    networkType: 'wifi' as const,
+  },
+  issues: [{ field: 'imageIds', index: 1, reason: 'rejected' }],
+  revisionDraft: { draftId: 'original-rich-draft' },
+}
+
+test('冷启动从作者快照恢复当版，只有问题图能替换且不改变其余图片顺序', async () => {
+  const f = fixture()
+  await f.login()
+  f.setPost(rejectedReport)
+  const detail = await f.author.myPost(rejectedReport.postId, 'session-1')
+  assert.equal(detail.state, 'rejected')
+  const restored = restoreAuthorRevision(detail, '测速用户', 'session-1', f.createImages)!
+  assert.deepEqual(restored.confirmedAttachment, rejectedReport.attachment)
+  assert.match(await f.submit(restored), /移除或更换/)
+  assert.deepEqual(restored.images!.getSnapshot().images.map(image => [image.localImageId, 'issue' in image]), [
+    ['bound-first', false],
+    ['bound-problem', true],
+    ['bound-third', false],
+  ])
+  assert.equal(restored.images!.remove('bound-first'), false)
+  assert.equal(restored.images!.moveToCover('bound-third'), false)
+  assert.equal((await restored.images!.select('album', 'bound-third')).status, 'busy')
+  assert.equal((await restored.images!.select('camera', 'bound-problem')).status, 'added')
+  const sending = f.submit(restored)
+  await setImmediate()
+  assert.equal(f.transfers.length, 1)
+  f.transfers[0].options.success({ statusCode: 204 })
+  assert.equal(await sending, '')
+  assert.deepEqual(f.writes[0].input, {
+    draftId: 'original-rich-draft',
+    postId: rejectedReport.postId,
+    expectedRevision: 2,
+    category: 'networkExperience',
+    title: '测速',
+    body: '测速正文',
+    imageIds: ['bound-first', 'asset-1', 'bound-third'],
+    topics: [{ topicId: 'a'.repeat(64) }, { name: '网速波动' }],
+    reuseConfirmedAttachment: true,
+  })
+  assert.equal(restored.post?.revision, 3)
+})
+
+test('旧本地草稿能以原标识移除最后一张问题图，保留话题与已确认的附件', async () => {
+  const f = fixture()
+  await f.login()
+  const { revisionDraft, ...detail } = rejectedReport
+  const old = createAuthorDraft(revisionDraft.draftId, f.createImages)
+  old.post = { ...pending, revision: detail.revision, state: 'rejected' }
+  Object.assign(old.text, { category: detail.category, title: '已在旧草稿中编辑', body: detail.body })
+  const restored = restoreAuthorRevision({
+    ...detail,
+    imageIds: ['bound-first'],
+    coverImageId: 'bound-first',
+    imageCount: 1,
+    issues: [{ field: 'imageIds', index: 0, reason: 'rejected' }],
+  }, '测速用户', 'session-1', f.createImages, old)!
+  assert.equal(restored.images!.remove('bound-first'), true)
+  assert.equal(await f.submit(restored), '')
+  assert.deepEqual(f.writes.map(({ input }) => input), [{
+    draftId: revisionDraft.draftId,
+    postId: detail.postId,
+    expectedRevision: detail.revision,
+    category: detail.category,
+    title: '已在旧草稿中编辑',
+    body: detail.body,
+    imageIds: [],
+    topics: [{ topicId: 'a'.repeat(64) }, { name: '网速波动' }],
+    reuseConfirmedAttachment: true,
+  }])
+  assert.equal(f.transfers.length, 0)
+  assert.equal(restored.post?.state, 'published')
+})
+
+test('暂不可用原样重试复用原图，收到冲突后识别下架并拒绝同昵称换号继续提交', async () => {
+  const f = fixture()
+  await f.login()
+  const detail = {
+    ...rejectedReport,
+    state: 'reviewUnavailable' as const,
+  }
+  const original = restoreAuthorRevision(detail, '测速用户', 'session-1')!
+  original.text.body = '被本机误改的内容'
+  original.topics = []
+  assert.equal(await f.submit(original), '')
+  assert.deepEqual(f.writes[0].input, {
+    draftId: 'original-rich-draft',
+    postId: detail.postId,
+    expectedRevision: detail.revision,
+    category: detail.category,
+    title: detail.title,
+    body: detail.body,
+    imageIds: detail.imageIds,
+    retryUnchanged: true,
+  })
+  assert.equal(f.transfers.length, 0)
+
+  const stale = restoreAuthorRevision(detail, '测速用户', 'session-1')!
+  f.setPost({ postId: detail.postId, title: detail.title, revision: 4, submittedAtMs: 100, state: 'takenDown' })
+  f.setMode('conflict')
+  assert.match(await f.submit(stale), /已下架/)
+  assert.equal(stale.attempt, undefined)
+  assert.equal(stale.post?.state, 'takenDown')
+  const switched = restoreAuthorRevision(detail, '测速用户', 'session-1')!
+  await f.switchAccountWithSameNickname()
+  const count = f.communityRequests.length
+  assert.match(await f.submit(switched), /最初提交/)
+  assert.equal(f.communityRequests.length, count)
+})
+
+test('原样重试结果不明时先查询原稿，沿用冻结请求和回执键且不上传', async () => {
+  const f = fixture()
+  await f.login()
+  const detail = { ...rejectedReport, state: 'reviewUnavailable' as const }
+  f.setPost(detail)
+  const draft = restoreAuthorRevision(detail, '测速用户', 'session-1', f.createImages)!
+  f.setMode('lost')
+  const first = f.submit(draft)
+  assert.equal(await f.submit(draft), '')
+  assert.match(await first, /暂时无法确认/)
+  assert.equal(draft.attempt?.outcome, 'uncertain')
+  assert.equal(f.writes.length, 1)
+  f.setMode('save')
+  assert.equal(await f.submit(draft), '')
+  assert.deepEqual(f.writes[1], f.writes[0])
+  assert.equal(draft.post?.revision, detail.revision + 1)
+  assert.equal(f.transfers.length, 0)
+})
+
+test('旧失败稿的未确认测速报告仍在本机时可随原图原样重试', async () => {
+  const f = fixture()
+  await f.login()
+  const old = createAuthorDraft(rejectedReport.revisionDraft.draftId, f.createImages)
+  old.post = { ...pending, revision: rejectedReport.revision, state: 'reviewUnavailable' }
+  old.scoreAttachment = scoreAttachment
+  old.topics = addDraftTopic([], { name: '网速波动' }).topics
+  const detail = { ...rejectedReport, state: 'reviewUnavailable' as const, attachment: undefined, topics: [{ name: '网速波动' }] }
+  const draft = restoreAuthorRevision(detail, '测速用户', 'session-1', f.createImages, old)!
+  assert.equal(await f.submit(draft), '')
+  assert.deepEqual(f.writes[0].input, {
+    draftId: old.draftId,
+    postId: detail.postId,
+    expectedRevision: detail.revision,
+    category: detail.category,
+    title: detail.title,
+    body: detail.body,
+    imageIds: detail.imageIds,
+    topics: [{ name: '网速波动' }],
+    scoreReport: scoreAttachment.report,
+  })
+  assert.equal(f.transfers.length, 0)
 })

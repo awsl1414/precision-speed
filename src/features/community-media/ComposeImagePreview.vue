@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import type { WindowLayout } from '../../platform/wechat/window-layout.ts'
-import type { CommunityDraftImage } from './contracts.ts'
 import AppHeader from '../../components/AppHeader.vue'
 import BottomActionBar from '../../components/BottomActionBar.vue'
 
 defineProps<{
-  images: readonly CommunityDraftImage[]
+  images: readonly { localImageId: string, path?: string }[]
   index: number
   layout: WindowLayout
+  restrictChanges?: boolean
+  editable?: boolean
+  replaceable?: boolean
 }>()
-const emit = defineEmits<{ close: [], change: [index: number], cover: [], remove: [] }>()
+const emit = defineEmits<{ close: [], change: [index: number], cover: [], remove: [], replace: [] }>()
 </script>
 
 <template>
@@ -19,15 +21,18 @@ const emit = defineEmits<{ close: [], change: [index: number], cover: [], remove
       <view class="compose-image-preview__body">
         <swiper class="compose-image-preview__swiper" :current="index" @change="emit('change', $event.detail.current)">
           <swiper-item v-for="image in images" :key="image.localImageId">
-            <image class="compose-image-preview__image" :src="image.path" mode="aspectFit" />
+            <image v-if="image.path" class="compose-image-preview__image" :src="image.path" mode="aspectFit" />
           </swiper-item>
         </swiper>
         <text class="compose-image-preview__position">第 {{ index + 1 }} 张，共 {{ images.length }} 张</text>
       </view>
-      <BottomActionBar :bottom-inset="layout.bottomInset">
+      <BottomActionBar v-if="editable" :bottom-inset="layout.bottomInset">
         <view class="compose-image-preview__actions">
-          <button class="community-primary" :disabled="index === 0" @tap="emit('cover')">
+          <button v-if="!restrictChanges" class="community-primary" :disabled="index === 0" @tap="emit('cover')">
             {{ index === 0 ? '当前首图' : '设为首图' }}
+          </button>
+          <button v-if="replaceable" class="community-primary" @tap="emit('replace')">
+            更换图片
           </button>
           <button class="community-more compose-image-preview__remove" @tap="emit('remove')">
             移除图片

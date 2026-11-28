@@ -7,15 +7,21 @@ const props = defineProps<{
   snapshot: CommunityMediaSnapshot
   disabled: boolean
   selectionMessages: readonly string[]
+  boundPaths?: Readonly<Record<string, string>>
+  restrictChanges?: boolean
 }>()
 const emit = defineEmits<{ add: [], preview: [localImageId: string] }>()
 const rows = computed(() => props.snapshot.images.map((image, index) => ({
   ...image,
+  path: image.status === 'bound' ? props.boundPaths?.[image.imageId] : image.path,
   cover: index === 0,
   position: index + 1,
-  label: image.status === 'failed' ? '上传失败' : image.status === 'uploading' ? '上传中' : image.status === 'uploaded' ? '已上传' : '',
+  label: image.status === 'bound' && image.issue
+    ? '未通过'
+    : image.status === 'failed' ? '上传失败' : image.status === 'uploading' ? '上传中' : image.status === 'uploaded' ? '已上传' : '',
 })))
 const failed = computed(() => rows.value.filter(image => image.status === 'failed'))
+const rejected = computed(() => rows.value.filter(image => image.status === 'bound' && image.issue))
 </script>
 
 <template>
@@ -33,13 +39,13 @@ const failed = computed(() => rows.value.filter(image => image.status === 'faile
         :disabled="disabled"
         @tap="emit('preview', row.localImageId)"
       >
-        <image class="compose-images__thumbnail" :src="row.path" mode="aspectFill" />
+        <image v-if="row.path" class="compose-images__thumbnail" :src="row.path" mode="aspectFill" />
         <view class="compose-images__badges">
           <text v-if="row.cover" class="compose-images__badge">首图</text>
           <text
             v-if="row.label"
             class="compose-images__badge"
-            :class="{ 'compose-images__badge--failed': row.status === 'failed', 'compose-images__badge--uploaded': row.status === 'uploaded' }"
+            :class="{ 'compose-images__badge--failed': row.status === 'failed' || row.label === '未通过', 'compose-images__badge--uploaded': row.status === 'uploaded' }"
           >
             {{ row.label }}
           </text>
@@ -58,11 +64,17 @@ const failed = computed(() => rows.value.filter(image => image.status === 'faile
         </text>
         <text class="compose-images__notice-line">可以重试失败的图片，或在预览中移除。</text>
       </view>
-      <button v-if="snapshot.remaining" class="compose-images__add" :disabled="disabled" @tap="emit('add')">
+      <view v-if="rejected.length" class="compose-images__notice" role="alert">
+        <text v-for="row in rejected" :key="row.localImageId" class="compose-images__notice-line">
+          第 {{ row.position }} 张图片未通过审核。
+        </text>
+        <text class="compose-images__notice-line">移除或更换问题图片后，可重新提交。</text>
+      </view>
+      <button v-if="!restrictChanges && snapshot.remaining" class="compose-images__add" :disabled="disabled" @tap="emit('add')">
         <text class="compose-images__plus" aria-hidden="true">＋</text>
         {{ snapshot.status === 'selecting' ? '正在检查图片…' : rows.length ? '继续添加' : '添加图片' }}
       </button>
-      <text v-else class="compose-images__hint">已选满 9 张，移除后可以继续添加。</text>
+      <text v-else-if="!restrictChanges" class="compose-images__hint">已选满 9 张，移除后可以继续添加。</text>
       <view v-if="selectionMessages.length" class="compose-images__notice" role="alert">
         <text v-for="message in selectionMessages" :key="message" class="compose-images__notice-line">{{ message }}</text>
       </view>

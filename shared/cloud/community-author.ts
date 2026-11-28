@@ -45,7 +45,11 @@ export type AuthorPostDetail = TakenDownAuthorPost | (AuthorPostContent & (
   { state: 'published', publishedAtMs: number, topics: readonly TopicReference[] }
   | ({ topics: readonly (TopicReference | TopicSubmission)[] } & (
     { state: 'pending' }
-    | { state: 'rejected' | 'reviewUnavailable', issues: readonly CloudIssueV1[] }
+    | {
+      state: 'rejected' | 'reviewUnavailable'
+      issues: readonly CloudIssueV1[]
+      revisionDraft?: { draftId: string }
+    }
   ))
 ))
 

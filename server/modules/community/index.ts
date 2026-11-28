@@ -36,6 +36,18 @@ function hash(...parts: unknown[]): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 }
 
+function reportDigestFor(input: unknown): string {
+  const report = parseScoreReport(input)
+  if (!report.ok) {
+    throw new CommunityError('INVALID_SCORE', report.issue ? [report.issue] : undefined)
+  }
+  return scoreReportDigest(report.data)
+}
+
+function topicSubmissions(selections: readonly ParsedTopicSelection[]) {
+  return selections.map(selection => selection.kind === 'reference' ? { topicId: selection.topicId } : { name: selection.name })
+}
+
 export function communityDraftPostId(userId: string, draftId: string): string {
   return hash('community.post', userId, draftId)
 }
@@ -249,23 +261,19 @@ export function createCommunityService(dependencies: CommunityDependencies) {
   async function submitPost(input: unknown, viewer: CommunityActor | undefined, mutation: CommunityMutation) {
     const actor = authenticate(viewer)
     const parsed = postInput(input, imagesEnabled)
-    const { draft, imageIds, topics: submittedTopics } = parsed
+    const { draft, imageIds, topics: submittedTopics, reuseConfirmedAttachment, retryUnchanged } = parsed
     let reportDigest: string | undefined
     if (Object.hasOwn(parsed, 'scoreReport')) {
       if (!validateScoreAttachment) {
         badField('scoreReport', 'unsupported')
       }
-      const report = parseScoreReport(parsed.scoreReport)
-      if (!report.ok) {
-        throw new CommunityError('INVALID_SCORE', report.issue ? [report.issue] : undefined)
-      }
-      reportDigest = scoreReportDigest(report.data)
+      reportDigest = reportDigestFor(parsed.scoreReport)
     }
     const selections = parseTopicSelections(submittedTopics === undefined ? [] : submittedTopics)
     if (selections.length && !topics) {
       badField('topics', 'unsupported')
     }
-    const draftTopics = selections.map(selection => selection.kind === 'reference' ? { topicId: selection.topicId } : { name: selection.name })
+    const draftTopics = topicSubmissions(selections)
     const topicSubmissionDigest = draftTopics.length ? hash('community.submittedTopics', draftTopics) : undefined
     const submittedAtMs = now()
     // 按原顺序保留空图和无附件提交的摘要，部署前生成的回执仍可重放。
@@ -274,11 +282,14 @@ export function createCommunityService(dependencies: CommunityDependencies) {
       ...(topicSubmissionDigest === undefined ? {} : { topics: draftTopics }),
       ...(imageIds.length ? { imageIds } : {}),
       ...(reportDigest === undefined ? {} : { reportDigest }),
+      ...(reuseConfirmedAttachment ? { reuseConfirmedAttachment } : {}),
+      ...(retryUnchanged ? { retryUnchanged } : {}),
     }
     const request = mutationRequest(actor, 'community.submitPost', mutation, payload, submittedAtMs)
     const postId = communityDraftPostId(actor.userId, draft.draftId)
     const revision = 'expectedRevision' in draft ? draft.expectedRevision + 1 : 1
-    const submissionDigest = hash('community.richSubmission.v1', draft.category, draft.title, draft.body, imageIds, draftTopics, reportDigest ?? null)
+    const contentDigest = (digest: string | undefined, canonicalTopics = draftTopics) =>
+      hash('community.richSubmission.v1', draft.category, draft.title, draft.body, imageIds, canonicalTopics, digest ?? null)
 
     async function findSubmission(tx: CommunityTransaction): Promise<{ replay: boolean, current: PostRecord | null }> {
       const receipt = await receiptFor(tx, request)
@@ -300,8 +311,19 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         if (reportDigest && previous.confirmedScoreDigest && previous.confirmedScoreDigest !== reportDigest) {
           throw new CommunityError('INVALID_SCORE', [{ field: 'scoreReport', reason: 'round_conflict' }])
         }
-        if (previous.state === 'reviewUnavailable' && previous.reviewSubmissionDigest !== undefined
-          && previous.reviewSubmissionDigest !== submissionDigest) {
+        if (reuseConfirmedAttachment && (!previous.confirmedScoreDigest || !previous.attachment)) {
+          throw new CommunityError('CONFLICT')
+        }
+        if (retryUnchanged) {
+          const previousIds = previous.imageIds ?? []
+          if (previous.state !== 'reviewUnavailable' || previous.category !== draft.category
+            || previous.title !== draft.title || previous.body !== draft.body
+            || previousIds.length !== imageIds.length || imageIds.some((id, index) => id !== previousIds[index])) {
+            throw new CommunityError('CONFLICT')
+          }
+        }
+        else if (previous.state === 'reviewUnavailable' && previous.reviewSubmissionDigest !== undefined
+          && previous.reviewSubmissionDigest !== contentDigest(reuseConfirmedAttachment ? previous.confirmedScoreDigest : reportDigest)) {
           throw new CommunityError('CONFLICT')
         }
         return { replay: false, current: previous }
@@ -312,7 +334,7 @@ export function createCommunityService(dependencies: CommunityDependencies) {
           throw new CommunityError('NOT_FOUND')
         }
         const matching = current.reviewSubmissionDigest !== undefined
-          ? current.reviewSubmissionDigest === submissionDigest
+          ? current.reviewSubmissionDigest === contentDigest(reportDigest)
           : !imageIds.length && reportDigest === undefined && !current.imageIds?.length && current.attachment === undefined
             && current.category === draft.category && current.title === draft.title && current.body === draft.body
             && current.topicSubmissionDigest === topicSubmissionDigest
@@ -332,18 +354,41 @@ export function createCommunityService(dependencies: CommunityDependencies) {
     if (!Number.isSafeInteger(revision)) {
       throw new CommunityError('CONFLICT')
     }
-    const confirmedAttachment = reportDigest !== undefined && reportDigest === previous.current?.confirmedScoreDigest
-      ? previous.current.attachment
+    const previousApproval = retryUnchanged ? previous.current?.reviewTopicApproval : undefined
+    if (previousApproval && (!imageIds.length || !previous.current?.reviewSubmissionDigest
+      || previousApproval.post.postId !== postId || previousApproval.post.ownerId !== actor.userId
+      || previousApproval.post.revision !== revision - 1)) {
+      throw new CommunityError('CONFLICT')
+    }
+    const retrySelections = retryUnchanged && !previousApproval ? parseTopicSelections(previous.current?.topics ?? []) : selections
+    if (retrySelections.length && !topics) {
+      badField('topics', 'unsupported')
+    }
+    const canonicalTopics = topicSubmissions(retrySelections)
+    const currentScoreReport = retryUnchanged ? previous.current?.retryScoreReport : parsed.scoreReport
+    const currentReportDigest = retryUnchanged && currentScoreReport !== undefined ? reportDigestFor(currentScoreReport) : reportDigest
+    const reuseAttachment = reuseConfirmedAttachment || (retryUnchanged && !!previous.current?.attachment)
+    const attachmentDigest = currentReportDigest ?? (reuseAttachment ? previous.current?.confirmedScoreDigest : undefined)
+    const confirmedAttachment = attachmentDigest !== undefined && attachmentDigest === previous.current?.confirmedScoreDigest
+      ? previous.current?.attachment
       : undefined
-    const score = reportDigest !== undefined && confirmedAttachment === undefined
-      ? validateScoreAttachment?.(parsed.scoreReport, submittedAtMs)
+    const submissionDigest = (previousApproval && previous.current?.reviewSubmissionDigest) || contentDigest(attachmentDigest, canonicalTopics)
+    if (retryUnchanged && previous.current?.reviewSubmissionDigest && previous.current.reviewSubmissionDigest !== submissionDigest) {
+      throw new CommunityError('CONFLICT')
+    }
+    const confirmedTopicDigest = retryUnchanged ? previous.current?.topicSubmissionDigest : topicSubmissionDigest
+    if (currentReportDigest !== undefined && !validateScoreAttachment) {
+      badField('scoreReport', 'unsupported')
+    }
+    const score = currentReportDigest !== undefined && confirmedAttachment === undefined
+      ? validateScoreAttachment?.(currentScoreReport, submittedAtMs)
       : undefined
     const topicVersion = { postId, ownerId: actor.userId, revision }
-    let approval: TopicApproval | undefined
+    let approval: TopicApproval | undefined = previousApproval && { ...previousApproval, post: topicVersion }
     let failure: ReviewFailure | null = null
-    if (topics && selections.length) {
+    if (topics && retrySelections.length) {
       try {
-        approval = await prepareTopicSubmission(topics, actor, topicVersion, selections)
+        approval = await prepareTopicSubmission(topics, actor, topicVersion, retrySelections)
       }
       catch (error) {
         if (!(error instanceof CommunityError) || (error.code !== 'CONTENT_REJECTED' && error.code !== 'REVIEW_UNAVAILABLE')) {
@@ -352,11 +397,11 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         // 草稿与回执按去重后的顺序保存。重放时再映射到重发请求的原始位置。
         failure = {
           code: error.code,
-          issues: (error.issues ?? []).map(issue => ({ ...issue, index: selections.findIndex(selection => selection.index === issue.index) })),
+          issues: (error.issues ?? []).map(issue => ({ ...issue, index: retrySelections.findIndex(selection => selection.index === issue.index) })),
         }
       }
     }
-    if (!failure) {
+    if (!failure && !previousApproval) {
       failure = await review(dependencies, actor, [
         { kind: 'postTitle', text: draft.title },
         { kind: 'postBody', text: draft.body },
@@ -393,11 +438,12 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         }
         await tx.confirmScoreAttachment(score, actor.userId, submittedAtMs, confirmedScoreDigest === undefined)
         attachment = { ...projectScore(score.report), nodeLabel: score.nodeLabel, source: 'userShared' }
-        confirmedScoreDigest = reportDigest
+        confirmedScoreDigest = currentReportDigest
       }
       const version = {
         postId,
         ownerId: actor.userId,
+        draftId: draft.draftId,
         nickname: actor.nickname,
         category: draft.category,
         title: draft.title,
@@ -405,8 +451,8 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         submittedAtMs,
         revision,
         replyCount: 0,
-        ...(topicSubmissionDigest === undefined ? {} : { topicSubmissionDigest }),
-        ...(imageIds.length || reportDigest !== undefined ? { reviewSubmissionDigest: submissionDigest } : {}),
+        ...(confirmedTopicDigest === undefined ? {} : { topicSubmissionDigest: confirmedTopicDigest }),
+        ...(imageIds.length || attachmentDigest !== undefined ? { reviewSubmissionDigest: submissionDigest } : {}),
         ...(imageIds.length ? { imageIds } : {}),
         ...(confirmedScoreDigest === undefined ? {} : { confirmedScoreDigest }),
         ...(attachment === undefined ? {} : { attachment }),
@@ -423,7 +469,8 @@ export function createCommunityService(dependencies: CommunityDependencies) {
             ...version,
             state: failure.code === 'CONTENT_REJECTED' ? 'rejected' : 'reviewUnavailable',
             reviewFailure: failure,
-            ...(draftTopics.length ? { topics: draftTopics } : {}),
+            ...(canonicalTopics.length ? { topics: canonicalTopics } : {}),
+            ...(failure.code === 'REVIEW_UNAVAILABLE' && score ? { retryScoreReport: score.report } : {}),
           }
         : imageIds.length
           ? { ...version, state: 'pending', reviewTopicApproval, topics: publicTopicReferences({ topics: reviewTopicApproval.topics }) }
@@ -432,7 +479,7 @@ export function createCommunityService(dependencies: CommunityDependencies) {
       await remember(tx, request, decidedAtMs, { targetId: postId })
       return created
     })
-    return submission(recorded, selections, topicSubmissionDigest)
+    return submission(recorded, retrySelections, confirmedTopicDigest)
   }
 
   async function createReply(input: unknown, viewer: CommunityActor | undefined, mutation: CommunityMutation): Promise<CreatedReply> {
@@ -496,10 +543,14 @@ export function createCommunityService(dependencies: CommunityDependencies) {
 
   async function deletePost(input: unknown, viewer: CommunityActor | undefined, mutation: CommunityMutation) {
     const actor = authenticate(viewer)
-    const value = fields(input, ['postId', 'expectedRevision'])
+    const value = fields(input, ['postId', 'expectedRevision', 'unpublishedOnly'])
     const postId = identifier(value.postId, 'postId')
     const expectedRevision = revisionField(value.expectedRevision)
-    const request = mutationRequest(actor, 'community.deletePost', mutation, { postId, expectedRevision }, now())
+    if (Object.hasOwn(value, 'unpublishedOnly') && value.unpublishedOnly !== true) {
+      badField('unpublishedOnly')
+    }
+    const unpublishedOnly = value.unpublishedOnly === true
+    const request = mutationRequest(actor, 'community.deletePost', mutation, { postId, expectedRevision, ...(unpublishedOnly ? { unpublishedOnly } : {}) }, now())
 
     return transact(async (tx) => {
       if (!await receiptFor(tx, request)) {
@@ -507,7 +558,8 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         if (target.state === 'deleted') {
           throw new CommunityError('NOT_FOUND')
         }
-        if (target.revision !== expectedRevision) {
+        if (target.revision !== expectedRevision || (unpublishedOnly && target.state !== 'pending'
+          && target.state !== 'rejected' && target.state !== 'reviewUnavailable')) {
           throw new CommunityError('CONFLICT')
         }
         if (!tx.images && !readPublishedContent) {
@@ -528,7 +580,8 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         if (isPublished(target) && target.topics?.length) {
           await removePublicTopics(requireTopicTransaction(tx), target)
         }
-        await tx.putPost({ ...target, state: 'deleted', revision, replyCount: 0, deletedAtMs })
+        const { retryScoreReport: _retryScoreReport, ...deleted } = target
+        await tx.putPost({ ...deleted, state: 'deleted', revision, replyCount: 0, deletedAtMs })
         await remember(tx, request, deletedAtMs, { targetId: postId })
       }
       return { removed: true as const }

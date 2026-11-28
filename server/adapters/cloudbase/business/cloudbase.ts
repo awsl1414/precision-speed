@@ -438,6 +438,18 @@ export function createCloudbaseBusinessHandler(
     cursorSigningKey,
     now,
     verifyPublishedContent: verifyPublishedContent ?? verifyAuthorPublication,
+    readBoundDraftId: ({ ownerId, postId, revision, imageIds }) => mediaStore.transaction(async (media) => {
+      let draftId: string | undefined
+      for (const imageId of imageIds) {
+        const image = await media.getImage(imageId)
+        if (image?.state !== 'bound' || image.ownerId !== ownerId || image.binding.postId !== postId
+          || image.binding.revision !== revision || (draftId && draftId !== image.draftId)) {
+          return undefined
+        }
+        draftId = image.draftId
+      }
+      return draftId
+    }),
   })
   const topicCursorKey = createHmac('sha256', cursorSigningKey)
     .update(JSON.stringify(['precision.community.topic.cursor.v1', appId, environmentId]))

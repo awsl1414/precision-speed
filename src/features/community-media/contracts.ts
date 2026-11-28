@@ -73,8 +73,15 @@ export type CommunityDraftImage = CommunityImageReservation & { readonly path: s
   | { readonly status: 'failed', readonly reason: CommunityMediaUploadFailure }
 )
 
+export interface CommunityBoundDraftImage {
+  readonly localImageId: string
+  readonly imageId: string
+  readonly status: 'bound'
+  readonly issue?: true
+}
+
 export interface CommunityMediaSnapshot {
-  readonly images: readonly CommunityDraftImage[]
+  readonly images: readonly (CommunityDraftImage | CommunityBoundDraftImage)[]
   readonly remaining: number
   readonly uploadedCount: number
   readonly status: 'idle' | 'selecting' | 'uploading'
@@ -88,6 +95,7 @@ export type CommunityMediaUploadResult
 
 export interface CommunityMediaDependencies {
   readonly draftId: string
+  readonly boundImages?: readonly CommunityBoundDraftImage[]
   // 同一草稿重建控制器时也要分配新 ID，避免新文件复用旧文件的封存槽。
   readonly createLocalImageId: () => string
   readonly now: () => number
@@ -99,7 +107,7 @@ export interface CommunityMediaDependencies {
 export interface CommunityMediaDraft {
   readonly getSnapshot: () => CommunityMediaSnapshot
   readonly subscribe: (listener: (snapshot: CommunityMediaSnapshot) => void) => () => void
-  readonly select: (source: CommunityImageSource) => Promise<CommunityMediaSelection>
+  readonly select: (source: CommunityImageSource, replaceId?: string) => Promise<CommunityMediaSelection>
   readonly moveToCover: (localImageId: string) => boolean
   readonly remove: (localImageId: string) => boolean
   // 发帖接入可在交接回调内同步发起当次提交。提交标识和已发出请求的状态查证由发帖流程持有。

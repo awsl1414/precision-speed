@@ -1,11 +1,12 @@
 import type { AuthorPostDetail, AuthorPostSummary, CommunityAuthorDataByOperation } from '../../../shared/cloud/community-author.ts'
 import type { CommunityActor } from '../community/contracts.ts'
 import type { AuthorPostRecord, CommunityAuthorDependencies, VerifiedPublicContent } from './ports.ts'
+import { isMediaId } from '../community-media/index.ts'
 import { CommunityError } from '../community/contracts.ts'
 import { communityDraftPostId } from '../community/index.ts'
 import { badField, fields, identifier } from '../community/input.ts'
 import { createAuthorCursor } from './cursor.ts'
-import { detailPost, draftPost, publicContentCandidates, summarizePost } from './projection.ts'
+import { currentImageIds, detailPost, draftPost, publicContentCandidates, summarizePost } from './projection.ts'
 
 export type { AuthorPostRecord, AuthorPostScan, AuthorSortTuple, CommunityAuthorDependencies, CommunityAuthorStore, VerifiedPublicContent } from './ports.ts'
 export { scoreAttachment } from './projection.ts'
@@ -29,7 +30,7 @@ async function storage<T>(work: () => Promise<T>): Promise<T> {
 }
 
 export function createCommunityAuthorService(dependencies: CommunityAuthorDependencies) {
-  const { store, now, verifyPublishedContent } = dependencies
+  const { store, now, verifyPublishedContent, readBoundDraftId } = dependencies
   const cursor = createAuthorCursor(dependencies)
 
   async function getPost(ownerId: string, postId: string) {
@@ -111,7 +112,30 @@ export function createCommunityAuthorService(dependencies: CommunityAuthorDepend
     if (!post) {
       throw new CommunityError('NOT_FOUND')
     }
-    return detailPost(post, verified)
+    if (post.state !== 'rejected' && post.state !== 'reviewUnavailable') {
+      return detailPost(post, verified)
+    }
+    const imageIds = currentImageIds(post)
+    let draftId = post.draftId
+    if (!draftId && readBoundDraftId && imageIds.length) {
+      draftId = await storage(() => readBoundDraftId({ ownerId, postId, revision: post.revision, imageIds }))
+      const latest = await getPost(ownerId, postId)
+      if (!latest) {
+        throw new CommunityError('NOT_FOUND')
+      }
+      if (latest.state === 'takenDown') {
+        return detailPost(latest, {})
+      }
+      if (latest.revision !== post.revision || latest.state !== post.state) {
+        throw new CommunityError('UNAVAILABLE')
+      }
+    }
+    const detail = detailPost(post, verified)
+    if (draftId && isMediaId(draftId) && communityDraftPostId(ownerId, draftId) === postId
+      && (detail.state === 'rejected' || detail.state === 'reviewUnavailable')) {
+      return { ...detail, revisionDraft: { draftId } }
+    }
+    return detail
   }
 
   async function draftStatus(input: unknown, actor?: Author): Promise<CommunityAuthorDataByOperation['community.draftStatus']> {

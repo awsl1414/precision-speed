@@ -7,7 +7,11 @@ export type AuthorPostRecord = AuthorPostHeader & (
   | (Pick<PostRecord, 'category' | 'body' | 'imageIds' | 'topics' | 'attachment'> & (
     { state: 'published', publishedAtMs: number }
     | { state: 'pending' }
-    | { state: 'rejected' | 'reviewUnavailable', reviewIssues?: readonly unknown[] }
+    | {
+      state: 'rejected' | 'reviewUnavailable'
+      reviewIssues?: readonly unknown[]
+      draftId?: string
+    }
   ))
 )
 
@@ -46,4 +50,5 @@ export interface CommunityAuthorDependencies {
   cursorSigningKey: Uint8Array
   scope: { appId: string, environmentId: string }
   verifyPublishedContent?: (current: Readonly<PublicContentCheck>) => Promise<VerifiedPublicContent>
+  readBoundDraftId?: (current: Readonly<Omit<PublicContentCheck, 'topicIds' | 'hasAttachment'>>) => Promise<string | undefined>
 }

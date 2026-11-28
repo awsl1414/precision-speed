@@ -1,6 +1,6 @@
 import type { AuthorDraftPost, AuthorPostDetail, AuthorPostSummary } from '../../../shared/cloud/community-author.ts'
 import type { CloudIssueV1, CloudPageV1 } from '../../../shared/cloud/index.ts'
-import { hasCommunityImageCover, isCommunityImageIds } from '../community-media/image-projection.ts'
+import { hasCommunityImageCover, isCommunityImageId, isCommunityImageIds } from '../community-media/image-projection.ts'
 import { hasFields, isInteger, isPostScoreAttachment, isText, isTimestamp } from '../community/index.ts'
 
 const versionFields = ['postId', 'revision', 'state', 'submittedAtMs']
@@ -16,8 +16,12 @@ export const authorStateLabels: Record<AuthorDraftPost['state'], string> = {
   takenDown: '已下架',
 }
 
-export function isReviewFailure(post: { state: string } | undefined): boolean {
+export function isReviewFailure<Post extends { state: string }>(post: Post | undefined): post is Post & { state: 'rejected' | 'reviewUnavailable' } {
   return post?.state === 'rejected' || post?.state === 'reviewUnavailable'
+}
+
+export function canDeleteUnpublished(post: { state: string } | undefined): boolean {
+  return post?.state === 'pending' || post?.state === 'rejected' || post?.state === 'reviewUnavailable'
 }
 
 function hasVersion(value: Record<string, unknown>): boolean {
@@ -89,16 +93,20 @@ export function isAuthorDetail(value: unknown): value is AuthorPostDetail {
   if (hasFields(value, [...versionFields, 'title']) && value.state === 'takenDown') {
     return hasVersion(value) && isText(value.title)
   }
-  if (!hasFields(value, contentFields, ['coverImageId', 'attachment', 'publishedAtMs', 'issues'])
+  if (!hasFields(value, contentFields, ['coverImageId', 'attachment', 'publishedAtMs', 'issues', 'revisionDraft'])
     || !hasVersion(value) || value.state === 'takenDown' || !hasImageSummary(value)
     || !isText(value.title) || !isText(value.body)
     || (value.category !== 'networkExperience' && value.category !== 'broadbandPlan')
     || ('attachment' in value && !isPostScoreAttachment(value.attachment))) {
     return false
   }
-  const { imageIds, topics, state, issues } = value
+  const { imageIds, topics, state, issues, revisionDraft } = value
   if (!isCommunityImageIds(imageIds) || imageIds.length !== value.imageCount || imageIds[0] !== value.coverImageId
     || !Array.isArray(topics) || !Array.from(topics).every(topic => isTopic(topic, state === 'published'))) {
+    return false
+  }
+  if ('revisionDraft' in value && ((state !== 'rejected' && state !== 'reviewUnavailable')
+    || !hasFields(revisionDraft, ['draftId']) || !isCommunityImageId(revisionDraft.draftId))) {
     return false
   }
   if (state === 'published') {

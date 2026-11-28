@@ -7,7 +7,7 @@
 
 ## 2. 审核和浏览
 
-- [ ] 2.1 验证目标微信环境的媒体审核、回调和对象权限，实现审核状态和「我的发帖」，覆盖通过、未通过、暂不可用、重新提交和作者删除。服务端审核状态、修订及删除有本地覆盖。「我的发帖」缺未公开帖的删除入口，带图稿异步审核失败后还无法恢复修改或原样重试。待微信真回调及对象权限联验。 [作者页](../../../src/pages/community/mine.vue) · [审核回归](../../../tests/community-media-review/workflow.test.ts) · [社区业务包冒烟](../../../tests/cloud-community-route/rich-sdk-smoke.mjs)
+- [ ] 2.1 验证目标微信环境的媒体审核、回调和对象权限，实现审核状态和「我的发帖」，覆盖通过、未通过、暂不可用、重新提交和作者删除。作者端已接入问题图替换与移除、原样重试和未公开帖确认删除。离线回归覆盖原草稿和附件复用、换号、版本冲突、回执重放及读图授权撤销。待微信真回调及对象权限联验。 [作者页](../../../src/pages/community/mine.vue) · [草稿回归](../../../tests/community-author-client/images.test.ts) · [社区业务包冒烟](../../../tests/cloud-community-route/rich-sdk-smoke.mjs)
 - [ ] 2.2 实现列表首图、详情图组和全屏预览，验证文字帖兼容、单图失败、原图可读与退出后的位置保留。投影与单图重试已有本地回归，待真机用长图验证全屏缩放、切图及返回位置。 [图组测试](../../../tests/community-media/read.test.ts) · [社区投影测试](../../../tests/community-client/client.test.ts)
 - [ ] 2.3 在举报详情展示有权限的配图，验证未公开图片隔离、删除及下架后的访问撤销和元数据移除。举报配图已接入，授权撤销和净化已有本地回归，待用目标环境角色及实际私有对象联验。 [举报详情](../../../src/pages/moderation/detail.vue) · [授权回归](../../../tests/community-media-server/grants.test.ts) · [图片净化测试](../../../server/adapters/cloudbase/media-processing/tests/processing.test.ts)
 

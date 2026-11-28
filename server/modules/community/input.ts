@@ -77,7 +77,7 @@ export function excerpt(body: string): string {
 }
 
 export function postInput(input: unknown, imagesEnabled: boolean) {
-  const value = fields(input, ['draftId', 'postId', 'expectedRevision', 'category', 'title', 'body', 'scoreEvidence', 'scoreReport', 'imageIds', 'topics'])
+  const value = fields(input, ['draftId', 'postId', 'expectedRevision', 'category', 'title', 'body', 'scoreEvidence', 'scoreReport', 'imageIds', 'topics', 'reuseConfirmedAttachment', 'retryUnchanged'])
   if (Object.hasOwn(value, 'scoreEvidence')) {
     badField('scoreEvidence', 'unsupported')
   }
@@ -89,6 +89,14 @@ export function postInput(input: unknown, imagesEnabled: boolean) {
   }
   if (!isMediaImageIdList(value.imageIds)) {
     badField('imageIds', 'invalid')
+  }
+  for (const flag of ['reuseConfirmedAttachment', 'retryUnchanged'] as const) {
+    if (Object.hasOwn(value, flag) && (value[flag] !== true || !Object.hasOwn(value, 'postId') || Object.hasOwn(value, 'scoreReport'))) {
+      badField(flag)
+    }
+  }
+  if (value.retryUnchanged && (value.reuseConfirmedAttachment || value.topics !== undefined)) {
+    badField('retryUnchanged')
   }
 
   const draftId = identifier(value.draftId, 'draftId')
@@ -104,6 +112,8 @@ export function postInput(input: unknown, imagesEnabled: boolean) {
   const content = {
     imageIds: value.imageIds,
     topics: value.topics,
+    reuseConfirmedAttachment: value.reuseConfirmedAttachment === true,
+    retryUnchanged: value.retryUnchanged === true,
     ...(Object.hasOwn(value, 'scoreReport') ? { scoreReport: value.scoreReport } : {}),
   }
   if (!Object.hasOwn(value, 'postId') && !Object.hasOwn(value, 'expectedRevision')) {

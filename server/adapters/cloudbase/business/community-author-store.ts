@@ -2,6 +2,7 @@ import type { AuthorPostRecord, AuthorPostScan, AuthorSortTuple, CommunityAuthor
 import type { CommunityCategory } from '../../../modules/community/contracts.ts'
 import type { CommunityCloudbaseDatabase } from './community-store.ts'
 import { createCommunityAuthorService } from '../../../modules/community-author/index.ts'
+import { readTopicApproval } from './community-review-records.ts'
 
 type AuthorDatabase = Pick<CommunityCloudbaseDatabase, 'collection' | 'command'>
 
@@ -68,7 +69,16 @@ function readPost(value: unknown, ownerId: string, postId: string): AuthorPostRe
   }
   if (state === 'rejected' || state === 'reviewUnavailable') {
     const reviewIssues = data.reviewFailure === undefined ? undefined : optionalList(record(data.reviewFailure).issues)
-    return { ...content, state, reviewIssues }
+    const approval = data.reviewTopicApproval === undefined ? undefined : readTopicApproval(data.reviewTopicApproval)
+    return {
+      ...content,
+      state,
+      reviewIssues,
+      topics: state === 'rejected' && approval
+        ? approval.topics.map(({ name, topicId, reviewedNewName }) => reviewedNewName ? { name } : { topicId, name })
+        : content.topics,
+      ...(typeof data.draftId === 'string' ? { draftId: data.draftId } : {}),
+    }
   }
   return invalidRecord()
 }

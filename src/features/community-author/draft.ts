@@ -1,12 +1,13 @@
 import type { AuthorDraftPost, AuthorPostDetail, AuthorScoreAttachment } from '../../../shared/cloud/community-author.ts'
 import type { CloudIssueV1 } from '../../../shared/cloud/index.ts'
 import type { DraftTopic, DraftTopics, TopicSubmission } from '../community-hashtags/draft-topics.ts'
-import type { CommunityMediaDraft } from '../community-media/index.ts'
+import type { CommunityBoundDraftImage, CommunityMediaDraft } from '../community-media/index.ts'
 import type { TextPostDraft } from '../community/text-draft.ts'
 import type { createCommunityWriter, PostSubmissionInput } from '../community/write.ts'
 import type { createIdentityClient } from '../identity/index.ts'
 import type { createCommunityAuthorClient } from './client.ts'
 import type { DraftScoreAttachment } from './score-attachment.ts'
+import { validateTopicName } from '../../../shared/community/topic-name.ts'
 import { toTopicSubmissions } from '../community-hashtags/draft-topics.ts'
 import { validatePostDraft } from '../community/text-draft.ts'
 import { communityCommand, describePostScoreError, newCommunityId } from '../community/write.ts'
@@ -15,6 +16,8 @@ import { authorStateLabels, isReviewFailure } from './contracts.ts'
 
 type Input = PostSubmissionInput
 type Command = ReturnType<typeof communityCommand<'community.submitPost'>>
+type RevisionDetail = Extract<AuthorPostDetail, { state: 'rejected' | 'reviewUnavailable' }>
+type CreateImages = (draftId: string, boundImages?: readonly CommunityBoundDraftImage[]) => CommunityMediaDraft
 
 interface DraftAttempt {
   command: Command
@@ -34,12 +37,18 @@ export interface AuthorDraft {
   topicIssues?: readonly DraftTopicIssue[]
   images?: CommunityMediaDraft
   scoreAttachment?: DraftScoreAttachment
+  confirmedAttachment?: AuthorScoreAttachment
   scoreIssue?: string
   owner?: string
+  ownerToken?: string
   post?: AuthorDraftPost
   attempt?: DraftAttempt
+  retryInput?: Input
   rejectedInput?: Input
   rejectedTopics?: readonly TopicSubmission[]
+  boundImageIds?: readonly string[]
+  rejectedImageIds?: readonly string[]
+  revisionMessage?: string
 }
 
 function matchesTopic(topic: DraftTopic, submitted: TopicSubmission): boolean {
@@ -71,7 +80,7 @@ const unknownMessage = '暂时无法确认提交结果。草稿已保留，请�
 const expiredMessage = '原请求已过期，已查询草稿状态。请返回草稿并重新确认。'
 const retryWindowMs = 7 * 24 * 60 * 60 * 1000
 
-export function createAuthorDraft(draftId = newCommunityId(), createImages?: (draftId: string) => CommunityMediaDraft): AuthorDraft {
+export function createAuthorDraft(draftId = newCommunityId(), createImages?: CreateImages): AuthorDraft {
   return { draftId, text: { category: '', title: '', body: '' }, ...(createImages ? { images: createImages(draftId) } : {}) }
 }
 
@@ -92,41 +101,138 @@ export function createAuthorDrafts() {
         }
       }
     },
-    takeSpeedDraft(owner: string | undefined) {
-      if (speedDraft && (speedDraft.owner === undefined || speedDraft.owner === owner)) {
+    takeSpeedDraft(owner: string | undefined, token?: string) {
+      if (speedDraft && (!speedDraft.ownerToken || speedDraft.ownerToken === token)
+        && (speedDraft.owner === undefined || speedDraft.owner === owner)) {
         const draft = speedDraft
         speedDraft = undefined
         return draft
       }
     },
     retain(draft: AuthorDraft) {
-      if (draft.attempt || isReviewFailure(draft.post)) {
+      if (!draft.revisionMessage && (draft.attempt || isReviewFailure(draft.post))) {
         drafts.set(draft.draftId, draft)
       }
       else {
         drafts.delete(draft.draftId)
       }
     },
-    unresolved(owner: string | undefined) {
-      return owner ? Array.from(drafts.values()).reverse().find(draft => draft.owner === owner && draft.attempt) : undefined
+    unresolved(owner: string | undefined, token?: string) {
+      return owner
+        ? Array.from(drafts.values()).reverse().find(draft =>
+            draft.owner === owner && (!draft.ownerToken || draft.ownerToken === token) && draft.attempt)
+        : undefined
     },
-    forPost(owner: string | undefined, postId: string, revision: number) {
+    forPost(owner: string | undefined, postId: string, revision: number, token?: string) {
       return owner
         ? Array.from(drafts.values()).find(draft =>
-            draft.owner === owner && draft.post?.postId === postId && draft.post.revision === revision && isReviewFailure(draft.post))
+            draft.owner === owner && (!draft.ownerToken || draft.ownerToken === token)
+            && draft.post?.postId === postId && draft.post.revision === revision && isReviewFailure(draft.post))
         : undefined
+    },
+    forgetPost(postId: string) {
+      for (const [draftId, draft] of drafts) {
+        if (draft.post?.postId === postId) {
+          draft.images?.discard()
+          drafts.delete(draftId)
+          if (speedDraft === draft) {
+            speedDraft = undefined
+          }
+        }
+      }
     },
   }
 }
 
-export function canContinueTextPost(detail: AuthorPostDetail): boolean {
-  return (detail.state === 'rejected' || detail.state === 'reviewUnavailable')
-    && detail.imageIds.length === 0 && !detail.attachment
+export function canContinueAuthorPost(detail: AuthorPostDetail, saved?: AuthorDraft): detail is RevisionDetail {
+  return isReviewFailure(detail) && (!!detail.revisionDraft || !!saved)
+}
+
+export function restoreAuthorRevision(
+  detail: RevisionDetail,
+  owner: string,
+  ownerToken: string,
+  createImages?: CreateImages,
+  legacy?: AuthorDraft,
+): AuthorDraft | undefined {
+  const draftId = detail.revisionDraft?.draftId ?? legacy?.draftId
+  if (!draftId || (detail.state === 'rejected' && detail.imageIds.length && !createImages)) {
+    return undefined
+  }
+  const { category, title, body, postId, revision, state, submittedAtMs, imageIds } = detail
+  const saved = legacy?.draftId === draftId && legacy.post?.postId === postId
+    && legacy.post.revision === revision && legacy.post.state === state && !legacy.revisionMessage
+    ? legacy
+    : undefined
+  if (saved?.ownerToken === ownerToken && saved.boundImageIds) {
+    return saved
+  }
+  const topics = detail.topics.map((topic): DraftTopic => {
+    const name = 'name' in topic ? topic.name : '已关联话题'
+    const normalized = validateTopicName(name)
+    return {
+      displayName: name,
+      normalizedName: 'topicId' in topic ? topic.topicId : normalized.ok ? normalized.normalizedName : name,
+      ...('topicId' in topic ? { topicId: topic.topicId } : {}),
+    }
+  })
+  const submittedTopics = toTopicSubmissions(topics)
+  const input = { draftId, postId, expectedRevision: revision, category, title, body, imageIds }
+  const rejectedImageIds = detail.issues.flatMap(({ field, index }) =>
+    state === 'rejected' && field === 'imageIds' && index !== undefined ? [imageIds[index]] : [])
+  const boundImages = imageIds.map((imageId): CommunityBoundDraftImage => ({
+    localImageId: imageId,
+    imageId,
+    status: 'bound',
+    ...(rejectedImageIds.includes(imageId) ? { issue: true } : {}),
+  }))
+  const draft: AuthorDraft = {
+    ...createAuthorDraft(draftId),
+    text: { category, title, body },
+    owner,
+    ownerToken,
+    post: { postId, revision, state, submittedAtMs },
+    topics,
+    topicIssues: toDraftTopicIssues(detail.issues, submittedTopics),
+    confirmedAttachment: detail.attachment,
+    boundImageIds: imageIds,
+    rejectedImageIds,
+    images: createImages?.(draftId, boundImages),
+  }
+  if (state === 'rejected') {
+    draft.rejectedInput = input
+    draft.rejectedTopics = draft.topicIssues?.map(issue => issue.topic)
+    if (saved) {
+      Object.assign(draft.text, saved.text)
+      draft.topics = saved.topics ?? topics
+      draft.scoreAttachment = detail.attachment ? undefined : saved.scoreAttachment
+    }
+  }
+  else {
+    const legacyReport = !detail.attachment && !saved?.ownerToken ? saved?.scoreAttachment?.report : undefined
+    draft.retryInput = saved?.retryInput ?? (detail.revisionDraft && !legacyReport
+      ? { ...input, retryUnchanged: true }
+      : {
+          ...input,
+          topics: legacyReport && saved?.topics ? toTopicSubmissions(saved.topics) : submittedTopics,
+          ...(detail.attachment ? { reuseConfirmedAttachment: true } : legacyReport ? { scoreReport: Object.freeze({ ...legacyReport }) } : {}),
+        })
+  }
+  if (saved?.attempt?.command.input.expectedRevision === revision) {
+    draft.attempt = saved.attempt
+  }
+  return draft
 }
 
 export function prepareAuthorDraft(draft: AuthorDraft): { input: Input } | { error: string } {
+  if (draft.revisionMessage) {
+    return { error: draft.revisionMessage }
+  }
   if (draft.attempt) {
     return { input: draft.attempt.command.input }
+  }
+  if (draft.post?.state === 'reviewUnavailable' && draft.retryInput) {
+    return { input: draft.retryInput }
   }
   const validation = validatePostDraft(draft.draftId, draft.text)
   if ('error' in validation) {
@@ -141,24 +247,31 @@ export function prepareAuthorDraft(draft: AuthorDraft): { input: Input } | { err
   if (post && !isReviewFailure(post)) {
     return { error: `帖子${authorStateLabels[post.state]}。` }
   }
+  const rejectedImages = draft.rejectedImageIds
+  if (rejectedImages?.length && draft.images?.getSnapshot().images.some(image =>
+    image.status === 'bound' && rejectedImages.includes(image.imageId))) {
+    return { error: '请先移除或更换未通过审核的图片。' }
+  }
   if (post?.state === 'rejected' && rejectedInput?.title === input.title && rejectedInput.body === input.body) {
     const rejectedTopicChanged = draft.rejectedTopics?.some(topic => !draft.topics?.some(selected => matchesTopic(selected, topic)))
-    if (!rejectedTopicChanged) {
+    if (!rejectedTopicChanged && !rejectedImages?.length) {
       return { error: '请先修改未通过审核的内容。' }
     }
   }
-  return { input: post ? { ...input, postId: post.postId, expectedRevision: post.revision } : input }
+  return { input: post
+    ? { ...input, postId: post.postId, expectedRevision: post.revision, ...(draft.confirmedAttachment ? { reuseConfirmedAttachment: true } : {}) }
+    : input }
 }
 
 function postCommand(input: Input, imageIds = input.imageIds): Command {
   return communityCommand('community.submitPost', Object.freeze({
     ...input,
-    topics: Object.freeze((input.topics ?? []).map(topic => Object.freeze({ ...topic }))),
+    ...(input.retryUnchanged ? {} : { topics: Object.freeze((input.topics ?? []).map(topic => Object.freeze({ ...topic }))) }),
     imageIds: Object.freeze([...imageIds]),
   }))
 }
 
-function matchesAttachment(attachment: AuthorScoreAttachment | undefined, report: NonNullable<Input['scoreReport']>): boolean {
+function matchesAttachment(attachment: AuthorScoreAttachment | undefined, report: Pick<AuthorScoreAttachment, 'downloadBps' | 'uploadBps' | 'latencyMs' | 'networkType'>): boolean {
   return !!attachment && attachment.downloadBps === report.downloadBps && attachment.uploadBps === report.uploadBps
     && attachment.latencyMs === report.latencyMs && attachment.networkType === report.networkType
 }
@@ -190,6 +303,9 @@ export function createAuthorDraftSubmission({
     draft.attempt = undefined
     draft.topicIssues = topicIssues
     draft.scoreIssue = undefined
+    draft.retryInput = post.state === 'reviewUnavailable'
+      ? { ...command.input, postId: post.postId, expectedRevision: post.revision }
+      : undefined
     draft.rejectedInput = post.state === 'rejected' ? command.input : undefined
     draft.rejectedTopics = post.state === 'rejected' && topicIssues.length === issues.length
       ? topicIssues.filter(issue => issue.reason === 'rejected').map(issue => issue.topic)
@@ -205,20 +321,44 @@ export function createAuthorDraftSubmission({
       if (identity.currentCredential()?.sessionToken !== token || authorAccount(identity) !== draft.owner) {
         return { message: accountMessage }
       }
+      if (post?.state === 'takenDown') {
+        record(draft, command, post)
+        return { message: '帖子已下架。' }
+      }
+      if (draft.ownerToken && postId && (outcome === 'conflict' || (post && post.revision > expectedRevision + 1))) {
+        draft.attempt = undefined
+        draft.revisionMessage = !post
+          ? '帖子已删除或当前账号无法查看。'
+          : post.revision === expectedRevision && isReviewFailure(post)
+            ? '暂时无法按原内容重试，请返回「我的发帖」查看。'
+            : '帖子状态已变化，请返回「我的发帖」查看。'
+        return { message: draft.revisionMessage }
+      }
       if (post && (postId === undefined || post.postId === postId) && post.revision > expectedRevision) {
         const { scoreReport, imageIds, topics } = command.input
-        const verifyPublishedImages = post.state === 'published' && imageIds.length > 0
+        const verifyImages = imageIds.length > 0 || (draft.boundImageIds?.length ?? 0) > 0
+        const verifyScore = command.input.reuseConfirmedAttachment || command.input.retryUnchanged
+          ? draft.confirmedAttachment
+          : undefined
         const verifyAttachment = (post.state === 'published' || post.state === 'pending') && scoreReport
-        const needIssues = isReviewFailure(post) && (topics?.length || imageIds.length) && attempt.issues === undefined
-        if (verifyPublishedImages || verifyAttachment || needIssues) {
+        const needIssues = isReviewFailure(post) && (command.input.retryUnchanged
+          || ((topics?.length || imageIds.length) && attempt.issues === undefined))
+        if (verifyImages || verifyAttachment || verifyScore || needIssues) {
           const detail = await author.myPost(post.postId, token)
           if (identity.currentCredential()?.sessionToken !== token || authorAccount(identity) !== draft.owner) {
             return { message: accountMessage }
           }
           if (detail.revision !== post.revision || detail.state !== post.state || !('imageIds' in detail)
-            || (verifyPublishedImages && (detail.imageIds.length !== imageIds.length
+            || (verifyImages && (detail.title !== command.input.title || detail.body !== command.input.body
+              || detail.category !== command.input.category || detail.imageIds.length !== imageIds.length
               || detail.imageIds.some((id, index) => id !== imageIds[index])))
+            || (verifyScore && !matchesAttachment(detail.attachment, verifyScore))
             || (verifyAttachment && !matchesAttachment(detail.attachment, verifyAttachment))) {
+            if (draft.ownerToken && postId) {
+              draft.attempt = undefined
+              draft.revisionMessage = '帖子状态已变化，请返回「我的发帖」查看。'
+              return { message: draft.revisionMessage }
+            }
             return { message: unknownMessage }
           }
           return { message: record(draft, command, post, 'issues' in detail ? detail.issues : [], detail.topics) }
@@ -260,7 +400,8 @@ export function createAuthorDraftSubmission({
           return '暂时无法核验微信账号。草稿已保留。'
         }
         verifiedToken = identity.currentCredential()?.sessionToken
-        if (verifiedToken && authorAccount(identity) !== draft.owner) {
+        if ((draft.ownerToken && verifiedToken !== draft.ownerToken)
+          || (verifiedToken && authorAccount(identity) !== draft.owner)) {
           return accountMessage
         }
       }
@@ -276,12 +417,13 @@ export function createAuthorDraftSubmission({
       }
 
       const media = draft.images
-      const hasImages = !!media?.getSnapshot().images.length
+      const hasImages = !draft.retryInput && !!media?.getSnapshot().images.length
       let command = attempt?.command ?? (hasImages ? undefined : postCommand(prepared.input))
       let writeToken: string | undefined
       function checkAccount(token: string) {
         const owner = authorAccount(identity)
-        if (!owner || (draft.owner !== undefined && owner !== draft.owner) || (verifiedToken && verifiedToken !== token)) {
+        if (!owner || (draft.owner !== undefined && owner !== draft.owner) || (verifiedToken && verifiedToken !== token)
+          || (draft.ownerToken && draft.ownerToken !== token)) {
           return accountMessage
         }
       }
@@ -312,6 +454,9 @@ export function createAuthorDraftSubmission({
         }
         writeToken = token
         draft.owner = authorAccount(identity)
+        if (command.input.imageIds.length) {
+          draft.ownerToken = token
+        }
         draft.attempt = { command, outcome: 'uncertain' }
         retain(draft)
       })

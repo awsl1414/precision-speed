@@ -1,6 +1,6 @@
 import type { createWechatCloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
 import type { WechatCommunityMediaUploadHost } from '../../platform/wechat/community-media.ts'
-import type { CommunityMediaSource } from './contracts.ts'
+import type { CommunityBoundDraftImage, CommunityMediaSource } from './contracts.ts'
 import { cloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
 import { isCommunityCosUploadOrigin, isCommunityHttpsOrigin } from '../../platform/wechat/community-media-origin.ts'
 import { createWechatCommunityMediaSource, createWechatCommunityMediaStorage } from '../../platform/wechat/community-media.ts'
@@ -35,8 +35,9 @@ export function createComposeImageFactory(
       abort() {},
     }),
   }, uploadHost)
-  return (draftId: string) => createCommunityMediaDraft({
+  return (draftId: string, boundImages?: readonly CommunityBoundDraftImage[]) => createCommunityMediaDraft({
     draftId,
+    boundImages,
     createLocalImageId: newCommunityId,
     now,
     currentCredential: identity.currentCredential,

@@ -1,4 +1,3 @@
-import type { ScoreReportV1 } from '../../../server/modules/ranking/model.ts'
 import type { CommunityDataByOperation, CommunityInputByOperation, CommunityMutationOperation } from '../../../shared/cloud/community.ts'
 import type { CloudFailureV1, CloudMutationV1, CloudRequestV1 } from '../../../shared/cloud/index.ts'
 import type { createWechatCloud } from '../../platform/wechat/cloud.ts'
@@ -8,10 +7,7 @@ import { hasFields, isInteger, isReply, isText, isTimestamp } from './index.ts'
 
 type Operation = CommunityMutationOperation
 type TextSubmission = CommunityInputByOperation['community.submitPost']
-export type PostSubmissionInput = Omit<TextSubmission, 'imageIds' | 'postId' | 'expectedRevision'> & {
-  readonly imageIds: readonly string[]
-  readonly scoreReport?: ScoreReportV1
-} & ({ postId?: never, expectedRevision?: never } | { postId: string, expectedRevision: number })
+export type PostSubmissionInput = TextSubmission
 type WriteInputs = Omit<CommunityInputByOperation, 'community.submitPost'> & { 'community.submitPost': PostSubmissionInput }
 type TextSubmissionReceipt = CommunityDataByOperation['community.submitPost']
 type WriteData = Omit<CommunityDataByOperation, 'community.submitPost'> & {

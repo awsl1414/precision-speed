@@ -258,8 +258,30 @@ export async function smokeRichCommunity({
     ...retryInput,
     scoreReport: { ...scoreReport, roundId: Buffer.alloc(16, 13).toString('base64url') },
   }, mutation('different-confirmed-report')), badReport('round_conflict'))
+  const { draftId: _savedDraftId, ...oldRow } = documents.get(postKey(postId))
+  documents.set(postKey(postId), oldRow)
+  const failedDetail = await mine(postId)
+  assert.deepEqual(failedDetail.revisionDraft, { draftId })
+  assert.doesNotMatch(JSON.stringify(failedDetail), /reviewTopicApproval|confirmedScoreDigest|ownerId|openId|stagingKey|finishedAtMs/)
+  const approvedRetry = {
+    draftId: failedDetail.revisionDraft.draftId,
+    postId,
+    expectedRevision: failedDetail.revision,
+    category: failedDetail.category,
+    title: failedDetail.title,
+    body: failedDetail.body,
+    imageIds: failedDetail.imageIds,
+    retryUnchanged: true,
+  }
+  await fail(event(submit, { ...approvedRetry, body: '改过的正文' }, mutation('changed-approved-retry')), conflict)
+  await fail(event(submit, { ...approvedRetry, imageIds: [secondId, firstId] }, mutation('changed-image-order')), conflict)
+  useReporter()
+  await fail(event(submit, approvedRetry, mutation('foreign-approved-retry', reporter)), missing)
+  useOwner()
   advance(1000)
-  const retry = await call(submit, retryInput, mutation('rich-retry'))
+  const approvedRequest = mutation('rich-retry')
+  const retry = await call(submit, approvedRetry, approvedRequest)
+  assert.deepEqual(await call(submit, approvedRetry, approvedRequest), retry)
   assert.equal(retry.revision, 2)
   assert.deepEqual(await call(submit, draft, request), retry)
   assert.equal(documents.get(postKey(postId)).reviewSubmissionDigest, row.reviewSubmissionDigest)
@@ -273,9 +295,18 @@ export async function smokeRichCommunity({
   const rejected = await mine(postId)
   assert.equal(rejected.state, 'rejected')
   assert.deepEqual(rejected.issues, [{ field: 'imageIds', index: 1, reason: 'rejected' }])
+  assert.deepEqual(rejected.topics, [{ name: '光纤' }, { name: '上海网络' }])
   const stalePass = reviewResult(retry, firstId, 'pass')
   const retiredKey = objectKey(asset(secondId).variants.full.key)
-  const revision = await call(submit, { ...draft, postId, expectedRevision: 2, imageIds: [replacementId, firstId] }, mutation('rich-replace'))
+  const { scoreReport: _report, ...editable } = draft
+  const revision = await call(submit, {
+    ...editable,
+    postId,
+    expectedRevision: 2,
+    imageIds: [firstId, replacementId],
+    topics: rejected.topics,
+    reuseConfirmedAttachment: true,
+  }, mutation('rich-replace'))
   assert.equal(revision.state, 'pending')
   assert.equal(revision.revision, 3)
   assert.equal(work(retry, firstId).state, 'cancelled')
@@ -294,16 +325,16 @@ export async function smokeRichCommunity({
   assert.deepEqual(published, { ...revision, state: 'published', publishedAtMs: now() })
   assert.deepEqual(documents.get(scoreClaimKey), claim)
   const post = await call('community.post', publicInput)
-  assert.deepEqual(post.imageIds, [replacementId, firstId])
-  assert.equal(post.coverImageId, replacementId)
+  assert.deepEqual(post.imageIds, [firstId, replacementId])
+  assert.equal(post.coverImageId, firstId)
   assert.deepEqual(post.attachment, attachment)
   assert.deepEqual(post.topics.map(({ name }) => name), ['光纤', '上海网络'])
   assert.deepEqual((await mine(postId)).topics, post.topics)
   assert.deepEqual((await mine(postId)).attachment, attachment)
   const minePage = await call('community.mine', { limit: 1 }, owner)
-  assert.equal(minePage.items[0].coverImageId, replacementId)
+  assert.equal(minePage.items[0].coverImageId, firstId)
   const summary = (await call('community.list', { limit: 1 })).items[0]
-  assert.equal(summary.coverImageId, replacementId)
+  assert.equal(summary.coverImageId, firstId)
   assert.equal(summary.imageCount, 2)
   const topicInput = { topicId: post.topics[0].topicId, limit: 1 }
   const page = await call('community.topicPosts', topicInput)
@@ -314,6 +345,7 @@ export async function smokeRichCommunity({
   const publicGrant = await call(imageGrant, grantInput)
   assert.equal((await grants.authorizeImageRead({ ...publicGrant, imageId: firstId, variant: 'full' })).status, 200)
   const ownGrant = await call(imageGrant, { ...grantInput, view: 'mine' }, owner)
+  await fail(event('community.deletePost', { postId, expectedRevision: published.revision, unpublishedOnly: true }, mutation('delete-raced-publication')), conflict)
   const lostObject = objectKey(asset(firstId).variants.thumb.key)
   const savedObject = documents.get(lostObject)
   documents.delete(lostObject)
@@ -339,7 +371,7 @@ export async function smokeRichCommunity({
   await fail(event('moderation.report', evidenceInput, reporter), forbidden)
   documents.set(roleKey, { _id: reporterId, enabled: true })
   const reportGrantInput = { ...grantInput, view: 'report', reportId }
-  assert.deepEqual((await call('moderation.report', evidenceInput, reporter)).imageIds, [replacementId, firstId])
+  assert.deepEqual((await call('moderation.report', evidenceInput, reporter)).imageIds, [firstId, replacementId])
   await fail(event(imageGrant, { ...reportGrantInput, reportId: 'wrong-case' }, reporter), missing)
   const takeDownInput = { reportId, expectedTargetRevision: revision.revision }
   failReceipt(true)
@@ -353,7 +385,7 @@ export async function smokeRichCommunity({
   for (const grant of [publicGrant, ownGrant]) {
     assert.equal((await grants.authorizeImageRead({ ...grant, imageId: firstId, variant: 'full' })).status, 404)
   }
-  assert.deepEqual((await call('moderation.report', evidenceInput, reporter)).imageIds, [replacementId, firstId])
+  assert.deepEqual((await call('moderation.report', evidenceInput, reporter)).imageIds, [firstId, replacementId])
   const reportGrant = await call(imageGrant, reportGrantInput, reporter)
   assert.equal((await grants.authorizeImageRead({ ...reportGrant, imageId: firstId, variant: 'full' })).status, 200)
   documents.delete(lostObject)
@@ -371,7 +403,7 @@ export async function smokeRichCommunity({
   await fail(event('community.myPost', publicInput, owner), missing)
   useReporter()
   documents.set(roleKey, { _id: reporterId, enabled: true })
-  assert.deepEqual((await call('moderation.report', evidenceInput, reporter)).imageIds, [replacementId, firstId])
+  assert.deepEqual((await call('moderation.report', evidenceInput, reporter)).imageIds, [firstId, replacementId])
   useOwner()
 
   const [textImage] = await upload('text-review-draft', 1)
@@ -434,7 +466,7 @@ export async function smokeRichCommunity({
     view: 'mine',
   }, owner)
   assert.equal((await grants.authorizeImageRead({ ...beforeDelete, imageId: deleteImage, variant: 'full' })).status, 200)
-  const deleteInput = { postId: toDelete.postId, expectedRevision: toDelete.revision }
+  const deleteInput = { postId: toDelete.postId, expectedRevision: toDelete.revision, unpublishedOnly: true }
   const deletion = mutation('delete-reviewing-post')
   failReceipt(true)
   await fail(event('community.deletePost', deleteInput, deletion), unavailable)
@@ -450,6 +482,27 @@ export async function smokeRichCommunity({
   assert.deepEqual(await status(deleteDraft.draftId), { post: null })
   await fail(event(submit, deleteDraft, deleteRequest), missing)
 
+  for (const state of ['rejected', 'reviewUnavailable']) {
+    const draftId = `delete-${state}`
+    const [imageId] = await upload(draftId, 1)
+    const pendingPost = await call(submit, { ...textDraft, draftId, imageIds: [imageId] }, mutation(draftId))
+    await processImage(pendingPost, imageId)
+    await reviewResult(pendingPost, imageId, state === 'rejected' ? 'risky' : null)()
+    assert.equal((await mine(pendingPost.postId)).state, state)
+    const read = await call(imageGrant, { postId: pendingPost.postId, imageIds: [imageId], variant: 'full', view: 'mine' }, owner)
+    const input = { postId: pendingPost.postId, expectedRevision: pendingPost.revision, unpublishedOnly: true }
+    useReporter()
+    await fail(event('community.deletePost', input, mutation(`foreign-${draftId}`, reporter)), missing)
+    useOwner()
+    const deletion = mutation(`confirmed-${draftId}`)
+    await fail(event('community.deletePost', { ...input, expectedRevision: pendingPost.revision + 1 }, deletion), conflict)
+    assert.deepEqual(await call('community.deletePost', input, deletion), { removed: true })
+    assert.deepEqual(await call('community.deletePost', input, deletion), { removed: true })
+    assert.equal(asset(imageId).state, 'retired')
+    assert.equal((await grants.authorizeImageRead({ ...read, imageId, variant: 'full' })).status, 404)
+    assert.equal((await call('community.mine', {}, owner)).items.some(item => item.postId === pendingPost.postId), false)
+  }
+
   advance(60_000)
   useFixture()
   const racedReport = { ...scoreReport, roundId: Buffer.alloc(16, 20).toString('base64url') }
@@ -462,4 +515,51 @@ export async function smokeRichCommunity({
   assert.ok(winner >= 0)
   assert.deepEqual(outcomes[1 - winner].error, badReport('round_conflict'))
   assert.equal(documents.get(`score_claims/${scoreKeyFor(scope, racedReport.roundId)}`).ownerId, [ownerId, reporterId][winner])
+
+  useOwner()
+  advance(60_000)
+  const failedDraftId = 'sync-review-with-unconfirmed-score'
+  const [failedImage] = await upload(failedDraftId, 1)
+  const lateScore = { ...scoreReport, roundId: Buffer.alloc(16, 27).toString('base64url') }
+  const failedDraft = { ...textDraft, draftId: failedDraftId, imageIds: [failedImage], topics: [{ name: '有线测速' }], scoreReport: lateScore }
+  setReview({ unavailable: failedDraft.title })
+  await fail(event(submit, failedDraft, mutation('sync-score-fail')), {
+    code: 'REVIEW_UNAVAILABLE',
+    retryable: true,
+    issues: [{ field: 'title', reason: 'unavailable' }],
+  })
+  const failedPostId = communityDraftPostId(ownerId, failedDraftId)
+  const syncFailure = await mine(failedPostId)
+  assert.equal(syncFailure.state, 'reviewUnavailable')
+  assert.equal(syncFailure.attachment, undefined)
+  assert.doesNotMatch(JSON.stringify(syncFailure), /retryScoreReport|roundId|finishedAtMs|local-method/)
+  assert.equal(documents.has(`score_claims/${scoreKeyFor(scope, lateScore.roundId)}`), false)
+  const syncRetryInput = {
+    ...textDraft,
+    topics: undefined,
+    draftId: syncFailure.revisionDraft.draftId,
+    postId: failedPostId,
+    expectedRevision: syncFailure.revision,
+    imageIds: syncFailure.imageIds,
+    retryUnchanged: true,
+  }
+  setReview({})
+  const synced = await call(submit, syncRetryInput, mutation('sync-exact-retry'))
+  assert.equal(synced.revision, 2)
+  assert.deepEqual((await mine(failedPostId)).attachment, attachment)
+  assert.deepEqual((await mine(failedPostId)).topics.map(({ name }) => name), ['有线测速'])
+  assert.equal(documents.get(postKey(failedPostId)).retryScoreReport, undefined)
+  await processImage(synced, failedImage)
+  await reviewResult(synced, failedImage, 'risky')()
+  const onlyText = await call(submit, {
+    ...textDraft,
+    draftId: failedDraftId,
+    postId: failedPostId,
+    expectedRevision: synced.revision,
+    topics: (await mine(failedPostId)).topics,
+    reuseConfirmedAttachment: true,
+  }, mutation('score-with-all-images-removed'))
+  assert.equal(onlyText.state, 'published')
+  assert.equal(asset(failedImage).state, 'retired')
+  assert.deepEqual((await call('community.post', { postId: failedPostId })).attachment, attachment)
 }

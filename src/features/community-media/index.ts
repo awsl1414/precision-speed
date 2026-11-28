@@ -1,4 +1,5 @@
 import type {
+  CommunityBoundDraftImage,
   CommunityDraftImage,
   CommunityImageSelectionFailure,
   CommunityImageSource,
@@ -15,6 +16,7 @@ import type { LocalImage } from './selection.ts'
 import { COMMUNITY_MAX_IMAGES, prepareCommunityImage } from './selection.ts'
 
 export type {
+  CommunityBoundDraftImage,
   CommunityDraftImage,
   CommunityImageInspection,
   CommunityImageLease,
@@ -48,6 +50,10 @@ interface DraftEntry {
   }
 }
 
+function isLocalImage(entry: DraftEntry | CommunityBoundDraftImage): entry is DraftEntry {
+  return 'image' in entry
+}
+
 interface UploadRun {
   readonly context: CommunityMediaContext
   readonly outcome: Promise<CommunityMediaUploadResult>
@@ -72,8 +78,9 @@ function abort(request?: CommunityMediaRequest<unknown>): void {
 }
 
 export function createCommunityMediaDraft(deps: CommunityMediaDependencies): CommunityMediaDraft {
-  const entries: DraftEntry[] = []
-  const allocatedIds = new Set<string>()
+  const entries: (DraftEntry | CommunityBoundDraftImage)[] = [...(deps.boundImages ?? [])]
+  const allocatedIds = new Set(entries.map(entry => entry.localImageId))
+  const restrictChanges = deps.boundImages?.some(image => image.issue) === true
   const listeners = new Set<(snapshot: CommunityMediaSnapshot) => void>()
   let active: UploadRun | undefined
   let selecting = false
@@ -123,7 +130,10 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
 
   function getSnapshot(): CommunityMediaSnapshot {
     const token = currentToken()
-    const images = entries.map((entry): CommunityDraftImage => {
+    const images = entries.map((entry): CommunityDraftImage | CommunityBoundDraftImage => {
+      if ('status' in entry) {
+        return entry
+      }
       const image = { localImageId: entry.localImageId, ...entry.image }
       if (active?.current === entry) {
         return { ...image, status: 'uploading' }
@@ -136,7 +146,7 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
     return {
       images,
       remaining: COMMUNITY_MAX_IMAGES - images.length,
-      uploadedCount: images.filter(image => image.status === 'uploaded').length,
+      uploadedCount: images.filter(image => image.status === 'uploaded' || image.status === 'bound').length,
       status: active ? 'uploading' : selecting ? 'selecting' : 'idle',
     }
   }
@@ -162,11 +172,16 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
     }
   }
 
-  async function select(source: CommunityImageSource): Promise<CommunityMediaSelection> {
+  async function select(source: CommunityImageSource, replaceId?: string): Promise<CommunityMediaSelection> {
     if (active || selecting || discarded) {
       return { status: 'busy' }
     }
-    const count = COMMUNITY_MAX_IMAGES - entries.length
+    const replacement = replaceId === undefined ? undefined : entries.find(entry => entry.localImageId === replaceId)
+    if ((replaceId !== undefined && !replacement)
+      || (restrictChanges && (!replacement || ('status' in replacement && !replacement.issue)))) {
+      return { status: 'busy' }
+    }
+    const count = replacement ? 1 : COMMUNITY_MAX_IMAGES - entries.length
     if (count === 0) {
       return { status: 'limit' }
     }
@@ -200,7 +215,16 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
           continue
         }
         allocatedIds.add(localImageId)
-        entries.push({ localImageId, image })
+        const entry = { localImageId, image }
+        if (replacement) {
+          entries.splice(entries.indexOf(replacement), 1, entry)
+          if (!('status' in replacement)) {
+            release([replacement])
+          }
+        }
+        else {
+          entries.push(entry)
+        }
         addedCount++
       }
       return { status: 'added', addedCount, issues }
@@ -307,7 +331,7 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
       run.stop()
       abort(run.request)
       if (!discarded) {
-        release(entries.filter(entry => !readyAsset(entry, run.context.sessionToken)))
+        release(entries.filter(isLocalImage).filter(entry => !readyAsset(entry, run.context.sessionToken)))
       }
     }
     run.resolve(result)
@@ -321,7 +345,7 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
       await (cleanup ? Promise.race([cleanup, run.stopped]) : Promise.resolve())
       for (const entry of entries) {
         checkActive(run)
-        if (!readyAsset(entry, sessionToken)) {
+        if (!('status' in entry) && !readyAsset(entry, sessionToken)) {
           await uploadImage(run, entry)
         }
       }
@@ -329,6 +353,10 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
       const imageIds: string[] = []
       const localImageIds: string[] = []
       for (const entry of entries) {
+        if ('status' in entry) {
+          imageIds.push(entry.imageId)
+          continue
+        }
         const asset = readyAsset(entry, sessionToken)
         if (asset) {
           imageIds.push(asset.imageId)
@@ -371,6 +399,9 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
     },
     select,
     moveToCover(localImageId) {
+      if (restrictChanges) {
+        return false
+      }
       const index = editableIndex(localImageId)
       if (index <= 0) {
         return index === 0
@@ -382,10 +413,14 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
     },
     remove(localImageId) {
       const index = editableIndex(localImageId)
-      if (index < 0) {
+      const entry = entries[index]
+      if (!entry || (restrictChanges && 'status' in entry && !entry.issue)) {
         return false
       }
-      release(entries.splice(index, 1))
+      const [removed] = entries.splice(index, 1)
+      if (!('status' in removed)) {
+        release([removed])
+      }
       publish()
       return true
     },
@@ -432,7 +467,7 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
       if (active) {
         finish(active, { status: cancelled })
       }
-      release(entries.splice(0))
+      release(entries.splice(0).filter(isLocalImage))
       publish()
     },
   }

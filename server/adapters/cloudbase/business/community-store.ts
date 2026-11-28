@@ -93,6 +93,7 @@ export function readCloudbasePost(id: string, data: Document): PostRecord {
   return {
     postId: id,
     ownerId: text(data.ownerId),
+    ...(data.draftId === undefined ? {} : { draftId: text(data.draftId) }),
     nickname: text(data.nickname),
     category: oneOf(data.category, 'networkExperience', 'broadbandPlan'),
     title: text(data.title),
@@ -112,6 +113,7 @@ export function readCloudbasePost(id: string, data: Document): PostRecord {
     ...(data.topicSubmissionDigest === undefined ? {} : { topicSubmissionDigest: text(data.topicSubmissionDigest) }),
     ...(data.attachment === undefined ? {} : { attachment: data.attachment }),
     ...(data.confirmedScoreDigest === undefined ? {} : { confirmedScoreDigest: text(data.confirmedScoreDigest) }),
+    ...(data.retryScoreReport === undefined ? {} : { retryScoreReport: data.retryScoreReport }),
   }
 }
 

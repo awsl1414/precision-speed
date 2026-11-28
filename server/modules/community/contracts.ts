@@ -57,6 +57,7 @@ export interface ImageReviewPublication {
 export interface PostRecord {
   postId: string
   ownerId: string
+  draftId?: string
   nickname: string
   category: CommunityCategory
   title: string
@@ -76,6 +77,7 @@ export interface PostRecord {
   topicSubmissionDigest?: string
   attachment?: unknown
   confirmedScoreDigest?: string
+  retryScoreReport?: unknown
 }
 
 export interface ReplyRecord {

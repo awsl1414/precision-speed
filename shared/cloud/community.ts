@@ -18,7 +18,10 @@ type PostSubmissionInput = {
   imageIds: readonly string[]
   scoreReport?: ScoreReportV1
   topics?: readonly TopicSubmission[]
-} & ({ postId?: never, expectedRevision?: never } | { postId: string, expectedRevision: number })
+} & (
+  | { postId?: never, expectedRevision?: never, reuseConfirmedAttachment?: never, retryUnchanged?: never }
+  | { postId: string, expectedRevision: number, reuseConfirmedAttachment?: true, retryUnchanged?: true }
+)
 
 interface PostSummaryData {
   postId: string
@@ -49,7 +52,7 @@ export interface CommunityInputByOperation {
   'community.replies': PageInput & { postId: string }
   'community.submitPost': PostSubmissionInput
   'community.createReply': { postId: string, body: string }
-  'community.deletePost': { postId: string, expectedRevision: number }
+  'community.deletePost': { postId: string, expectedRevision: number, unpublishedOnly?: true }
   'community.deleteReply': { replyId: string }
 }
 

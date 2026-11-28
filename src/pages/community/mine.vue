@@ -4,9 +4,10 @@ import type { CloudIssueV1 } from '../../../shared/cloud/index'
 import type { CommunityPageState } from '../../features/community/pager'
 import { computed, onHide, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
+import AuthorDeleteAction from '../../features/community-author/AuthorDeleteAction.vue'
 import { describeAuthorReadError } from '../../features/community-author/client'
 import { authorStateLabels } from '../../features/community-author/contracts'
-import { authorAccount, canContinueTextPost } from '../../features/community-author/draft'
+import { authorAccount, canContinueAuthorPost } from '../../features/community-author/draft'
 import { authorDrafts, communityAuthor } from '../../features/community-author/runtime'
 import CommunityPostCover from '../../features/community-media/CommunityPostCover.vue'
 import CommunityPostImages from '../../features/community-media/CommunityPostImages.vue'
@@ -91,7 +92,7 @@ async function load() {
         if (post.state !== 'takenDown') {
           images.setSource({ postId, revision: post.revision, imageIds: post.imageIds, scope: { view: 'mine', sessionToken } })
         }
-        mayContinue.value = canContinueTextPost(post) && !!authorDrafts.forPost(authorAccount(identity), postId, post.revision)
+        mayContinue.value = canContinueAuthorPost(post, authorDrafts.forPost(authorAccount(identity), postId, post.revision, sessionToken))
         view.value = 'ready'
       }
     }
@@ -181,13 +182,22 @@ function openPublic() {
 
 function continueDraft() {
   if (viewer.matches(token) && detail.value && mayContinue.value) {
-    const { postId, revision } = detail.value
-    void navigate('pages/community/compose', { postId, revision: String(revision) })
+    const { postId, revision, state } = detail.value
+    void navigate('pages/community/compose', {
+      postId,
+      revision: String(revision),
+      ...(state === 'reviewUnavailable' ? { retry: '1' } : {}),
+    })
   }
 }
 
 function compose() {
   void navigate('pages/community/compose')
+}
+
+function postRemoved() {
+  target.value = ''
+  void load()
 }
 
 async function back() {
@@ -246,8 +256,9 @@ async function back() {
               {{ detail.state === 'rejected' ? '修改草稿' : '重试审核' }}
             </button>
             <text v-else-if="detail.state === 'rejected' || detail.state === 'reviewUnavailable'" class="author-meta author-action">
-              可从原草稿修改或重新提交。
+              暂时无法恢复原草稿，请稍后重试。
             </text>
+            <AuthorDeleteAction :post="detail" @removed="postRemoved" />
           </template>
         </view>
 

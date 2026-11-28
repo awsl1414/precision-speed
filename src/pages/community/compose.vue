@@ -9,10 +9,12 @@ import { computed, nextTick, onLoad, onResize, onShow, onUnload, ref } from 'wev
 import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
 import BottomActionBar from '../../components/BottomActionBar.vue'
+import AuthorDeleteAction from '../../features/community-author/AuthorDeleteAction.vue'
+import { describeAuthorReadError } from '../../features/community-author/client'
 import { authorStateLabels, isReviewFailure } from '../../features/community-author/contracts'
-import { authorAccount, createAuthorDraft, createAuthorDraftSubmission, describeDraftTopicIssue, prepareAuthorDraft } from '../../features/community-author/draft'
+import { authorAccount, canContinueAuthorPost, createAuthorDraft, createAuthorDraftSubmission, describeDraftTopicIssue, prepareAuthorDraft, restoreAuthorRevision } from '../../features/community-author/draft'
 import { authorDrafts, communityAuthor } from '../../features/community-author/runtime'
-import { listScoreAttachments, presentScoreAttachment } from '../../features/community-author/score-attachment'
+import { listScoreAttachments, presentConfirmedScoreAttachment, presentScoreAttachment } from '../../features/community-author/score-attachment'
 import ScoreAttachmentCard from '../../features/community-author/ScoreAttachmentCard.vue'
 import ScoreAttachmentPicker from '../../features/community-author/ScoreAttachmentPicker.vue'
 import { createComposeBodyInput } from '../../features/community-hashtags/compose-body'
@@ -23,6 +25,7 @@ import { topicIdFromRoute } from '../../features/community-hashtags/topic-routin
 import { createComposeImages } from '../../features/community-media/compose-runtime'
 import ComposeImagePreview from '../../features/community-media/ComposeImagePreview.vue'
 import ComposeImages from '../../features/community-media/ComposeImages.vue'
+import { useCommunityImageGroup } from '../../features/community-media/read-runtime'
 import { categoryLabels } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityConfirmation } from '../../features/community/runtime'
@@ -48,11 +51,33 @@ const prompt = ref<IdentityPrompt | null>(null)
 const error = ref('')
 const navigating = ref(false)
 const account = ref<string>()
+const viewerToken = ref<string>()
 const continuation = ref<'none' | 'loading' | 'ready' | 'missing'>('none')
+const continuationMessage = ref('')
 const imageSnapshot = ref<CommunityMediaSnapshot>()
+const boundImages = useCommunityImageGroup()
+const boundPaths = computed(() => {
+  const paths: Record<string, string> = {}
+  for (const { imageId, path } of boundImages.tiles.value) {
+    if (path) {
+      paths[imageId] = path
+    }
+  }
+  return paths
+})
+const previewImages = computed(() => imageSnapshot.value?.images.map(image => ({
+  localImageId: image.localImageId,
+  path: image.status === 'bound' ? boundPaths.value[image.imageId] : image.path,
+})) ?? [])
+const restrictImages = computed(() => !!current.value.rejectedImageIds?.length)
 const imageSourceOpen = ref(false)
 const imagePermission = ref<CommunityImageSource>()
 const imagePreviewIndex = ref(-1)
+const replacementId = ref<string>()
+const previewImageEditable = computed(() => {
+  const image = imageSnapshot.value?.images[imagePreviewIndex.value]
+  return !!image && (!restrictImages.value || image.status !== 'bound' || image.issue === true)
+})
 const stopUploadOpen = ref(false)
 const imageSelectionMessages = ref<string[]>([])
 const scrollTarget = ref('')
@@ -69,12 +94,22 @@ const selectionErrors: Record<CommunityImageSelectionFailure, string> = {
   'processing-failed': '处理失败，请重新选择或更换图片。',
 }
 const recovering = computed(() => !!current.value.attempt)
-const otherAccount = computed(() => !!account.value && !!current.value.owner && current.value.owner !== account.value)
-const readOnly = computed(() => otherAccount.value || (continuation.value !== 'none'
+const otherAccount = computed(() => current.value.ownerToken
+  ? current.value.ownerToken !== viewerToken.value
+  : !!account.value && !!current.value.owner && current.value.owner !== account.value)
+const readOnly = computed(() => otherAccount.value || !!current.value.revisionMessage || (continuation.value !== 'none'
   && (continuation.value !== 'ready' || current.value.owner !== account.value)))
-const result = computed(() => current.value.owner === account.value && !isReviewFailure(current.value.post)
+const retryingReview = computed(() => current.value.post?.state === 'reviewUnavailable' && !!current.value.retryInput)
+let requested: { postId: string, revision: number, retry: boolean } | undefined
+const result = computed(() => !readOnly.value && current.value.post
+  && (!isReviewFailure(current.value.post) || (current.value.boundImageIds && current.value.post.revision !== requested?.revision))
   ? current.value.post
   : undefined)
+const currentPost = computed(() => current.value.post)
+const revisionMessage = computed(() => current.value.revisionMessage)
+const confirmationImageCount = computed(() => current.value.retryInput?.imageIds.length ?? imageSnapshot.value?.images.length ?? 0)
+const scoreIssue = computed(() => current.value.scoreIssue)
+const hasConfirmedAttachment = computed(() => !!current.value.confirmedAttachment)
 const topics = computed(() => current.value.topics ?? [])
 const topicRows = computed(() => topics.value.map((topic, index) => ({
   ...topic,
@@ -101,7 +136,9 @@ const scoreOverlay = ref<'picker' | 'preview'>()
 const scoreCandidates = ref<readonly DraftScoreAttachment[]>([])
 const scoreReadFailed = ref(false)
 const scoreRows = computed(() => scoreCandidates.value.map(record => presentScoreAttachment(record, unit.value)))
-const selectedScore = computed(() => current.value.scoreAttachment && presentScoreAttachment(current.value.scoreAttachment, unit.value))
+const selectedScore = computed(() => current.value.confirmedAttachment
+  ? presentConfirmedScoreAttachment(current.value.confirmedAttachment, unit.value)
+  : current.value.scoreAttachment && presentScoreAttachment(current.value.scoreAttachment, unit.value))
 const editLocked = computed(() => recovering.value || busy.value || confirmationOpen.value || readOnly.value || !!result.value)
 const formLocked = computed(() => editLocked.value || pickerOpen.value || managingTopicOpen.value || imageOverlay.value
   || selectingImages.value || !!scoreOverlay.value || navigating.value)
@@ -114,14 +151,27 @@ const bodyFocused = ref(false)
 const bodyCursor = ref(-1)
 const bodyInput = createComposeBodyInput()
 
-let requested: { postId: string, revision: number } | undefined
 let prefillTopicId: string | undefined
 let mayResume = true
 let unloaded = false
 let leavingForSpeed = false
 let unsubscribeImages: (() => void) | undefined
+function closeImageOverlay() {
+  imageSourceOpen.value = false
+  imagePermission.value = undefined
+  imagePreviewIndex.value = -1
+  replacementId.value = undefined
+  syncTabBar()
+}
+
 const viewer = bindCommunityOwnership(identity, (token) => {
+  viewerToken.value = token
   account.value = token ? authorAccount(identity) : undefined
+  if (current.value.ownerToken && current.value.ownerToken !== token) {
+    boundImages.leave()
+    current.value.images?.cancelUpload()
+    closeImageOverlay()
+  }
   imageSnapshot.value = current.value.images?.getSnapshot()
 })
 
@@ -152,10 +202,71 @@ function bindImages() {
 bindImages()
 
 function restoreDraft(saved: typeof current.value) {
-  current.value.images?.discard()
+  if (current.value.draftId !== saved.draftId) {
+    current.value.images?.discard()
+  }
   current.value = saved
   bindImages()
   bodyInput.reset(saved.text.body)
+}
+
+async function loadRevision(owner: string | undefined, token: string | undefined, expected: NonNullable<typeof requested>) {
+  continuation.value = 'loading'
+  continuationMessage.value = ''
+  try {
+    if (!owner || !token) {
+      continuationMessage.value = '请使用原微信账号重新登录。'
+      return
+    }
+    const { postId, revision } = expected
+    const post = await communityAuthor.myPost(postId, token)
+    if (unloaded) {
+      return
+    }
+    if (!viewer.matches(token)) {
+      continuationMessage.value = '请使用原微信账号重新登录。'
+      return
+    }
+    if (post.state === 'takenDown' || post.revision !== revision || !isReviewFailure(post)) {
+      continuationMessage.value = post.state === 'takenDown' ? '帖子已下架。' : '帖子状态已变化，请返回「我的发帖」查看。'
+      return
+    }
+    let legacy = authorDrafts.forPost(owner, postId, revision, token)
+    if (legacy && !post.revisionDraft) {
+      const { post: currentPost } = await communityAuthor.draftStatus(legacy.draftId, token)
+      if (currentPost?.postId !== postId || currentPost.revision !== revision || currentPost.state !== post.state) {
+        legacy = undefined
+      }
+    }
+    if (unloaded) {
+      return
+    }
+    if (!viewer.matches(token)) {
+      continuationMessage.value = '请使用原微信账号重新登录。'
+      return
+    }
+    const saved = canContinueAuthorPost(post, legacy) && restoreAuthorRevision(post, owner, token, createComposeImages, legacy)
+    if (!saved) {
+      continuationMessage.value = '暂时无法恢复原草稿，请稍后重试。'
+      return
+    }
+    restoreDraft(saved)
+    boundImages.setSource({ postId, revision, imageIds: post.imageIds, scope: { view: 'mine', sessionToken: token } })
+    continuation.value = 'ready'
+    authorDrafts.retain(saved)
+    if (expected.retry && post.state === 'reviewUnavailable') {
+      confirmationOpen.value = true
+      syncTabBar(true)
+    }
+  }
+  catch (error) {
+    continuationMessage.value = describeAuthorReadError(error)
+  }
+  finally {
+    if (!unloaded && continuation.value === 'loading') {
+      continuation.value = 'missing'
+    }
+  }
 }
 
 async function resume() {
@@ -164,15 +275,13 @@ async function resume() {
     return
   }
   const owner = session.status === 'valid' ? authorAccount(identity) : undefined
+  const token = identity.currentCredential()?.sessionToken
   if (requested) {
-    const saved = authorDrafts.forPost(owner, requested.postId, requested.revision)
-    continuation.value = saved ? 'ready' : 'missing'
-    if (saved) {
-      restoreDraft(saved)
-    }
+    mayResume = false
+    await loadRevision(owner, token, requested)
   }
   else if (!prefillTopicId && current.value.text.category === '' && !current.value.text.title && !current.value.text.body) {
-    const saved = authorDrafts.takeSpeedDraft(owner) ?? authorDrafts.unresolved(owner)
+    const saved = authorDrafts.takeSpeedDraft(owner, token) ?? authorDrafts.unresolved(owner, token)
     if (saved) {
       restoreDraft(saved)
     }
@@ -208,7 +317,7 @@ async function prefill() {
 
 onLoad((options) => {
   if (options?.postId) {
-    requested = { postId: options.postId, revision: Number(options.revision) }
+    requested = { postId: options.postId, revision: Number(options.revision), retry: options.retry === '1' }
     continuation.value = 'loading'
   }
   else {
@@ -234,6 +343,7 @@ onUnload(() => {
   unsubscribeImages?.()
   if (leavingForSpeed || current.value.attempt || current.value.post) {
     current.value.images?.cancelUpload()
+    authorDrafts.retain(current.value)
   }
   else {
     current.value.images?.discard()
@@ -377,7 +487,7 @@ function editTopic(action: 'primary' | 'remove') {
 }
 
 function openImageSources() {
-  if (formLocked.value || !imageSnapshot.value?.remaining) {
+  if (formLocked.value || restrictImages.value || !imageSnapshot.value?.remaining) {
     return
   }
   mayResume = false
@@ -386,24 +496,19 @@ function openImageSources() {
   syncTabBar(true)
 }
 
-function closeImageOverlay() {
-  imageSourceOpen.value = false
-  imagePermission.value = undefined
-  imagePreviewIndex.value = -1
-  syncTabBar()
-}
-
 async function selectImages(source: CommunityImageSource) {
   const media = current.value.images
   if (!media || editLocked.value || selectingImages.value || (!imageSourceOpen.value && !imagePermission.value)) {
     return
   }
+  const replace = replacementId.value
   closeImageOverlay()
-  const selection = await media.select(source)
+  const selection = await media.select(source, replace)
   if (unloaded) {
     return
   }
   if (selection.status === 'permission-denied') {
+    replacementId.value = replace
     imagePermission.value = source
     syncTabBar(true)
   }
@@ -447,6 +552,15 @@ function editImage(action: 'cover' | 'remove') {
   }
 }
 
+function replaceImage() {
+  const image = imageSnapshot.value?.images[imagePreviewIndex.value]
+  if (!editLocked.value && previewImageEditable.value && image) {
+    replacementId.value = image.localImageId
+    imagePreviewIndex.value = -1
+    imageSourceOpen.value = true
+  }
+}
+
 function confirmStopUpload() {
   stopUploadOpen.value = false
   current.value.images?.cancelUpload()
@@ -466,7 +580,7 @@ function openScorePicker() {
 }
 
 function openScoreAttachment() {
-  if (formLocked.value) {
+  if (formLocked.value || current.value.confirmedAttachment) {
     return
   }
   mayResume = false
@@ -576,6 +690,26 @@ async function openResult() {
   }
 }
 
+async function openMine() {
+  try {
+    await openPage({ path: 'pages/community/mine' })
+  }
+  catch {
+    wx.showToast({ title: '暂无法打开我的发帖，请重试', icon: 'none' })
+  }
+}
+
+function postRemoved() {
+  current.value.revisionMessage = '帖子已删除。'
+  boundImages.leave()
+  void openMine()
+}
+
+function retryRevisionLoad() {
+  mayResume = true
+  void resume()
+}
+
 async function publish() {
   if (!confirmationOpen.value || busy.value || readOnly.value) {
     return
@@ -585,6 +719,9 @@ async function publish() {
     const message = await submission.submit(current.value)
     if (unloaded) {
       return
+    }
+    if (current.value.revisionMessage || current.value.post?.state === 'takenDown') {
+      boundImages.leave()
     }
     if (message && message === current.value.scoreIssue) {
       confirmationOpen.value = false
@@ -602,15 +739,6 @@ async function publish() {
     closeConfirmation()
     wx.showToast({ title: authorStateLabels[result.value.state], icon: 'none' })
     void openResult()
-  }
-}
-
-async function openMine() {
-  try {
-    await openPage({ path: 'pages/community/mine' })
-  }
-  catch {
-    wx.showToast({ title: '暂无法打开我的发帖，请重试', icon: 'none' })
   }
 }
 
@@ -656,7 +784,7 @@ async function back() {
 
 <template>
   <view class="ps-theme community-page">
-    <AppHeader title="发布帖子" :layout="layout" show-back @back="back">
+    <AppHeader :title="result || retryingReview ? '发帖结果' : '发布帖子'" :layout="layout" show-back @back="back">
       <template #actions>
         <button v-if="account" class="community-more compose-mine" :disabled="busy" @tap="openMine">
           我的发帖
@@ -666,10 +794,20 @@ async function back() {
 
     <scroll-view class="community-page__scroll" :scroll-into-view="scrollTarget" scroll-y>
       <view v-if="result" class="community-page__content compose-form">
-        <text>{{ authorStateLabels[result.state] }}</text>
+        <text class="compose-form__label">{{ authorStateLabels[result.state] }}</text>
+        <view v-if="result.state === 'pending'">
+          <text class="compose-form__label">帖子已提交</text>
+          <text class="compose-form__hint">图片通过审核后，帖子会公开。你可以在「我的发帖」查看结果。</text>
+        </view>
       </view>
       <view v-else-if="readOnly" class="community-page__content compose-form">
-        <text>{{ continuation === 'loading' ? '正在查找草稿…' : '当前账号无法恢复这篇帖子的原草稿。' }}</text>
+        <text>{{ continuation === 'loading' ? '正在查找草稿…' : otherAccount ? '请使用原微信账号重新登录。' : revisionMessage || continuationMessage }}</text>
+        <button v-if="continuation === 'missing'" class="community-more" @tap="retryRevisionLoad">重试</button>
+      </view>
+      <view v-else-if="retryingReview" class="community-page__content compose-form">
+        <text class="compose-form__label">审核暂不可用</text>
+        <text class="compose-form__hint">帖子已保留。你可以重新提交审核。</text>
+        <text v-if="error && !confirmationOpen" class="compose-form__error" role="alert">{{ error }}</text>
       </view>
       <view v-else class="community-page__content compose-form">
         <text class="compose-form__label">帖子分类</text>
@@ -758,17 +896,19 @@ async function back() {
             :snapshot="imageSnapshot"
             :disabled="formLocked"
             :selection-messages="imageSelectionMessages"
+            :bound-paths="boundPaths"
+            :restrict-changes="restrictImages"
             @add="openImageSources"
             @preview="previewImage"
           />
         </view>
         <view id="compose-score-section" class="compose-score">
-          <button class="compose-score__entry" :disabled="formLocked" @tap="openScoreAttachment">
+          <button v-if="!hasConfirmedAttachment" class="compose-score__entry" :disabled="formLocked" @tap="openScoreAttachment">
             <text>{{ selectedScore ? '测速附件' : '添加测速记录' }}</text>
             <text class="compose-score__entry-hint">{{ selectedScore ? '查看' : '选填' }} ›</text>
           </button>
           <ScoreAttachmentCard v-if="selectedScore" :record="selectedScore" />
-          <text v-if="current.scoreIssue" class="compose-form__error" role="alert">{{ current.scoreIssue }}</text>
+          <text v-if="scoreIssue" class="compose-form__error" role="alert">{{ scoreIssue }}</text>
         </view>
         <text v-if="error && !confirmationOpen" class="compose-form__error" role="alert">{{ error }}</text>
       </view>
@@ -776,15 +916,16 @@ async function back() {
 
     <BottomActionBar v-if="!readOnly" :bottom-inset="layout.bottomInset">
       <button v-if="result" class="community-primary compose-action" :disabled="navigating" @tap="openResult">
-        查看帖子
+        {{ result.state === 'published' ? '查看帖子' : '查看发帖详情' }}
       </button>
       <view v-else-if="uploading" class="compose-upload-actions">
         <button class="community-primary compose-action" disabled>{{ progressLabel }}</button>
         <button class="community-more compose-stop" @tap="stopUploadOpen = true">停止上传</button>
       </view>
       <button v-else class="community-primary compose-action" :disabled="publishDisabled" @tap="prepare">
-        {{ busy && !confirmationOpen ? '正在提交…' : recovering ? '确认提交状态' : failedImages ? '重试上传' : current.post ? '重新提交' : '发布帖子' }}
+        {{ busy && !confirmationOpen ? '正在提交…' : recovering ? '确认提交状态' : retryingReview ? '重试审核' : failedImages ? '重试上传' : currentPost ? '重新提交' : '发布帖子' }}
       </button>
+      <AuthorDeleteAction v-if="currentPost" :post="currentPost" :disabled="busy || confirmationOpen || recovering" @removed="postRemoved" />
     </BottomActionBar>
 
     <ScoreAttachmentPicker
@@ -865,14 +1006,18 @@ async function back() {
       @confirm="selectImages(alternateSource)"
     />
     <ComposeImagePreview
-      v-if="imageSnapshot && imagePreviewIndex >= 0"
-      :images="imageSnapshot.images"
+      v-if="imageSnapshot && imagePreviewIndex >= 0 && !readOnly"
+      :images="previewImages"
       :index="imagePreviewIndex"
       :layout="layout"
+      :editable="previewImageEditable"
+      :restrict-changes="restrictImages"
+      :replaceable="restrictImages"
       @close="closeImageOverlay"
       @change="changeImagePreview"
       @cover="editImage('cover')"
       @remove="editImage('remove')"
+      @replace="replaceImage"
     />
     <ActionOverlay
       :open="stopUploadOpen"
@@ -888,15 +1033,15 @@ async function back() {
     <ActionOverlay
       :open="confirmationOpen && !readOnly"
       kind="sheet"
-      :title="recovering ? '确认提交状态' : '确认发布'"
-      :description="recovering ? '先查询原草稿的提交结果，必要时重传原请求。' : '通过审核后，社区用户可看到这篇帖子。'"
+      :title="recovering ? '确认提交状态' : retryingReview ? '重试审核' : '确认发布'"
+      :description="recovering ? '先查询原草稿的提交结果，必要时重传原请求。' : retryingReview ? '将按原内容重新提交审核。' : '通过审核后，社区用户可看到这篇帖子。'"
       :busy="busy"
       :covered="!!prompt"
       :bottom-inset="layout.bottomInset"
       :top-inset="sheetTopInset"
       :close-on-backdrop="false"
       close-label="返回草稿"
-      :confirm-label="busy ? '处理中…' : recovering ? '查询提交状态' : '确认发布'"
+      :confirm-label="busy ? '处理中…' : recovering ? '查询提交状态' : retryingReview ? '重试审核' : '确认发布'"
       @close="closeConfirmation"
       @confirm="publish"
     >
@@ -910,8 +1055,8 @@ async function back() {
             <text v-if="topic.issue" class="compose-topics__issue" role="alert">{{ topic.issue }}</text>
           </view>
         </view>
-        <text v-if="imageSnapshot && imageSnapshot.images.length" class="compose-form__hint">
-          {{ imageSnapshot.images.length }} 张图片
+        <text v-if="confirmationImageCount" class="compose-form__hint">
+          {{ confirmationImageCount }} 张图片
         </text>
       </view>
       <view v-if="selectedScore" class="compose-score">

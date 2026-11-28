@@ -1,4 +1,5 @@
 import type { ScoreReportV1 } from '../../../server/modules/ranking/model.ts'
+import type { AuthorScoreAttachment } from '../../../shared/cloud/community-author.ts'
 import type { createSpeedHistory } from '../history/index.ts'
 import type { RankingRegistration } from '../ranking/ranking-services.ts'
 import type { SpeedUnit } from '../speed-units/index.ts'
@@ -34,7 +35,7 @@ export function listScoreAttachments(
   return { status: 'ready' as const, value: records }
 }
 
-export function presentScoreAttachment({ report, nodeLabel }: DraftScoreAttachment, unit: SpeedUnit) {
+export function presentScoreAttachment({ report, nodeLabel }: DraftScoreAttachment, unit: SpeedUnit): ScoreAttachmentView {
   return {
     id: report.roundId,
     nodeLabel,
@@ -43,4 +44,16 @@ export function presentScoreAttachment({ report, nodeLabel }: DraftScoreAttachme
   }
 }
 
-export type ScoreAttachmentView = ReturnType<typeof presentScoreAttachment>
+export function presentConfirmedScoreAttachment(attachment: AuthorScoreAttachment, unit: SpeedUnit): ScoreAttachmentView {
+  return {
+    id: 'confirmed',
+    nodeLabel: attachment.nodeLabel,
+    ...formatScoreAttachmentReadings(attachment, unit),
+  }
+}
+
+export interface ScoreAttachmentView extends ReturnType<typeof formatScoreAttachmentReadings> {
+  id: string
+  nodeLabel: string
+  completedAt?: string
+}

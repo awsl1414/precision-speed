@@ -15,7 +15,7 @@ defineProps<{
       <text>{{ record.nodeLabel }}</text>
       <text v-if="preview" class="score-attachment__source">用户分享</text>
     </view>
-    <text class="score-attachment__detail">{{ record.completedAt }}</text>
+    <text v-if="record.completedAt" class="score-attachment__detail">{{ record.completedAt }}</text>
     <SpeedMetrics
       :download="record.metrics.download"
       :upload="record.metrics.upload"
