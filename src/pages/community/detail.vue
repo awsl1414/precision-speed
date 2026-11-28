@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ReportTarget } from '../../../shared/cloud/moderation'
 import type { PostDetail, ReplyItem } from '../../features/community/index'
 import type { CommunityPageState } from '../../features/community/pager'
 import type { IdentityPrompt } from '../../features/identity/index'
@@ -14,6 +15,7 @@ import { community, createCommunityConfirmation } from '../../features/community
 import { textLimits, validateReplyDraft } from '../../features/community/text-draft'
 import { communityCommand } from '../../features/community/write'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
+import ReportPrompt from '../../features/moderation/ReportPrompt.vue'
 import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
 import { goBack, selectTab, syncTabBar, tabPaths } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
@@ -43,6 +45,7 @@ const deleteFeedback = ref('')
 const deleteBlocked = ref(false)
 const busy = ref(false)
 const prompt = ref<IdentityPrompt | null>(null)
+const reportTarget = ref<ReportTarget | null>(null)
 
 const canDeletePost = computed(() => ownershipAvailable.value && post.value?.mine === true)
 const deleteTitle = computed(() => deleteKind.value === 'post' ? '删除帖子？' : '删除回复？')
@@ -64,12 +67,20 @@ const confirmation = createCommunityConfirmation((state) => {
   syncTabBar(replyOpen.value || !!deleteKind.value)
 })
 
+function closeReport() {
+  if (reportTarget.value) {
+    reportTarget.value = null
+    syncTabBar()
+  }
+}
+
 function markMissing() {
   readVersion++
   pager?.dispose()
   post.value = null
   ownershipAvailable.value = false
   postStatus.value = 'missing'
+  closeReport()
 }
 
 async function loadForViewer(sessionToken: string | undefined, keepContent = false) {
@@ -176,8 +187,15 @@ function reachBottom() {
 }
 
 function openReply() {
-  if (postStatus.value === 'ready' && !deleteKind.value && !busy.value) {
+  if (postStatus.value === 'ready' && !deleteKind.value && !reportTarget.value && !busy.value) {
     replyOpen.value = true
+    syncTabBar(true)
+  }
+}
+
+function openReport(targetType: ReportTarget['targetType'], targetId: string) {
+  if (postStatus.value === 'ready' && !reportTarget.value && !replyOpen.value && !deleteKind.value && !busy.value) {
+    reportTarget.value = { targetType, targetId }
     syncTabBar(true)
   }
 }
@@ -254,7 +272,7 @@ function openDelete(target: Deletion) {
 
 function offerDeletePost() {
   const current = post.value
-  if (current?.mine && ownsContent(identity.currentCredential()?.sessionToken) && !replyOpen.value && !deleteKind.value && !busy.value) {
+  if (current?.mine && ownsContent(identity.currentCredential()?.sessionToken) && !reportTarget.value && !replyOpen.value && !deleteKind.value && !busy.value) {
     const key = `post:${current.postId}:${current.revision}`
     openDelete(pendingDeletions.get(key) ?? {
       kind: 'post',
@@ -265,7 +283,7 @@ function offerDeletePost() {
 }
 
 function offerDeleteReply(reply: ReplyItem) {
-  if (reply.mine && ownsContent(identity.currentCredential()?.sessionToken) && !replyOpen.value && !deleteKind.value && !busy.value) {
+  if (reply.mine && ownsContent(identity.currentCredential()?.sessionToken) && !reportTarget.value && !replyOpen.value && !deleteKind.value && !busy.value) {
     const key = `reply:${reply.replyId}`
     openDelete(pendingDeletions.get(key) ?? {
       kind: 'reply',
@@ -380,6 +398,7 @@ async function back() {
               <text class="community-detail__meta">{{ post.nickname }} · {{ formatCommunityTime(post.publishedAtMs) }}</text>
               <text v-if="canDeletePost" class="community-detail__mine">本人</text>
               <button v-if="canDeletePost" class="community-detail__delete" @tap="offerDeletePost">删除帖子</button>
+              <button v-else class="community-detail__report" @tap="openReport('post', post.postId)">举报帖子</button>
             </view>
           </view>
           <text class="community-detail__body">{{ post.body }}</text>
@@ -404,6 +423,7 @@ async function back() {
               >
                 删除回复
               </button>
+              <button v-else class="community-detail__report" @tap="openReport('reply', reply.replyId)">举报回复</button>
             </view>
             <text class="community-detail__body community-reply__body">{{ reply.body }}</text>
           </view>
@@ -483,6 +503,7 @@ async function back() {
       <text v-if="deleteFeedback" class="community-write-error" role="alert">{{ deleteFeedback }}</text>
     </ActionOverlay>
     <IdentityLogin :prompt="prompt" @login="confirmation.login" @cancel="confirmation.cancelLogin" />
+    <ReportPrompt :target="reportTarget" :bottom-inset="layout.bottomInset" @close="closeReport" />
   </view>
 </template>
 
@@ -568,17 +589,23 @@ async function back() {
   border-radius: 4px;
 }
 
-.community-detail__delete {
+.community-detail__delete,
+.community-detail__report {
   min-height: 44px;
   padding: 0 10px;
   margin: 0 -10px 0 auto;
   font-size: 13px;
   line-height: 44px;
-  color: var(--ps-color-alert);
+  color: var(--ps-color-muted);
   background: transparent;
 }
 
-.community-detail__delete::after {
+.community-detail__delete {
+  color: var(--ps-color-alert);
+}
+
+.community-detail__delete::after,
+.community-detail__report::after {
   border: 0;
 }
 

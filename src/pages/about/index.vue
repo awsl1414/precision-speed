@@ -3,7 +3,7 @@ import { onHide, onResize, onShow, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
-import { syncTabBar, takeAboutTarget } from '../../platform/wechat/navigation'
+import { openPage, syncTabBar, takeAboutTarget } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
 const questions = [
@@ -44,6 +44,7 @@ type QuestionId = typeof questions[number]['id']
 const layout = ref(readWindowLayout())
 const expanded = ref<QuestionId>()
 const scrollTarget = ref('')
+const openingModeration = ref(false)
 const {
   enabled: adEnabled,
   adUnitIds,
@@ -76,6 +77,22 @@ onResize(() => {
 
 function toggleQuestion(id: QuestionId) {
   expanded.value = expanded.value === id ? undefined : id
+}
+
+async function openModeration() {
+  if (openingModeration.value) {
+    return
+  }
+  openingModeration.value = true
+  try {
+    await openPage({ path: 'pages/moderation/index' })
+  }
+  catch {
+    wx.showToast({ title: '暂时无法打开举报处理', icon: 'none' })
+  }
+  finally {
+    openingModeration.value = false
+  }
 }
 </script>
 
@@ -120,6 +137,12 @@ function toggleQuestion(id: QuestionId) {
           :scroll-selector="scrollSelector"
           @layoutchange="restoreScroll"
         />
+        <view class="faq__item">
+          <button class="faq__question" :disabled="openingModeration" hover-class="faq__question--pressed" @tap="openModeration">
+            <text class="faq__label">举报处理</text>
+            <image class="faq__chevron faq__chevron--link" src="/assets/shell/chevron-down.png" mode="aspectFit" :aria-hidden="true" />
+          </button>
+        </view>
       </view>
     </scroll-view>
   </view>
@@ -198,6 +221,10 @@ function toggleQuestion(id: QuestionId) {
 
 .faq__chevron--expanded {
   transform: rotate(180deg);
+}
+
+.faq__chevron--link {
+  transform: rotate(-90deg);
 }
 
 .faq__answer {
