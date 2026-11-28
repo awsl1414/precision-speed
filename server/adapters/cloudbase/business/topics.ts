@@ -6,7 +6,7 @@ import type { WireRequest } from './request.ts'
 import { CommunityError } from '../../../modules/community/contracts.ts'
 
 type TopicWireRequest = WireRequest & { op: TopicOperation }
-type TopicService = ReturnType<typeof createCommunityTopicService>
+export type TopicPort = ReturnType<typeof createCommunityTopicService>
 type TopicResult = { ok: true, data: TopicDataByOperation[TopicOperation] } | { ok: false, error: CloudFailureV1['error'] }
 
 const inputKeys: { [Op in TopicOperation]: readonly (keyof TopicInputByOperation[Op])[] } = {
@@ -40,7 +40,7 @@ export async function handleTopicRequest(
   { op, input, mutation, sessionToken }: TopicWireRequest,
   context: TrustedIdentityContext,
   identity: Pick<IdentityPort, 'authenticate'>,
-  topics?: TopicService,
+  topics?: TopicPort,
 ): Promise<TopicResult> {
   if (!topics) {
     return { ok: false, error: { code: 'UNAVAILABLE', retryable: true } }

@@ -214,8 +214,7 @@ test('aggregation rechecks published time and membership, advances past stale ca
     replyCount: 2,
     topics: refs.slice(0, 2),
     moreTopics: 1,
-    imageCount: 2,
-    coverImageId: 'image-1',
+    imageCount: 0,
     mine: true,
   })
   assert.deepEqual(await request('community.topicPosts', { topicId: topic.topicId, cursor: nextCursor }, { sessionToken: 'invalid' }), {

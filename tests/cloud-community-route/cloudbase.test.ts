@@ -5,6 +5,7 @@ import { Buffer } from 'node:buffer'
 import { test } from 'node:test'
 import { createCloudbaseBusinessHandler } from '../../server/adapters/cloudbase/business/cloudbase.ts'
 import { createCloudbaseCommunityStore } from '../../server/adapters/cloudbase/business/community-store.ts'
+import { topicIdFor } from '../../server/modules/community-topics/index.ts'
 import { appId, cloudbaseFixture, contextA, contextB, environmentId, initialTime, secret } from './cloudbase-fixture.ts'
 
 const environment = {
@@ -117,6 +118,48 @@ test('云事件入口装配真实社区领域，微信审核按请求采用可�
   assert.equal(checks.length, 5)
   assert.equal(sdk.scopes.init, 1)
   assert.equal(sdk.scopes.database, 1)
+})
+
+test('作者入口的公开内容核验绑定当前版本，核验期间修订时丢弃结果', async () => {
+  const { sdk, handler } = fixture()
+  const { sessionToken } = await data(handler(open))
+  const { postId } = await data(handler({ v: 1, op: 'community.submitPost', input: draft, sessionToken, mutation: sdk.mutation('author-verification') }))
+  const key = `posts/${postId}`
+  const published = sdk.records.get(key)
+  assert.ok(published)
+  const topic = { topicId: topicIdFor('校园网'), name: '校园网' }
+  const raw = { ...published, topics: [topic], imageIds: ['original-only', 'approved', 'private/raw.jpg'] }
+  sdk.records.set(key, raw)
+  const request = { v: 1, op: 'community.myPost', input: { postId }, sessionToken } as const
+  const defaultDetail = await data(handler(request))
+  assert.ok(defaultDetail.state === 'published')
+  assert.deepEqual(defaultDetail.imageIds, [])
+  assert.deepEqual(defaultDetail.topics, [])
+
+  let replace = false
+  const verifiedHandler = createCloudbaseBusinessHandler(sdk.cloud, environment, {
+    now: sdk.now,
+    async verifyPublishedContent(candidate) {
+      assert.deepEqual(candidate, {
+        postId,
+        ownerId: published.ownerId,
+        revision: 1,
+        imageIds: ['original-only', 'approved'],
+        topicIds: [topic.topicId],
+        hasAttachment: false,
+      })
+      if (replace) {
+        sdk.records.set(key, { ...raw, revision: 2, imageIds: ['new-revision-only'] })
+      }
+      return { imageIds: ['approved', 'unrelated'], topicIds: [topic.topicId] }
+    },
+  })
+  const verified = await data(verifiedHandler(request))
+  assert.ok(verified.state === 'published')
+  assert.deepEqual(verified.imageIds, ['approved'])
+  assert.deepEqual(verified.topics, [topic])
+  replace = true
+  await failure(verifiedHandler(request), 'UNAVAILABLE', true)
 })
 
 test('回复、计数与回执原子提交，只在已知冲突后重跑事务且审核不重跑', async () => {

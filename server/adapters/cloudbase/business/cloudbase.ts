@@ -1,3 +1,4 @@
+import type { CommunityAuthorDependencies } from '../../../modules/community-author/index.ts'
 import type { CommunityTransaction } from '../../../modules/community/index.ts'
 import type { IdentitySessionRecord, IdentityStore, IdentityTransaction } from '../../../modules/identity/index.ts'
 import type { ModerationDependencies } from '../../../modules/moderation/index.ts'
@@ -6,17 +7,20 @@ import type { CommunityCloudbaseDatabase } from './community-store.ts'
 import type { BusinessHandler, BusinessHandlerWithCommunity, BusinessHandlerWithRanking } from './index.ts'
 import type { ModerationCloudbaseDatabase, ModerationCloudbaseTransaction, StageRelatedModerationEffects } from './moderation-store.ts'
 import type { RankingCloudbaseDatabase } from './ranking-store.ts'
+import type { TopicCloudbaseDatabase } from './topic-store.ts'
 import { Buffer } from 'node:buffer'
 import { createHmac } from 'node:crypto'
 import { setTimeout } from 'node:timers/promises'
 import { createCommunityService } from '../../../modules/community/index.ts'
 import { createIdentityService } from '../../../modules/identity/index.ts'
+import { createCloudbaseCommunityAuthorService } from './community-author-store.ts'
 import { createWechatTextReviewer } from './community-review.ts'
 import { createCloudbaseCommunityStore } from './community-store.ts'
 import { createBusinessHandler } from './index.ts'
 import { createCloudbaseModerationService } from './moderation-assembly.ts'
 import { cloudbaseCommunityTransactionWithModeration } from './moderation-store.ts'
 import { createCloudbaseRankingService } from './ranking-assembly.ts'
+import { createCloudbaseTopicService } from './topic-assembly.ts'
 
 type IdentityCollection = 'users' | 'nickname_claims' | 'sessions' | 'maintainers'
 
@@ -43,7 +47,7 @@ export interface WechatCloud {
   getWXContext: () => unknown
 }
 
-type BusinessDatabase = CloudbaseDatabase & CommunityCloudbaseDatabase & ModerationCloudbaseDatabase
+type BusinessDatabase = CloudbaseDatabase & CommunityCloudbaseDatabase & ModerationCloudbaseDatabase & TopicCloudbaseDatabase
 
 export interface WechatBusinessCloud extends WechatCloud {
   database: (options: { throwOnNotFound: false }) => BusinessDatabase
@@ -56,6 +60,7 @@ export interface WechatRankingCloud extends WechatBusinessCloud {
 interface CloudbaseBusinessOptions {
   fetch?: typeof globalThis.fetch
   now?: () => number
+  verifyPublishedContent?: CommunityAuthorDependencies['verifyPublishedContent']
   moderation?: Pick<ModerationDependencies, 'readEvidenceImageIds'> & {
     stageRelatedEffects?: StageRelatedModerationEffects<ModerationCloudbaseTransaction>
   }
@@ -209,7 +214,7 @@ export function createCloudbaseBusinessHandler(cloud: WechatCloud, environment: 
 export function createCloudbaseBusinessHandler(
   cloud: WechatCloud,
   environment: NodeJS.ProcessEnv,
-  { fetch, now = Date.now, moderation: moderationEffects }: CloudbaseBusinessOptions = {},
+  { fetch, now = Date.now, verifyPublishedContent, moderation: moderationEffects }: CloudbaseBusinessOptions = {},
 ): BusinessHandlerWithRanking {
   const appId = requiredEnv(environment, 'PRECISION_WX_APPID')
   const environmentId = requiredEnv(environment, 'CLOUDBASE_ENV')
@@ -260,12 +265,24 @@ export function createCloudbaseBusinessHandler(
 
   const identityHashKey = readIdentityKey(environment)
   const identity = createIdentityService({ store: createCloudbaseIdentityStore(getDatabase), identityHashKey, now })
+  const scope = { appId, environmentId }
   const cursorScope = JSON.stringify(['precision.community.cursor.v1', appId, environmentId])
   const cursorSigningKey = readKey(environment.CURSOR_SIGNING_KEY ?? '') ?? createHmac('sha256', identityHashKey).update(cursorScope).digest()
   const reviewText = createWechatTextReviewer({ appId, appSecret: environment.WX_APP_SECRET, fetch, now })
   const communityStore = createCloudbaseCommunityStore(getCommunityDatabase)
+  const communityAuthor = createCloudbaseCommunityAuthorService({
+    getDatabase: getCommunityDatabase,
+    scope,
+    cursorSigningKey,
+    now,
+    verifyPublishedContent,
+  })
+  const topicCursorKey = createHmac('sha256', cursorSigningKey)
+    .update(JSON.stringify(['precision.community.topic.cursor.v1', appId, environmentId]))
+    .digest()
+  const topics = createCloudbaseTopicService({ getDatabase: getCommunityDatabase, now, cursorSigningKey: topicCursorKey })
   const moderation = createCloudbaseModerationService({
-    scope: { appId, environmentId },
+    scope,
     getDatabase: getModerationDatabase,
     runTransaction: work => runCloudbaseTransaction(getModerationDatabase(), work),
     identity,
@@ -278,7 +295,7 @@ export function createCloudbaseBusinessHandler(
   function rankingForRequest() {
     if (environment.SCORE_CATALOG_REVISION !== undefined) {
       return ranking ??= createCloudbaseRankingService({
-        scope: { appId, environmentId },
+        scope,
         getDatabase: getRankingDatabase,
         runTransaction: work => runCloudbaseTransaction(getRankingDatabase(), work),
         identity,
@@ -302,6 +319,8 @@ export function createCloudbaseBusinessHandler(
       cursorSigningKey,
       reviewText: (_actor, input) => reviewText(openId, input),
     }),
+    communityAuthor,
+    topics,
     rankingForRequest,
     moderation,
     now,

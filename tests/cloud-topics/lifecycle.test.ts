@@ -153,7 +153,9 @@ test('pending image approval stays private and is attached only to the matching 
   await approveLastAsset(2)
   await approveLastAsset(2)
   assert.equal((await store.getTopic(topicId))?.publicPostCount, 1)
-  assert.equal((await service.topicPosts({ topicId })).items[0]?.coverImageId, 'image-1')
+  const [item] = (await service.topicPosts({ topicId })).items
+  assert.equal(item.imageCount, 0)
+  assert.equal(item.coverImageId, undefined)
   assert.equal(documents.get('fixture_effects/image-published')?.revision, 2)
   await assert.rejects(database.runTransaction(async (raw) => {
     const { topics } = cloudbaseCommunityTopicTransactions(raw)

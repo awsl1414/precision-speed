@@ -1,14 +1,15 @@
 import type { CloudbaseCollections, WechatBusinessCloud } from '../../server/adapters/cloudbase/business/cloudbase.ts'
 import type { CommunityCloudbaseCollections, CommunityCloudbaseDatabase } from '../../server/adapters/cloudbase/business/community-store.ts'
 import type { ModerationCloudbaseCollections } from '../../server/adapters/cloudbase/business/moderation-store.ts'
+import type { TopicCloudbaseCollections } from '../../server/adapters/cloudbase/business/topic-store.ts'
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-type Collection = Parameters<CloudbaseCollections['collection'] | CommunityCloudbaseCollections['collection'] | ModerationCloudbaseCollections['collection']>[0]
+type Collection = Parameters<CloudbaseCollections['collection'] | CommunityCloudbaseCollections['collection'] | ModerationCloudbaseCollections['collection'] | TopicCloudbaseCollections['collection']>[0]
 type Document = Record<string, unknown> & { _id: string }
 type Database = ReturnType<WechatBusinessCloud['database']>
 type Direction = 'asc' | 'desc'
-type Operation = 'get' | 'add' | 'set' | 'update'
+type Operation = 'get' | 'add' | 'set' | 'update' | 'remove'
 type Predicate = (document: Document) => boolean
 
 export const appId = 'wx-test-app'
@@ -92,6 +93,13 @@ export function cloudbaseFixture() {
                 assert.equal(Object.hasOwn(data, '_id'), false)
                 write(id, { ...data, _id: id })
                 return { _id: id, stats: { updated: 1 } }
+              },
+              async remove() {
+                action(id, 'remove')
+                assert.ok(writes)
+                const removed = Number(snapshot.delete(key))
+                writes.push(key)
+                return { stats: { removed } }
               },
             }
           },

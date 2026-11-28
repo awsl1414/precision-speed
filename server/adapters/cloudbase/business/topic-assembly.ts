@@ -11,7 +11,18 @@ interface CloudbaseTopicOptions extends Omit<TopicReadDependencies, 'store' | 'n
 }
 
 export function createCloudbaseTopicService({ getDatabase, now = Date.now, cursorSigningKey }: CloudbaseTopicOptions) {
-  return createCommunityTopicService({ store: createCloudbaseTopicStore(getDatabase), now, cursorSigningKey })
+  const store = createCloudbaseTopicStore(getDatabase)
+  return createCommunityTopicService({
+    store: {
+      ...store,
+      async getPosts(ids) {
+        const posts = await store.getPosts(ids)
+        return new Map([...posts].map(([id, post]) => [id, { ...post, imageIds: [] }]))
+      },
+    },
+    now,
+    cursorSigningKey,
+  })
 }
 
 export function cloudbaseCommunityTopicTransactions(transaction: CommunityCloudbaseCollections & TopicCloudbaseCollections) {

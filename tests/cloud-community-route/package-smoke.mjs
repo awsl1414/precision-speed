@@ -43,6 +43,12 @@ let rankQueryError = false
 let rejectReceipt = false
 let loseCommitResponse = false
 let unknownCommitId
+let rejectText
+let loseAcceptedText
+
+function compare(a, b) {
+  return typeof a === 'string' ? Buffer.compare(Buffer.from(a), Buffer.from(b)) : a - b
+}
 
 function match(document, query) {
   return Object.entries(query).every(([key, value]) => {
@@ -57,8 +63,11 @@ function match(document, query) {
         if (op === '$lte') {
           return document[key] <= bound
         }
-        assert.equal(op, '$lt')
-        return document[key] < bound
+        if (op === '$lt') {
+          return compare(document[key], bound) < 0
+        }
+        assert.equal(op, '$gt')
+        return compare(document[key], bound) > 0
       })
     }
     return document[key] === value
@@ -123,18 +132,43 @@ transport.request = async ({ params }) => {
       }
       return { data: { list: [] } }
     }
-    assert.ok(collectionName === 'posts' || collectionName === 'reports')
-    const timeField = collectionName === 'reports' ? 'reportedAtMs' : 'publishedAtMs'
-    assert.deepEqual(Object.entries(sort), [[timeField, -1], ['_id', -1]])
-    assert.deepEqual(EJSON.parse(projection), { _id: 1, [timeField]: 1 })
-    assert.equal(limit, 6)
-    queries.push(filter)
+    const fields = EJSON.parse(projection)
+    if (collectionName === 'topics') {
+      assert.deepEqual(Object.entries(sort), [['normalizedName', 1], ['_id', 1]])
+      assert.deepEqual(fields, { _id: 1, normalizedName: 1, discoverable: 1 })
+    }
+    else if (collectionName === 'topic_links') {
+      const recent = Object.hasOwn(sort, 'topicId')
+      assert.deepEqual(Object.entries(sort), recent
+        ? [['publishedAtMs', -1], ['topicId', 1], ['postId', 1]]
+        : [['publishedAtMs', -1], ['postId', -1]])
+      assert.deepEqual(fields, { _id: 1, topicId: 1, postId: 1, publishedAtMs: 1 })
+    }
+    else {
+      assert.ok(collectionName === 'posts' || collectionName === 'reports')
+      const timeField = collectionName === 'reports' ? 'reportedAtMs' : Object.hasOwn(sort, 'submittedAtMs') ? 'submittedAtMs' : 'publishedAtMs'
+      assert.deepEqual(Object.entries(sort), [[timeField, -1], ['_id', -1]])
+      assert.deepEqual(fields, { _id: 1, [timeField]: 1 })
+      if (timeField !== 'submittedAtMs') {
+        assert.equal(limit, 6)
+        queries.push(filter)
+      }
+    }
+    assert.ok(Number.isSafeInteger(limit) && limit >= 1 && limit <= 100)
     const rows = [...working.entries()]
       .filter(([key, document]) => key.startsWith(`${collectionName}/`) && match(document, filter))
       .map(([, document]) => document)
-      .sort((a, b) => b[timeField] - a[timeField] || b._id.localeCompare(a._id))
+      .sort((a, b) => {
+        for (const [field, direction] of Object.entries(sort)) {
+          const difference = direction * compare(a[field], b[field])
+          if (difference !== 0) {
+            return difference
+          }
+        }
+        return 0
+      })
       .slice(0, limit)
-      .map(document => EJSON.stringify({ _id: document._id, [timeField]: document[timeField] }))
+      .map(document => EJSON.stringify(Object.fromEntries(Object.keys(fields).map(field => [field, document[field]]))))
     return { data: { list: rows } }
   }
   assert.ok(id)
@@ -186,7 +220,11 @@ globalThis.fetch = async (target, init) => {
   assert.equal(url.searchParams.get('access_token'), 'fixture-token')
   assert.equal(body.openid, OPENID)
   assert.equal(body.version, 2)
-  return Response.json({ errcode: 0, result: { suggest: 'pass' } })
+  if (body.content === loseAcceptedText) {
+    loseCommitResponse = true
+    loseAcceptedText = undefined
+  }
+  return Response.json({ errcode: 0, result: { suggest: body.content === rejectText ? 'risky' : 'pass' } })
 }
 
 function loadEntrypoint() {
@@ -204,6 +242,8 @@ function event(op, input, extras = {}) {
 async function call(op, input, extras = {}) {
   const result = await main(event(op, input, extras))
   assert.ok(result.ok, JSON.stringify(result))
+  assert.match(result.requestId, /^[a-f0-9-]{36}$/)
+  assert.equal(result.serverTimeMs, now)
   return result.data
 }
 
@@ -211,6 +251,75 @@ async function fail(request, error) {
   const result = await main(request)
   assert.match(result.requestId, /^[a-f0-9-]{36}$/)
   assert.deepEqual(result, { ok: false, error, requestId: result.requestId, serverTimeMs: now })
+}
+
+async function smokeAuthorReads(draft, first, second, sessionToken) {
+  const auth = { sessionToken }
+  const mutation = requestId => ({ ...auth, mutation: { requestId, startedAtMs: now } })
+  const required = { code: 'AUTH_REQUIRED', retryable: false }
+  const missing = { code: 'NOT_FOUND', retryable: false }
+  const invalidCursor = { code: 'CURSOR_INVALID', retryable: false }
+  const firstStatus = { draftId: 'one' }
+  assert.deepEqual(await call('community.draftStatus', firstStatus, auth), { post: first })
+  const detail = await call('community.myPost', { postId: first.postId }, auth)
+  assert.deepEqual(detail, { ...first, category: draft.category, title: draft.title, body: draft.body, imageCount: 0, imageIds: [], topics: [] })
+
+  const expected = [first.postId, second.postId].sort().reverse()
+  const page = await call('community.mine', { limit: 1 }, auth)
+  assert.equal(page.items[0].postId, expected[0])
+  assert.ok(page.nextCursor)
+  const continuation = { limit: 1, cursor: page.nextCursor }
+  const next = await call('community.mine', continuation, auth)
+  assert.equal(next.items[0].postId, expected[1])
+  assert.equal(next.asOfMs, page.asOfMs)
+  assert.equal(next.nextCursor, null)
+
+  process.env.WX_OPENID = 'fixture-other-account'
+  const other = { sessionToken: (await call('identity.open', {})).sessionToken }
+  for (const [op, input] of [
+    ['community.mine', {}],
+    ['community.myPost', { postId: first.postId }],
+    ['community.draftStatus', firstStatus],
+  ]) {
+    await fail(event(op, input, { ...auth, OPENID }), required)
+    await fail(event(op, input), required)
+  }
+  await fail(event('community.mine', continuation, other), invalidCursor)
+  await fail(event('community.myPost', { postId: first.postId }, other), missing)
+  assert.deepEqual(await call('community.draftStatus', firstStatus, other), { post: null })
+  assert.deepEqual(await call('community.mine', {}, other), { items: [], asOfMs: now, nextCursor: null })
+  process.env.WX_OPENID = OPENID
+
+  const original = { ...draft, draftId: 'revised', title: '待修改标题' }
+  const draftKey = { draftId: original.draftId }
+  assert.deepEqual(await call('community.draftStatus', draftKey, auth), { post: null })
+  rejectText = original.title
+  await fail(event('community.submitPost', original, mutation('rejected')), {
+    code: 'CONTENT_REJECTED',
+    retryable: false,
+    issues: [{ field: 'title', reason: 'rejected' }],
+  })
+  rejectText = undefined
+  const { post: rejected } = await call('community.draftStatus', draftKey, auth)
+  assert.deepEqual(rejected, { postId: rejected.postId, revision: 1, state: 'rejected', submittedAtMs: now })
+  assert.deepEqual((await call('community.myPost', { postId: rejected.postId }, auth)).issues, [{ field: 'title', reason: 'rejected' }])
+
+  const revision = { ...original, title: '修改后标题', postId: rejected.postId, expectedRevision: rejected.revision }
+  const retry = mutation('revised')
+  loseAcceptedText = revision.title
+  await fail(event('community.submitPost', revision, retry), { code: 'UNAVAILABLE', retryable: true })
+  main = loadEntrypoint()
+  const { post: revised } = await call('community.draftStatus', draftKey, auth)
+  assert.deepEqual(revised, { postId: rejected.postId, revision: 2, state: 'published', submittedAtMs: now, publishedAtMs: now })
+  const previousChecks = checks
+  assert.deepEqual(await call('community.submitPost', revision, retry), revised)
+  assert.equal(checks, previousChecks)
+  await fail(event('community.submitPost', revision, mutation('stale-revision')), { code: 'CONFLICT', retryable: false })
+  assert.deepEqual(await call('community.deletePost', { postId: revised.postId, expectedRevision: revised.revision }, mutation('delete-revised')), { removed: true })
+  await fail(event('community.myPost', { postId: revised.postId }, auth), missing)
+  assert.deepEqual(await call('community.draftStatus', draftKey, auth), { post: null })
+  assert.deepEqual((await call('community.mine', {}, auth)).items.map(({ postId }) => postId), expected)
+  assert.equal(active.size, 0)
 }
 
 async function smokeRanking(sessionToken) {
@@ -410,6 +519,13 @@ async function smokeModeration(first, second, replyId) {
   assert.equal((await call('community.post', { postId: first.postId })).replyCount, 0)
   assert.deepEqual(await call('community.deletePost', { postId: first.postId, expectedRevision: first.revision }, mutation('delete-author-post', author.sessionToken)), { removed: true })
   await fail(event('community.replies', { postId: first.postId }), notFound)
+  const authorAuth = { sessionToken: author.sessionToken }
+  const takenDown = { postId: second.postId, title: '网络体验', submittedAtMs: second.submittedAtMs, revision: second.revision + 1, state: 'takenDown' }
+  assert.deepEqual(await call('community.myPost', { postId: second.postId }, authorAuth), takenDown)
+  assert.deepEqual(await call('community.draftStatus', { draftId: 'two' }, authorAuth), {
+    post: { postId: second.postId, submittedAtMs: second.submittedAtMs, revision: takenDown.revision, state: 'takenDown' },
+  })
+  assert.deepEqual((await call('community.mine', {}, authorAuth)).items, [takenDown])
   process.env.WX_OPENID = maintainerOpenId
   for (const { reportId } of [authorPost, authorReply]) {
     const removed = await call('moderation.report', { reportId }, auth)
@@ -418,6 +534,113 @@ async function smokeModeration(first, second, replyId) {
   }
   assert.equal(active.size, 0)
   process.env.WX_OPENID = OPENID
+}
+
+async function smokeTopicReads() {
+  const { sessionToken, nickname } = await call('identity.open', {})
+  const auth = { sessionToken }
+  const sessionHash = createHash('sha256').update('precision.identity.session.v1\0').update(sessionToken).digest('hex')
+  const { userId } = documents.get(`sessions/${sessionHash}`)
+  const hash = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+  function seedTopic(name, publicPostCount) {
+    const topicId = hash('community.topic', name)
+    documents.set(`topics/${topicId}`, { _id: topicId, normalizedName: name, name, publicPostCount, discoverable: publicPostCount > 0 })
+    return { topicId, name, publicPostCount }
+  }
+  const exact = seedTopic('甲网', 2)
+  const prefix = seedTopic('甲网方案', 1)
+  const contains = seedTopic('校园甲网', 1)
+  const zero = seedTopic('甲网旧帖', 0)
+  const { topicId } = exact
+  const refs = [exact, prefix, contains].map(({ topicId, name }) => ({ topicId, name }))
+  const privateKey = 'private-original/fixture-object.jpg'
+  function seedLink(postId, state, { publishedAtMs = now, linkTime = publishedAtMs, topics = refs, category = 'networkExperience' } = {}) {
+    documents.set(`posts/${postId}`, {
+      _id: postId,
+      ownerId: userId,
+      nickname,
+      category,
+      title: '网络体验',
+      body: '文字正文',
+      submittedAtMs: publishedAtMs,
+      state,
+      revision: 2,
+      replyCount: 0,
+      publishedAtMs,
+      topics,
+      imageIds: [privateKey, 'unverified-asset'],
+      attachment: { source: 'userShared', nodeLabel: '分享节点', downloadBps: 1_000, uploadBps: 500, latencyMs: 10, networkType: 'wifi', rawKey: privateKey },
+    })
+    const id = hash('community.topicLink', topicId, postId)
+    documents.set(`topic_links/${id}`, { _id: id, topicId, postId, publishedAtMs: linkTime })
+  }
+  seedLink('topic-z', 'published')
+  seedLink('topic-a', 'published', { category: 'broadbandPlan' })
+  seedLink('topic-stale-state', 'takenDown')
+  seedLink('topic-stale-time', 'published', { publishedAtMs: now - 10, linkTime: now })
+  seedLink('topic-stale-ref', 'published', { topics: refs.slice(1) })
+  seedLink('topic-0-stale', 'pending')
+  seedLink('topic-future', 'published', { publishedAtMs: now + 1 })
+
+  assert.deepEqual(await call('community.topicSearch', { query: '#甲网' }), { items: [exact, prefix, contains], exactTopicId: topicId })
+  assert.deepEqual(await call('community.topicSearch', { query: zero.name }), { items: [] })
+  assert.deepEqual(await call('community.topicSearch', {}), { items: [exact] })
+  assert.deepEqual(await call('community.topicPosts', { topicId: zero.topicId }), { topic: zero, items: [], asOfMs: now, nextCursor: null })
+  await fail(event('community.topicPosts', { topicId, category: 'networkExperience' }), {
+    code: 'BAD_REQUEST',
+    retryable: false,
+    issues: [{ field: 'input', reason: 'unknown_field' }],
+  })
+
+  const input = { topicId, limit: 1 }
+  const guest = await call('community.topicPosts', input)
+  assert.deepEqual(guest.items, [{
+    postId: 'topic-z',
+    category: 'networkExperience',
+    title: '网络体验',
+    excerpt: '文字正文',
+    nickname,
+    publishedAtMs: now,
+    replyCount: 0,
+    topics: refs.slice(0, 2),
+    moreTopics: 1,
+    imageCount: 0,
+  }])
+  assert.ok(guest.nextCursor)
+  const owner = await call('community.topicPosts', input, auth)
+  assert.deepEqual(owner.items, [{ ...guest.items[0], mine: true }])
+  const ownerDetail = await call('community.myPost', { postId: 'topic-z' }, auth)
+  assert.deepEqual(ownerDetail, {
+    postId: 'topic-z',
+    title: '网络体验',
+    revision: 2,
+    submittedAtMs: now,
+    state: 'published',
+    publishedAtMs: now,
+    category: 'networkExperience',
+    body: '文字正文',
+    imageCount: 0,
+    imageIds: [],
+    topics: [],
+  })
+
+  const invalidCursor = { code: 'CURSOR_INVALID', retryable: false }
+  const next = { ...input, cursor: guest.nextCursor }
+  await fail(event('community.topicPosts', next, auth), invalidCursor)
+  await fail(event('community.topicPosts', { ...next, topicId: prefix.topicId }), invalidCursor)
+  await fail(event('community.topicPosts', { ...next, cursor: `${next.cursor}A` }), invalidCursor)
+  process.env.CLOUDBASE_ENV = process.env.TCB_ENV = 'fixture-other-environment'
+  main = loadEntrypoint()
+  await fail(event('community.topicPosts', next), invalidCursor)
+  process.env.CLOUDBASE_ENV = process.env.TCB_ENV = ENV
+  main = loadEntrypoint()
+  const page = await call('community.topicPosts', next)
+  assert.deepEqual(page.items.map(({ postId, category }) => [postId, category]), [['topic-a', 'broadbandPlan']])
+  assert.equal(page.asOfMs, guest.asOfMs)
+  assert.ok(page.nextCursor)
+  const end = await call('community.topicPosts', { ...next, cursor: page.nextCursor })
+  assert.deepEqual(end.items, [])
+  assert.equal(end.nextCursor, null)
 }
 
 async function smoke() {
@@ -452,8 +675,10 @@ async function smoke() {
   assert.equal(fetches, 1)
   assert.equal(checks, 5)
   assert.equal(active.size, 0)
+  await smokeAuthorReads(draft, first, second, sessionToken)
   await smokeRanking(sessionToken)
   await smokeModeration(first, second, reply.reply.replyId)
+  await smokeTopicReads()
   assert.ok(!JSON.stringify([...documents]).includes(OPENID))
   process.stdout.write('precision_business package smoke passed\n')
 }
