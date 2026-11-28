@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+// eslint-disable-next-line test/no-import-node-test -- 服务端契约用例由 Node 原生测试运行器统一执行。
 import { test } from 'node:test'
 import { topicIdFor } from '../../server/modules/community-topics/index.ts'
 import { communityDraftPostId } from '../../server/modules/community/index.ts'

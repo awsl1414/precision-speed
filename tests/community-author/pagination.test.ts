@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
+// eslint-disable-next-line test/no-import-node-test -- 服务端契约用例由 Node 原生测试运行器统一执行。
 import { test } from 'node:test'
 import { createCloudbaseCommunityAuthorService, createCloudbaseCommunityAuthorStore } from '../../server/adapters/cloudbase/business/community-author-store.ts'
 import { accountB, authorFixture, cursorSigningKey, scope } from './fixture.ts'

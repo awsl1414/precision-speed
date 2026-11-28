@@ -17,12 +17,12 @@
 3. `business/cloudbase.ts` 在现有 `createBusinessHandler` 参数增配作者查询服务，复用延迟 `getCommunityDatabase`、时钟和同一环境的签名密钥。三个导入分别来自 `community-author.ts` 和 `community-author-store.ts`。作者查询只使用 SDK 的点读及索引查询。每个实例使用一致的签名密钥，游标同时绑定 AppID、环境、账号和操作，首屏后 30 分钟到期。
 
    ```ts
-   communityAuthor: createCloudbaseCommunityAuthorService({
+   const communityAuthor = createCloudbaseCommunityAuthorService({
      getDatabase: getCommunityDatabase,
      scope: { appId, environmentId },
      cursorSigningKey,
      now,
-   }),
+   })
    ```
 
 4. 启用富媒体发布时，传入 `verifyPublishedContent`。依赖收到当前 `{postId,ownerId,revision,imageIds,topicIds,hasAttachment}`。用同一已公开版本核验图片的作者、绑定、通过审核及可读派生对象，核验话题的公开关联，并在持久化字段是此帖当版已确认的分享快照时返回 `attachment: true`。返回允许呈现的 ID 和附件标识即可。领域从主帖有序内容中挑选，并在核验返回后点读父帖确认版本及状态。未注入核验时，已发布详情只显示文本及状态。列表仅请求核验图片。作者私有详情使用帖子当版的内容，图片字节访问由 `community.imageGrant` 的本人权限实时核验。
