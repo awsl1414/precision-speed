@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect changed files
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
+            || ! git diff --quiet "$BASE_SHA" HEAD -- .github/workflows/ci.yml; then
+            echo 'openspec=true'
+            echo 'rulesync=true'
+          else
+            if ! git diff --quiet "$BASE_SHA" HEAD -- openspec/; then
+              echo 'openspec=true'
+            fi
+            if ! git diff --quiet "$BASE_SHA" HEAD -- \
+              .rulesync/ rulesync.jsonc rulesync.lock AGENTS.md CLAUDE.md \
+              .codex/config.toml .mcp.json .pi/mcp.json; then
+              echo 'rulesync=true'
+            fi
+          fi >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: latest
+          package-manager-cache: false
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: latest
+          cache: true
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint code and styles
+        run: |
+          pnpm lint
+          pnpm stylelint
+
+      - name: Check types
+        run: pnpm typecheck
+
+      - name: Build WeChat mini program
+        run: pnpm build
+
+      - name: Validate OpenSpec
+        if: steps.changes.outputs.openspec == 'true'
+        run: npm exec --yes --package=@fission-ai/openspec@latest --call 'pnpm spec'
+
+      - name: Validate RuleSync
+        if: steps.changes.outputs.rulesync == 'true'
+        run: npm exec --yes --package=rulesync@latest --call 'pnpm rulesync:install && pnpm rulesync:check'

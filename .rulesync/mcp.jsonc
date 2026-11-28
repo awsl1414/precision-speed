@@ -16,6 +16,11 @@
       "command": "pnpm",
       "args": ["--config.verify-deps-before-run=false", "exec", "vue-devtools-agent", "connect", "--instances-dir", ".tmp/devframe-instances"]
     },
+    "better-icons": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "better-icons@latest"]
+    },
     "figma-console": {
       "type": "stdio",
       "command": "pnpm",

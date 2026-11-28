@@ -6,6 +6,10 @@ args = [ "--input-type=module", "--eval", "import { startWeappViteMcpServer } fr
 command = "pnpm"
 args = [ "--config.verify-deps-before-run=false", "exec", "vue-devtools-agent", "connect", "--instances-dir", ".tmp/devframe-instances" ]
 
+[mcp_servers.better-icons]
+command = "npx"
+args = [ "-y", "better-icons@latest" ]
+
 [mcp_servers.figma-console]
 command = "pnpm"
 args = [ "--config.verify-deps-before-run=false", "exec", "figma-console-mcp" ]

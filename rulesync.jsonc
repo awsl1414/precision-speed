@@ -57,6 +57,30 @@
       "skills": ["humanizer"]
     },
     {
+      "source": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill.git",
+      "transport": "git",
+      "path": ".claude/skills",
+      "skills": ["ui-ux-pro-max"]
+    },
+    {
+      "source": "https://github.com/product-on-purpose/pm-skills.git",
+      "transport": "git",
+      "path": "skills",
+      "skills": ["*"]
+    },
+    {
+      "source": "https://github.com/better-auth/better-icons.git",
+      "transport": "git",
+      "path": "skills",
+      "skills": ["better-icons"]
+    },
+    {
+      "source": "https://github.com/LottieFiles/motion-design-skill.git",
+      "transport": "git",
+      "path": "skills",
+      "skills": ["motion-design"]
+    },
+    {
       "source": "https://github.com/southleft/figma-console-mcp-skills.git",
       "transport": "git",
       "skills": [
