@@ -21,7 +21,8 @@ let unsubscribe: (() => void) | undefined
 const summary = computed(() => formatNetworkSummary(details.value.summary))
 const connectionIcon = computed(() => {
   const { connection } = details.value.summary
-  return connection.status === 'available' && connection.value !== 'wifi' && connection.value !== 'unknown'
+  return connection.status === 'available'
+    && connection.value !== 'wifi' && connection.value !== 'unknown' && connection.value !== 'offline'
     ? '/features/network-info/signal-high.png'
     : '/features/network-info/wifi.png'
 })
@@ -157,41 +158,43 @@ async function viewSignalHelp() {
     <AppHeader title="当前网络信息" :layout="layout" show-back @back="back" />
     <scroll-view class="network-info__scroll" :scroll-y="true">
       <view class="network-info__content">
-        <view class="network-info__connection">
-          <image class="network-info__connection-icon" :src="connectionIcon" mode="aspectFit" :aria-hidden="true" />
-          <view class="network-info__connection-text">
+        <view class="network-info__row network-info__connection">
+          <view class="network-info__row-heading network-info__connection-heading">
+            <image class="network-info__connection-icon" :src="connectionIcon" mode="aspectFit" :aria-hidden="true" />
             <text class="network-info__eyebrow">当前连接</text>
-            <text class="network-info__type">{{ summary.connection }}</text>
           </view>
+          <text class="network-info__value network-info__type">{{ summary.connection }}</text>
         </view>
-        <view class="network-info__signal">
-          <image class="network-info__icon" src="/features/network-info/signal-high.png" mode="aspectFit" :aria-hidden="true" />
-          <text class="network-info__label">信号强度</text>
-          <text class="network-info__signal-value">{{ summary.signal }}</text>
-        </view>
-        <view class="network-info__addresses">
-          <view v-for="address in addresses" :key="address.key" class="network-info__address">
-            <view class="network-info__address-text">
-              <text class="network-info__address-label">{{ address.label }}</text>
-              <text
-                class="network-info__ip"
-                :class="{ 'network-info__ip--muted': !address.canCopy && (address.key === 'localIp' || details.publicIp.status === 'offline') }"
-              >
-                {{ address.text }}
-              </text>
-            </view>
-            <button
-              v-if="address.canCopy"
-              class="network-info__button network-info__copy"
-              hover-class="network-info__button--pressed"
-              :aria-label="`复制${address.label}`"
-              :data-field="address.key"
-              :disabled="copying"
-              @tap="copyAddress"
-            >
-              复制
-            </button>
+        <view class="network-info__row network-info__signal">
+          <view class="network-info__row-heading">
+            <image class="network-info__icon" src="/features/network-info/signal-high.png" mode="aspectFit" :aria-hidden="true" />
+            <text class="network-info__label">信号强度</text>
           </view>
+          <text class="network-info__value network-info__signal-value">{{ summary.signal }}</text>
+        </view>
+        <view v-for="address in addresses" :key="address.key" class="network-info__row network-info__address">
+          <view class="network-info__address-text" :class="{ 'network-info__address-text--with-ip': address.canCopy }">
+            <text class="network-info__address-label">{{ address.label }}</text>
+            <text v-if="address.canCopy" class="network-info__ip">{{ address.text }}</text>
+          </view>
+          <button
+            v-if="address.canCopy"
+            class="network-info__button network-info__copy"
+            hover-class="network-info__button--pressed"
+            :aria-label="`复制${address.label}`"
+            :data-field="address.key"
+            :disabled="copying"
+            @tap="copyAddress"
+          >
+            复制
+          </button>
+          <text
+            v-else
+            class="network-info__value network-info__address-status"
+            :class="{ 'network-info__address-status--muted': address.key === 'localIp' || details.publicIp.status === 'offline' }"
+          >
+            {{ address.text }}
+          </text>
         </view>
         <text class="network-info__ip-help">{{ publicIpHelp }} 测速启用归属查询时，只使用当轮的粗略地区和运营商选点。</text>
         <text v-if="details.publicIp.status === 'unavailable'" class="network-info__ip-failure" aria-live="polite">
@@ -251,51 +254,60 @@ async function viewSignalHelp() {
   padding: 24px var(--ps-page-gutter) 24px;
 }
 
-.network-info__connection {
+.network-info__row {
   box-sizing: border-box;
   display: flex;
   gap: 12px;
-  align-items: flex-start;
-  min-height: 107px;
-  padding: 16px 17px;
+  align-items: center;
+  padding: 12px 14px;
   border-bottom: 1px solid var(--ps-color-line);
+}
+
+.network-info__row-heading {
+  display: flex;
+  flex: none;
+  gap: 12px;
+  align-items: center;
+}
+
+.network-info__value {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.network-info__connection {
+  min-height: 81px;
+  padding-top: 16px;
+  padding-bottom: 16px;
+}
+
+.network-info__connection-heading {
+  gap: 6px;
 }
 
 .network-info__connection-icon {
   flex: none;
   width: 26px;
   height: 26px;
-  margin-top: 3px;
-}
-
-.network-info__connection-text {
-  min-width: 0;
 }
 
 .network-info__eyebrow {
-  display: block;
   font-size: 13px;
-  line-height: 21px;
+  line-height: 18px;
   color: var(--ps-color-muted);
 }
 
 .network-info__type {
-  display: block;
-  margin-top: 5px;
   font-size: 25px;
   font-weight: 700;
-  line-height: 43px;
+  line-height: 32px;
 }
 
 .network-info__signal {
-  box-sizing: border-box;
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  min-height: 48px;
-  padding: 8px 16px 8px 14px;
-  margin-top: 17px;
-  border-bottom: 1px solid var(--ps-color-line);
+  min-height: 49px;
 }
 
 .network-info__icon {
@@ -305,41 +317,32 @@ async function viewSignalHelp() {
 }
 
 .network-info__label {
-  flex: 1;
-  min-width: 0;
   font-size: 14px;
   font-weight: 600;
-  line-height: 21px;
+  line-height: 20px;
 }
 
 .network-info__signal-value {
-  max-width: 45%;
   font-size: 13px;
-  line-height: 20px;
+  font-weight: 500;
+  line-height: 18px;
   color: var(--ps-color-muted);
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-
-.network-info__addresses {
-  margin-top: 12px;
 }
 
 .network-info__address {
-  box-sizing: border-box;
-  display: flex;
   gap: 10px;
-  align-items: center;
   min-height: 78px;
-  padding: 8px 14px 8px 15px;
-  border-bottom: 1px solid var(--ps-color-line);
 }
 
 .network-info__address-text {
+  flex: none;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.network-info__address-text--with-ip {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
-  line-height: 22px;
 }
 
 .network-info__address-label {
@@ -349,12 +352,17 @@ async function viewSignalHelp() {
 
 .network-info__ip {
   display: block;
-  padding: 7px 0;
-  margin-top: 4px;
+  margin-top: 8px;
+  line-height: 17px;
   overflow-wrap: anywhere;
 }
 
-.network-info__ip--muted {
+.network-info__address-status {
+  font-size: 13px;
+  line-height: 17px;
+}
+
+.network-info__address-status--muted {
   color: var(--ps-color-muted);
 }
 
