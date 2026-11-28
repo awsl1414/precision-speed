@@ -109,7 +109,7 @@ const emit = defineEmits<{
   justify-content: center;
   font-size: 12px;
   line-height: 17px;
-  background: var(--ps-color-surface);
+  background: var(--ps-color-panel);
 }
 
 .post-images__retry {

@@ -54,7 +54,11 @@ onUnmounted(() => {
 
 const result = computed(() => state.value.phase === 'submitted' || state.value.phase === 'duplicate' ? state.value.phase : null)
 const busy = computed(() => navigating.value || state.value.phase === 'checking' || state.value.phase === 'submitting')
-const title = computed(() => props.target?.targetType === 'reply' ? '举报回复' : '举报帖子')
+const title = computed(() => {
+  const target = props.target?.targetType === 'reply' ? '举报回复' : '举报帖子'
+  const reason = reportReasons.find(option => option.value === state.value.reason)
+  return reason ? `${target} · ${reason.label.replace(/^暴露/, '')}` : target
+})
 const confirmLabel = computed(() => {
   if (state.value.phase === 'submitting') {
     return '正在提交…'
@@ -91,6 +95,7 @@ async function confirm() {
     :confirm-label="confirmLabel"
     :confirm-disabled="!state.reason"
     :confirm-tone="state.reason ? 'primary' : 'outline'"
+    outline-disabled-confirm
     @close="emit('close')"
     @confirm="confirm"
   >
@@ -149,7 +154,7 @@ async function confirm() {
   padding: 9px 15px;
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.4;
   color: var(--ps-color-text);
   text-align: left;

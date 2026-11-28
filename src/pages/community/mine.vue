@@ -18,7 +18,7 @@ import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
 import { formatLatency, formatSpeed } from '../../features/speed-units/index'
 import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
-import { goBack, openPage } from '../../platform/wechat/navigation'
+import { goBack, openPage, selectTab } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
 definePageJson({ navigationBarTitleText: '我的发帖', disableScroll: true })
@@ -209,6 +209,16 @@ async function back() {
     wx.showToast({ title: '暂无法返回社区，请重试', icon: 'none' })
   }
 }
+
+async function returnToCommunity() {
+  images.closePreview()
+  try {
+    await selectTab('community')
+  }
+  catch {
+    wx.showToast({ title: '暂无法返回社区，请重试', icon: 'none' })
+  }
+}
 </script>
 
 <template>
@@ -228,6 +238,16 @@ async function back() {
         <CommunityStatus v-else-if="view === 'missing'" :title="feedback" />
         <CommunityStatus v-else-if="view === 'error'" title="暂时无法加载" :description="feedback" action="重试" @action="load" />
 
+        <view v-else-if="detail?.state === 'takenDown'" class="author-unavailable">
+          <CommunityStatus
+            panel
+            icon="error"
+            title="你的帖子已下架"
+            description="这条内容已从社区移除。"
+            action="返回社区"
+            @action="returnToCommunity"
+          />
+        </view>
         <view v-else-if="detail" class="author-card author-detail">
           <text class="community-author-state" :data-state="detail.state">{{ authorStateLabels[detail.state] }}</text>
           <text class="author-title">{{ detail.title }}</text>
@@ -258,7 +278,12 @@ async function back() {
             <text v-else-if="detail.state === 'rejected' || detail.state === 'reviewUnavailable'" class="author-meta author-action">
               暂时无法恢复原草稿，请稍后重试。
             </text>
-            <AuthorDeleteAction :post="detail" @removed="postRemoved" />
+            <AuthorDeleteAction
+              :post="detail"
+              :top-inset="layout.statusBarHeight + layout.navigationBarHeight"
+              :bottom-inset="layout.bottomInset"
+              @removed="postRemoved"
+            />
           </template>
         </view>
 
@@ -308,6 +333,10 @@ async function back() {
 .author-content {
   padding-top: 16px;
   padding-bottom: 24px;
+}
+
+.author-unavailable {
+  margin-top: min(12vh, 102px);
 }
 
 .author-card {

@@ -189,7 +189,13 @@ async function openMine() {
       @scrolltolower="reachBottom"
     >
       <view :id="scrollAnchor" class="community-page__content community-list">
-        <CommunityStatus v-if="feed.status === 'loading'" title="正在加载帖子…" />
+        <view v-if="feed.status === 'loading'" class="community-skeleton" aria-role="status" aria-label="正在加载帖子">
+          <view v-for="item in 3" :key="item" class="community-skeleton__card" aria-hidden="true">
+            <view class="community-skeleton__category" />
+            <view class="community-skeleton__title" />
+            <view class="community-skeleton__text" />
+          </view>
+        </view>
         <view v-else-if="feed.status === 'first-error' && feed.items.length === 0" class="community-list__state">
           <CommunityStatus
             panel
@@ -331,5 +337,47 @@ async function openMine() {
 
 .community-list__state {
   margin-top: 46px;
+}
+
+.community-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 10px;
+}
+
+.community-skeleton__card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px 13px 24px;
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 16px;
+}
+
+.community-skeleton__category,
+.community-skeleton__text {
+  background: var(--ps-color-panel);
+}
+
+.community-skeleton__category {
+  width: 22%;
+  height: 19px;
+  margin-bottom: 2px;
+  border-radius: 9px;
+}
+
+.community-skeleton__title {
+  width: 64%;
+  height: 23px;
+  background: var(--ps-color-line);
+  border-radius: 8px;
+}
+
+.community-skeleton__text {
+  width: 100%;
+  height: 37px;
+  border-radius: 10px;
 }
 </style>

@@ -234,22 +234,29 @@ async function confirmWithdrawal() {
           </view>
           <text v-if="rows.length" class="ranking-muted">用户分享的设备读数，未经测速服务独立验证。</text>
 
-          <view v-if="list.failure && (!rows.length || failedRequest === 'refresh')" class="ranking-status">
+          <view v-if="list.failure && rows.length && failedRequest === 'refresh'" class="ranking-status ranking-status--cached">
+            <text class="ranking-status__copy">刷新失败，已保留有效记录</text>
+            <button class="ranking-control ranking-control--outline" @tap="retryList">重试列表</button>
+          </view>
+          <view v-else-if="list.failure && !rows.length" class="ranking-status">
             <view class="ranking-status__copy">
-              <text class="ranking-status__title">{{ rows.length ? '刷新失败' : '近期测速记录加载失败' }}</text>
-              <text class="ranking-muted">{{ rows.length ? '仍显示上次查询中未到期的记录。' : '请稍后重试。' }}</text>
+              <text class="ranking-status__title">近期测速记录加载失败</text>
+              <text class="ranking-muted">请稍后重试。</text>
             </view>
             <button class="ranking-control ranking-control--outline" @tap="retryList">重试列表</button>
           </view>
           <view v-else-if="!rows.length && (list.activity || list.updatedAtMs === null)" class="ranking-status">
             <text class="ranking-muted">正在加载近期测速记录…</text>
           </view>
-          <view v-else-if="!rows.length" class="ranking-status">
-            <view class="ranking-status__copy">
-              <text class="ranking-status__title">近 7 天暂无公开测速记录</text>
-              <text class="ranking-muted">用户主动公开的成绩会显示在这里。</text>
-            </view>
-            <button v-if="hasComparisonRecord" class="ranking-control ranking-control--outline" @tap="navigate('history')">查看测速历史</button>
+          <view v-else-if="!rows.length" class="ranking-empty" :class="{ 'ranking-empty--with-action': hasComparisonRecord }">
+            <view class="ranking-empty__icon" aria-hidden="true" />
+            <text class="ranking-empty__title">暂无公开成绩</text>
+            <text class="ranking-empty__description">
+              {{ hasComparisonRecord ? '你可以从测速历史中选择一条成绩公开。' : '近 7 天内完成并主动公开的成绩会显示在这里。' }}
+            </text>
+            <button v-if="hasComparisonRecord" class="ranking-control ranking-control--outline ranking-empty__action" @tap="navigate('history')">
+              查看测速历史
+            </button>
           </view>
 
           <template v-for="{ key, item: row } in entries" :key="key">
@@ -272,7 +279,7 @@ async function confirmWithdrawal() {
                   </button>
                 </view>
               </view>
-              <SpeedMetrics :download="row.metrics.download" :upload="row.metrics.upload" :latency="row.metrics.latency" :separated="false" />
+              <SpeedMetrics compact :download="row.metrics.download" :upload="row.metrics.upload" :latency="row.metrics.latency" :separated="false" />
             </view>
             <InlineAd
               v-else
@@ -294,7 +301,7 @@ async function confirmWithdrawal() {
               <text class="ranking-status__title">更早记录加载失败</text>
               <text class="ranking-muted">已加载的记录仍可查看。</text>
             </view>
-            <button class="ranking-control ranking-control--outline" @tap="loadMore">重试加载更多</button>
+            <button class="ranking-control ranking-control--outline" @tap="loadMore">重试加载</button>
           </view>
           <button
             v-else-if="list.nextCursor && (!list.failure || list.activity)"
@@ -403,8 +410,12 @@ async function confirmWithdrawal() {
 }
 
 .ranking-row {
-  padding: 8px 0 0;
+  padding: 5px 0 2px;
   border-bottom: 1px solid var(--ps-color-line);
+}
+
+.ranking-row + .ranking-row {
+  margin-top: 9px;
 }
 
 .ranking-row__header {
@@ -419,7 +430,7 @@ async function confirmWithdrawal() {
 .ranking-row__time {
   font-size: 13px;
   font-weight: 700;
-  line-height: 20px;
+  line-height: 19px;
 }
 
 .ranking-row__owner {
@@ -445,11 +456,12 @@ async function confirmWithdrawal() {
 .ranking-row__mine {
   padding: 4px 10px;
   font-size: 11px;
+  font-weight: 500;
   line-height: 18px;
   color: var(--ps-color-positive);
   white-space: nowrap;
   background: var(--ps-color-positive-soft);
-  border-radius: 14px;
+  border-radius: 13px;
 }
 
 .ranking-control {
@@ -505,11 +517,13 @@ async function confirmWithdrawal() {
   white-space: nowrap;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
-  border-radius: 6px;
+  border-radius: 8px;
 }
 
 .ranking-control--more {
-  margin: 8px auto 0;
+  width: 184px;
+  margin: 10px auto 0;
+  font-size: 14px;
 }
 
 .ranking-status {
@@ -528,9 +542,75 @@ async function confirmWithdrawal() {
   gap: 4px;
 }
 
+.ranking-status--cached {
+  min-height: 0;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 17px;
+  color: var(--ps-color-warning);
+  background: var(--ps-color-warning-soft);
+  border-color: transparent;
+  border-radius: 10px;
+}
+
 .ranking-status__title {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 700;
   line-height: 20px;
+}
+
+.ranking-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 26px 12px 15px;
+  margin-top: 8px;
+  text-align: center;
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 16px;
+}
+
+.ranking-empty--with-action {
+  padding-bottom: 11px;
+}
+
+.ranking-empty__icon {
+  width: 30px;
+  height: 30px;
+  background: var(--ps-color-accent);
+  -webkit-mask: url('../../assets/shared/speed-activity.svg') center / contain no-repeat;
+  mask: url('../../assets/shared/speed-activity.svg') center / contain no-repeat;
+}
+
+.ranking-empty__title,
+.ranking-empty__description {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ranking-empty__title {
+  min-height: 35px;
+  margin-top: 12px;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 31px;
+}
+
+.ranking-empty__description {
+  max-width: 302px;
+  min-height: 46px;
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--ps-color-muted);
+}
+
+.ranking-empty__action {
+  width: 166px;
+  margin-top: 10px;
+  font-size: 14px;
 }
 </style>

@@ -84,14 +84,27 @@ const emit = defineEmits<{ close: [], change: [index: number], cover: [], remove
 
 .compose-image-preview__actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
 .compose-image-preview__actions button {
-  flex: 1;
+  flex: 1 1 100px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .compose-image-preview__remove {
   color: var(--ps-color-alert);
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 10px;
+}
+
+.compose-image-preview__actions button[disabled] {
+  color: var(--ps-color-muted);
+  background: var(--ps-color-neutral);
 }
 </style>

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 defineProps<{
-  kind: 'empty' | 'error'
+  kind: 'empty' | 'error' | 'retry-delete'
   title: string
   description: string
   action: string
+  actionDisabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -14,13 +15,14 @@ const emit = defineEmits<{
 <template>
   <view class="history-status" :class="{ 'history-status--error': kind === 'error' }">
     <view
-      v-if="kind === 'empty'"
+      v-if="kind !== 'error'"
       class="history-status__icon"
+      :class="{ 'history-status__icon--error': kind === 'retry-delete' }"
       aria-hidden="true"
     />
     <text class="history-status__title">{{ title }}</text>
     <text class="history-status__description">{{ description }}</text>
-    <button class="history-status__action" @tap="emit('action')">
+    <button class="history-status__action" :disabled="actionDisabled" @tap="emit('action')">
       {{ action }}
     </button>
   </view>
@@ -43,6 +45,12 @@ const emit = defineEmits<{
   width: 28px;
   height: 28px;
   background: url('./history-clock.png') center / contain no-repeat;
+}
+
+.history-status__icon--error {
+  width: 30px;
+  height: 30px;
+  background-image: url('./history-alert.png');
 }
 
 .history-status__title {
@@ -75,6 +83,11 @@ const emit = defineEmits<{
 
 .history-status__action::after {
   border: 0;
+}
+
+.history-status__action[disabled] {
+  color: var(--ps-color-muted);
+  background: var(--ps-color-neutral);
 }
 
 .history-status--error {

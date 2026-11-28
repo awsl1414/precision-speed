@@ -28,7 +28,13 @@ const emit = defineEmits<{
 const copy = computed(() => {
   switch (props.action) {
     case 'publish':
-      return { title: '公开测速成绩', description: '成绩将展示在近期记录，并计入同节点同口径的比较样本。', confirm: '确认公开' }
+      return {
+        title: '公开本次成绩',
+        description: props.preview
+          ? `以下字段将公开至 ${formatHistoryTime(props.preview.expiresAtMs)}。成绩将计入同节点同口径的比较样本。`
+          : '成绩将展示在近期记录，并计入同节点同口径的比较样本。',
+        confirm: props.busy ? '公开中…' : '确认公开',
+      }
     case 'withdraw':
       switch (props.withdrawalState) {
         case 'pending':
@@ -48,25 +54,29 @@ const copy = computed(() => {
   }
 })
 
-const fields = computed(() => {
-  const candidate = props.preview
-  if (props.action === 'withdraw' && !props.withdrawalState && props.withdrawalTime !== undefined) {
-    return [{ label: '完成时间', value: formatHistoryTime(props.withdrawalTime) }]
-  }
-  if (props.action !== 'publish' || !candidate) {
+const measurements = computed(() => {
+  if (!props.preview) {
     return []
   }
-  const report = candidate.report
+  const { report } = props.preview
   return [
-    { label: '成绩来源', value: '用户分享 · 设备读数未经独立验证' },
-    { label: '测速节点', value: candidate.nodeLabel },
-    { label: '完成时间', value: formatHistoryTime(report.finishedAtMs) },
-    { label: '下载', value: formatSpeed(report.downloadBps / 1_000_000, props.unit) },
-    { label: '上传', value: formatSpeed(report.uploadBps / 1_000_000, props.unit) },
+    { label: '下载速率', value: formatSpeed(report.downloadBps / 1_000_000, props.unit) },
+    { label: '上传速率', value: formatSpeed(report.uploadBps / 1_000_000, props.unit) },
     { label: '请求延迟', value: formatLatency(report.latencyMs) },
+  ]
+})
+
+const fields = computed(() => {
+  if (!props.preview) {
+    return []
+  }
+  const { nodeLabel, report } = props.preview
+  return [
+    { label: '测速时间', value: formatHistoryTime(report.finishedAtMs) },
     { label: '网络类型', value: historyNetworkLabels[report.networkType] },
     ...(report.deviceModel ? [{ label: '设备型号', value: report.deviceModel }] : []),
-    { label: '公开截止', value: formatHistoryTime(candidate.expiresAtMs) },
+    { label: '测速节点', value: nodeLabel },
+    { label: '成绩来源', value: '用户分享 · 设备读数未经独立验证' },
   ]
 })
 </script>
@@ -80,33 +90,95 @@ const fields = computed(() => {
     :busy="busy"
     :covered="covered"
     :bottom-inset="bottomInset"
-    :close-label="withdrawalState === 'unknown' ? '关闭' : '取消'"
+    :close-label="action === 'publish' ? undefined : withdrawalState === 'unknown' ? '关闭' : '取消'"
     :confirm-label="copy.confirm"
     :confirm-disabled="confirmDisabled || (action === 'publish' && !canPublish)"
     :confirm-tone="action === 'publish' ? 'primary' : action === 'delete-check' || withdrawalState ? 'outline' : 'danger'"
     @close="emit('close')"
     @confirm="emit('confirm')"
   >
-    <view v-for="field in fields" :key="field.label" class="history-sheet__field">
-      <text>{{ field.label }}</text>
-      <text>{{ field.value }}</text>
+    <view v-if="action === 'publish' && preview" class="history-sheet__preview">
+      <view class="history-sheet__metrics">
+        <view v-for="metric in measurements" :key="metric.label" class="history-sheet__metric">
+          <text class="history-sheet__metric-label">{{ metric.label }}</text>
+          <text class="history-sheet__metric-value">{{ metric.value }}</text>
+        </view>
+      </view>
+      <view v-for="field in fields" :key="field.label" class="history-sheet__field">
+        <text>{{ field.label }}</text>
+        <text>{{ field.value }}</text>
+      </view>
+    </view>
+    <view v-else-if="action === 'withdraw' && !withdrawalState && withdrawalTime !== undefined" class="history-sheet__withdrawal">
+      <text>完成时间</text>
+      <text>{{ formatHistoryTime(withdrawalTime) }}</text>
     </view>
     <text v-if="feedback && !withdrawalState" class="history-sheet__feedback" aria-live="polite">{{ feedback }}</text>
   </ActionOverlay>
 </template>
 
 <style scoped>
-.history-sheet__field {
+.history-sheet__preview {
+  padding: 8px 14px 5px;
+  margin-top: 14px;
+  background: var(--ps-color-neutral);
+  border-radius: 10px;
+}
+
+.history-sheet__metrics {
   display: flex;
-  gap: 12px;
-  justify-content: space-between;
-  padding: 8px 0;
-  font-size: 14px;
-  line-height: 20px;
+  gap: 8px;
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--ps-color-line);
 }
 
-.history-sheet__field text:last-child {
+.history-sheet__metric {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 2px;
+  align-items: center;
+  min-width: 0;
+  text-align: center;
+}
+
+.history-sheet__metric-label {
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ps-color-muted);
+}
+
+.history-sheet__metric-value {
+  max-width: 100%;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 21px;
+  overflow-wrap: anywhere;
+}
+
+.history-sheet__field,
+.history-sheet__withdrawal {
+  display: flex;
+  gap: 4px 12px;
+  justify-content: space-between;
+  padding: 4px 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.history-sheet__withdrawal {
+  padding: 8px 0;
+  font-size: 14px;
+  border-bottom: 1px solid var(--ps-color-line);
+}
+
+.history-sheet__field text:first-child {
+  flex: none;
+  color: var(--ps-color-muted);
+}
+
+.history-sheet__field text:last-child,
+.history-sheet__withdrawal text:last-child {
   min-width: 0;
   text-align: right;
   overflow-wrap: anywhere;

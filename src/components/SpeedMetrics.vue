@@ -11,7 +11,9 @@ const props = withDefaults(defineProps<{
   upload: Metric
   latency: Metric
   separated?: boolean
-}>(), { separated: true })
+  showValues?: boolean
+  compact?: boolean
+}>(), { separated: true, showValues: true })
 
 const metrics = computed(() => [
   { key: 'download', name: '下载', reading: props.download },
@@ -21,19 +23,22 @@ const metrics = computed(() => [
 </script>
 
 <template>
-  <view class="speed-metrics" :class="{ 'speed-metrics--separated': separated }">
+  <view
+    class="speed-metrics"
+    :class="{ 'speed-metrics--separated': separated, 'speed-metrics--labels': !showValues, 'speed-metrics--compact': compact }"
+  >
     <view
       v-for="metric in metrics"
       :key="metric.key"
       class="speed-metrics__item"
       accessible
-      :aria-label="metric.reading.ariaLabel"
+      :aria-label="showValues ? metric.reading.ariaLabel : metric.name"
     >
       <view class="speed-metrics__name" aria-hidden="true">
         <view class="speed-metrics__icon" :class="`speed-metrics__icon--${metric.key}`" />
         <text>{{ metric.name }}</text>
       </view>
-      <text class="speed-metrics__value" aria-hidden="true">{{ metric.reading.value }}</text>
+      <text v-if="showValues" class="speed-metrics__value" aria-hidden="true">{{ metric.reading.value }}</text>
     </view>
   </view>
 </template>
@@ -61,6 +66,11 @@ const metrics = computed(() => [
   width: 1px;
   content: '';
   background: var(--ps-color-line);
+}
+
+.speed-metrics--separated.speed-metrics--labels .speed-metrics__item + .speed-metrics__item::before {
+  top: 1px;
+  bottom: 2px;
 }
 
 .speed-metrics__name {
@@ -105,5 +115,26 @@ const metrics = computed(() => [
   line-height: 1.45;
   color: var(--ps-color-text);
   overflow-wrap: anywhere;
+}
+
+.speed-metrics--compact {
+  padding: 0 5px 1px;
+}
+
+.speed-metrics--compact .speed-metrics__name {
+  min-height: 19px;
+  line-height: 17px;
+}
+
+.speed-metrics--compact .speed-metrics__icon {
+  flex-basis: 13px;
+  height: 13px;
+}
+
+.speed-metrics--compact .speed-metrics__value {
+  min-height: 26px;
+  padding: 2px 0 3px;
+  margin-top: 0;
+  line-height: 21px;
 }
 </style>

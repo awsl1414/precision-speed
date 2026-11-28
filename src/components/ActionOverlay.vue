@@ -9,14 +9,20 @@ const props = withDefaults(defineProps<{
   busy?: boolean
   bottomInset?: number
   topInset?: number
+  longContent?: boolean
   layer?: number
   covered?: boolean
   closeOnBackdrop?: boolean
   closeLabel?: string
+  closeTone?: 'outline' | 'text'
+  dismissLabel?: string
+  hideDismiss?: boolean
   confirmLabel?: string
   confirmDisabled?: boolean
+  outlineDisabledConfirm?: boolean
   confirmTone?: 'primary' | 'outline' | 'danger'
   pairedActions?: boolean
+  stackedActions?: boolean
 }>(), {
   busy: false,
   bottomInset: 0,
@@ -24,9 +30,12 @@ const props = withDefaults(defineProps<{
   layer: 0,
   covered: false,
   closeOnBackdrop: true,
+  closeTone: 'outline',
+  hideDismiss: false,
   confirmDisabled: false,
   confirmTone: 'primary',
   pairedActions: false,
+  stackedActions: false,
 })
 
 const emit = defineEmits<{
@@ -35,7 +44,8 @@ const emit = defineEmits<{
 }>()
 
 const locked = computed(() => !props.open || props.busy || props.covered)
-const showPairedActions = computed(() => !!props.closeLabel && !!props.confirmLabel && (props.kind === 'sheet' || props.pairedActions))
+const showPairedActions = computed(() => !props.stackedActions && !!props.closeLabel && !!props.confirmLabel
+  && (props.kind === 'sheet' || props.pairedActions))
 const overlayZIndex = computed(() => 100 + props.layer)
 const sheetMaxHeight = computed(() =>
   props.kind === 'sheet' && props.topInset > 20 ? `calc(100% - ${props.topInset}px)` : undefined,
@@ -82,7 +92,7 @@ function stopPropagation() {}
       />
       <scroll-view
         class="action-overlay__panel"
-        :class="{ 'action-overlay__panel--bounded': sheetMaxHeight }"
+        :class="{ 'action-overlay__panel--bounded': sheetMaxHeight && longContent }"
         :style="{ maxHeight: sheetMaxHeight }"
         aria-role="dialog"
         :aria-label="title"
@@ -95,13 +105,14 @@ function stopPropagation() {}
             <slot name="icon" />
             <text class="action-overlay__title">{{ title }}</text>
             <button
-              v-if="kind === 'sheet'"
+              v-if="kind === 'sheet' && (!hideDismiss || !closeLabel)"
               class="action-overlay__dismiss"
-              aria-label="关闭"
+              :class="{ 'action-overlay__dismiss--label': dismissLabel }"
+              :aria-label="dismissLabel || '关闭'"
               :disabled="locked"
               @tap.stop="requestClose"
             >
-              ×
+              {{ dismissLabel || '×' }}
             </button>
           </view>
           <view class="action-overlay__content">
@@ -116,8 +127,9 @@ function stopPropagation() {}
             :class="{ 'action-overlay__actions--paired': showPairedActions }"
           >
             <button
-              v-if="(kind === 'sheet' || showPairedActions) && closeLabel"
-              class="action-overlay__button action-overlay__button--outline"
+              v-if="showPairedActions"
+              class="action-overlay__button"
+              :class="`action-overlay__button--${closeTone}`"
               :disabled="locked"
               @tap.stop="requestClose"
             >
@@ -126,15 +138,16 @@ function stopPropagation() {}
             <button
               v-if="confirmLabel"
               class="action-overlay__button"
-              :class="`action-overlay__button--${confirmTone}`"
+              :class="[`action-overlay__button--${confirmTone}`, { 'action-overlay__button--outline-disabled': outlineDisabledConfirm }]"
               :disabled="locked || confirmDisabled"
               @tap.stop="requestConfirm"
             >
               {{ confirmLabel }}
             </button>
             <button
-              v-if="kind === 'dialog' && !showPairedActions"
-              class="action-overlay__button action-overlay__button--outline"
+              v-if="!showPairedActions && (kind === 'dialog' || closeLabel)"
+              class="action-overlay__button"
+              :class="`action-overlay__button--${closeTone}`"
               :disabled="locked"
               @tap.stop="requestClose"
             >
@@ -193,7 +206,7 @@ function stopPropagation() {}
 }
 
 .action-overlay__panel--bounded {
-  /* 只有 max-height 时，微信 WebView 的内部滚动容器仍按内容撑高，超出面板的列表无法滚到。 */
+  /* 微信 WebView 需要约束长列表的内部滚动区域，但同样的网格会裁切短弹层。 */
   display: grid;
   grid-template-rows: minmax(0, 1fr);
 }
@@ -291,6 +304,15 @@ function stopPropagation() {}
   border-radius: 22px;
 }
 
+.action-overlay__dismiss--label {
+  flex: none;
+  min-width: 52px;
+  padding: 0 4px;
+  font-size: 14px;
+  color: var(--ps-color-accent);
+  background: transparent;
+}
+
 .action-overlay__button {
   box-sizing: border-box;
   width: 100%;
@@ -320,6 +342,12 @@ function stopPropagation() {}
   background: var(--ps-color-surface);
 }
 
+.action-overlay__button--text {
+  color: var(--ps-color-accent);
+  background: transparent;
+  border-color: transparent;
+}
+
 .action-overlay__button--danger {
   color: var(--ps-color-alert);
   background: var(--ps-color-surface);
@@ -330,5 +358,11 @@ function stopPropagation() {}
   color: var(--ps-color-muted);
   background: var(--ps-color-neutral);
   border-color: var(--ps-color-line);
+}
+
+.action-overlay__button--outline-disabled[disabled] {
+  color: var(--ps-color-accent);
+  background: var(--ps-color-surface);
+  opacity: 0.46;
 }
 </style>

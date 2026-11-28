@@ -19,39 +19,32 @@ const emit = defineEmits<{
   retry: []
 }>()
 
-const actionLabel = computed(() => props.readFailed ? '重试读取' : props.records.length ? undefined : '去测速')
-
-function takeAction() {
-  if (props.readFailed) {
-    emit('retry')
-  }
-  else if (!props.records.length) {
-    emit('speed')
-  }
-}
+const noRecords = computed(() => !props.readFailed && props.records.length === 0)
 </script>
 
 <template>
   <ActionOverlay
     open
     kind="sheet"
-    title="选择测速记录"
+    long-content
+    :title="noRecords ? '选择测速记录 · 暂无记录' : '选择测速记录'"
     :description="records.length ? '附上一次自己的成功测速。延迟为请求延迟。' : ''"
     :bottom-inset="bottomInset"
     :top-inset="topInset"
-    :close-label="actionLabel ? '返回草稿' : undefined"
-    :confirm-label="actionLabel"
-    :confirm-tone="readFailed ? 'outline' : 'primary'"
+    :close-label="readFailed ? '返回草稿' : undefined"
+    :confirm-label="readFailed ? '重试读取' : undefined"
+    confirm-tone="outline"
     @close="emit('close')"
-    @confirm="takeAction"
+    @confirm="emit('retry')"
   >
     <view v-if="readFailed" class="score-picker__empty score-picker__empty--error">
       <text role="alert">暂未读取本机测速历史</text>
       <text class="score-picker__hint">可重试读取，或返回继续编辑草稿。</text>
     </view>
-    <view v-else-if="!records.length" class="score-picker__empty">
+    <view v-else-if="noRecords" class="score-picker__empty">
       <text>还没有可附加的测速记录</text>
-      <text class="score-picker__hint">只可选择节点和测速口径已开放接收的本机成功记录。去测速后，可从社区的发帖入口继续此草稿。</text>
+      <text class="score-picker__hint">完成一次成功测速后，可以在发帖时选择成绩。去测速后，可从社区的发帖入口继续此草稿。</text>
+      <button class="score-picker__speed" @tap="emit('speed')">去测速</button>
     </view>
     <view v-else class="score-picker__records">
       <button
@@ -117,5 +110,25 @@ function takeAction() {
   font-weight: 400;
   line-height: 20px;
   color: var(--ps-color-muted);
+}
+
+.score-picker__speed {
+  box-sizing: border-box;
+  width: 190px;
+  max-width: 100%;
+  min-height: 46px;
+  padding: 8px 12px;
+  margin: 14px auto 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 24px;
+  color: var(--ps-color-accent);
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 10px;
+}
+
+.score-picker__speed::after {
+  border: 0;
 }
 </style>

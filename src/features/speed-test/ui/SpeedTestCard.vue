@@ -13,6 +13,8 @@ const props = defineProps<{
   connectionType: ConnectionType
   connectingStage?: SpeedTestConnectingStage
   resultFeedback?: SpeedTestResultFeedback
+  publicationNote?: string
+  retryPublication?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -66,7 +68,7 @@ const feedback = computed(() => result.value && props.state.status === 'succeede
   ? props.resultFeedback
   : undefined)
 const comparison = computed(() => feedback.value?.comparison)
-const hasAlert = computed(() => (props.state.status === 'stopped' && props.state.reason !== 'cancelled')
+const hasAlert = computed(() => props.state.status === 'stopped'
   || (props.state.status === 'idle' && props.connectionType === 'offline'))
 
 const actionHint = computed(() => {
@@ -143,7 +145,7 @@ function startOrRetest() {
 
 <template>
   <view class="ps-theme speed-card">
-    <view class="speed-card__panel">
+    <view class="speed-card__panel" :class="{ 'speed-card__panel--ready': !activePhase && !result }">
       <view class="speed-card__header">
         <text v-if="activePhase || result" class="speed-card__heading">本次测速</text>
         <button
@@ -191,7 +193,7 @@ function startOrRetest() {
       </view>
 
       <view class="speed-card__metrics" :class="{ 'speed-card__metrics--result': result }">
-        <SpeedMetrics :download="metrics.download" :upload="metrics.upload" :latency="metrics.latency" />
+        <SpeedMetrics :download="metrics.download" :upload="metrics.upload" :latency="metrics.latency" :show-values="!!activePhase || !!result" />
       </view>
 
       <view v-if="comparison" class="speed-card__comparison">
@@ -231,10 +233,10 @@ function startOrRetest() {
           class="speed-card__button speed-card__result-button"
           @tap="emit('open-public-preview', feedback.roundId)"
         >
-          {{ feedback.publicationAction === 'withdraw' ? '撤回公开' : '公开成绩' }}
+          {{ feedback.publicationAction === 'withdraw' ? '撤回公开' : retryPublication ? '重试公开' : '公开成绩' }}
         </button>
       </view>
-      <text class="speed-card__result-note">结果反映当前设备到测速服务的连接。</text>
+      <text class="speed-card__result-note" aria-live="polite">{{ publicationNote || '结果反映当前设备到测速服务的连接。' }}</text>
       <text v-if="feedback?.history === 'failed'" class="speed-card__history-warning">本次成绩未存入测速历史。</text>
     </view>
   </view>
@@ -251,6 +253,10 @@ function startOrRetest() {
   background: var(--ps-color-hero);
   border: 1px solid var(--ps-color-line);
   border-radius: 16px;
+}
+
+.speed-card__panel--ready {
+  padding-bottom: 7px;
 }
 
 .speed-card__header {
@@ -300,8 +306,8 @@ function startOrRetest() {
 }
 
 .speed-card__chevron {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
 }
 
 .speed-card__ready {
@@ -383,7 +389,7 @@ function startOrRetest() {
 
 .speed-card__title {
   display: block;
-  font-size: 28px;
+  font-size: 29px;
   font-weight: 700;
   line-height: 40px;
 }
@@ -504,6 +510,6 @@ function startOrRetest() {
   line-height: 18px;
   color: var(--ps-color-warning);
   background: var(--ps-color-warning-soft);
-  border-radius: 10px;
+  border-radius: 12px;
 }
 </style>

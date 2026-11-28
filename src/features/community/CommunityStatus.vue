@@ -13,7 +13,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <view class="community-status" :class="{ 'community-status--panel': panel }">
+  <view class="community-status" :class="{ 'community-status--panel': panel, 'community-status--with-icon': icon }">
     <view v-if="icon" class="community-status__icon" :class="`community-status__icon--${icon}`" aria-hidden="true" />
     <text class="community-status__title" aria-live="polite">{{ title }}</text>
     <text v-if="description" class="community-status__description">{{ description }}</text>
@@ -35,7 +35,7 @@ const emit = defineEmits<{
 
 .community-status--panel {
   gap: 16px;
-  padding: 24px 12px 12px;
+  padding: 24px 12px 20px;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 16px;
@@ -68,6 +68,11 @@ const emit = defineEmits<{
   font-size: 20px;
   font-weight: 700;
   line-height: 28px;
+}
+
+.community-status--with-icon .community-status__title {
+  font-size: 22px;
+  line-height: 30px;
 }
 
 .community-status__description {

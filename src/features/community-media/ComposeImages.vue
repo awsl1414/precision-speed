@@ -81,7 +81,7 @@ const rejected = computed(() => rows.value.filter(image => image.status === 'bou
         {{ snapshot.status === 'selecting' ? '正在检查图片…' : rows.length ? '继续添加' : '添加图片' }}
       </button>
       <text v-else-if="!restrictChanges" class="compose-images__hint">已选满 9 张，移除后可以继续添加。</text>
-      <view v-if="selectionMessages.length" class="compose-images__notice" role="alert">
+      <view v-if="selectionMessages.length" class="compose-images__notice compose-images__notice--selection" role="alert">
         <text v-for="message in selectionMessages" :key="message" class="compose-images__notice-line">{{ message }}</text>
       </view>
       <text v-if="snapshot.remaining" class="compose-images__hint">发图前请遮盖账号、手机号等个人信息。</text>
@@ -231,6 +231,11 @@ const rejected = computed(() => rows.value.filter(image => image.status === 'bou
 
 .compose-images__notice-line {
   display: block;
+}
+
+.compose-images__notice--selection {
+  color: var(--ps-color-warning);
+  background: var(--ps-color-warning-soft);
 }
 
 .compose-images__progress {

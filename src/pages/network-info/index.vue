@@ -78,7 +78,10 @@ const notice = computed(() => {
   if (connection.status === 'available' && connection.value === 'offline') {
     return { text: '网络连接恢复后，可以刷新当前信息。', warning: false }
   }
-  return localIp.status === 'unavailable' ? { text: '局域网 IP 暂不可用，可刷新重试。', warning: false } : undefined
+  if (localIp.status === 'unavailable') {
+    return { text: '局域网 IP 暂不可用，刷新后可重试。', warning: false }
+  }
+  return showSignalHelp.value ? { text: '部分设备暂时无法读取实测信号强度。', warning: false } : undefined
 })
 
 function stopUpdates() {
@@ -170,7 +173,12 @@ async function viewSignalHelp() {
           <view v-for="address in addresses" :key="address.key" class="network-info__address">
             <view class="network-info__address-text">
               <text class="network-info__address-label">{{ address.label }}</text>
-              <text class="network-info__ip">{{ address.text }}</text>
+              <text
+                class="network-info__ip"
+                :class="{ 'network-info__ip--muted': !address.canCopy && (address.key === 'localIp' || details.publicIp.status === 'offline') }"
+              >
+                {{ address.text }}
+              </text>
             </view>
             <button
               v-if="address.canCopy"
@@ -206,7 +214,7 @@ async function viewSignalHelp() {
         >
           {{ loading ? '刷新中…' : '刷新' }}
         </button>
-        <view v-if="notice" class="network-info__notice" :class="{ 'network-info__notice--warning': notice.warning }">
+        <view v-if="notice" class="network-info__notice" :class="{ 'network-info__notice--warning': notice.warning }" aria-live="polite">
           {{ notice.text }}
         </view>
         <button
@@ -346,6 +354,10 @@ async function viewSignalHelp() {
   overflow-wrap: anywhere;
 }
 
+.network-info__ip--muted {
+  color: var(--ps-color-muted);
+}
+
 .network-info__ip-help,
 .network-info__ip-failure {
   display: block;
@@ -423,7 +435,11 @@ async function viewSignalHelp() {
 }
 
 .network-info__notice {
-  padding: 14px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  min-height: 65px;
+  padding: 8px 14px;
   margin-top: 14px;
   font-size: 13px;
   line-height: 21px;

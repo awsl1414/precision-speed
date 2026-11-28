@@ -35,6 +35,7 @@ const result = computed(() => home.value.state.status === 'succeeded' ? home.val
 const resultRanking = rankingRuntime.createResultState(() => result.value)
 const resultComparison = shallowRef(resultRanking.getSnapshot().comparison)
 const publication = shallowRef<ReturnType<typeof rankingPublication.getSnapshot> | undefined>(undefined)
+const publishFailedRound = ref<string>()
 const confirmation = useRankingConfirmation()
 const { action, prompt, busy, feedback, blocked } = confirmation
 let comparedRound: string | undefined
@@ -48,16 +49,21 @@ const publicationAction = computed<'publish' | 'withdraw' | undefined>(() => {
   }
   return state?.eligibility === 'ready' ? 'publish' : undefined
 })
+const retryPublication = computed(() => publishFailedRound.value !== undefined && publishFailedRound.value === result.value?.id)
 const publicationNote = computed(() => {
   const state = publication.value
   if (state?.unknown) {
     return '上次公开操作的结果待核对。'
   }
   switch (state?.publication.status) {
-    case 'published': return `已公开至 ${formatHistoryTime(state.publication.expiresAt)}`
+    case 'published': return `已公开至 ${formatHistoryTime(state.publication.expiresAt)} · 可在排行查看`
     case 'withdrawn': return '已撤回公开成绩。'
     case 'expired': return `公开已于 ${formatHistoryTime(state.publication.expiresAt)} 结束`
-    default: return ''
+    default:
+      if (retryPublication.value) {
+        return home.value.resultFeedback?.history === 'saved' ? '公开失败，本次成绩已保存。' : '公开失败，请重试。'
+      }
+      return ''
   }
 })
 
@@ -168,6 +174,7 @@ function closePublication() {
 function updateResult() {
   const round = result.value?.id
   if (round !== comparedRound) {
+    publishFailedRound.value = undefined
     comparedRound = round
     if (action.value) {
       closePublication()
@@ -232,8 +239,17 @@ function openPublicPreview(roundId: string) {
 }
 
 async function confirmPublication() {
+  const publishedRound = action.value === 'publish' ? result.value?.id : undefined
   const outcome = await confirmation.confirm()
   if (outcome) {
+    if (publishedRound && publishedRound === result.value?.id) {
+      if (outcome.status === 'failed') {
+        publishFailedRound.value = publishedRound
+      }
+      else if (outcome.status === 'complete') {
+        publishFailedRound.value = undefined
+      }
+    }
     syncPublication()
     if (outcome.status === 'complete') {
       syncTabBar()
@@ -301,6 +317,8 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
             :unit="unit"
             :connection-type="connectionType"
             :result-feedback="resultFeedback"
+            :publication-note="publicationNote"
+            :retry-publication="retryPublication"
             @retry-comparison="retryComparison"
             @open-public-preview="openPublicPreview"
             @start="start"
@@ -309,9 +327,6 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
             @open-unit-picker="setUnitPicker(true)"
           />
 
-          <text v-if="publicationNote" class="speed-home__comparison-note" aria-live="polite">
-            {{ publicationNote }}
-          </text>
           <text v-if="comparisonEligibility === 'unavailable'" class="speed-home__comparison-note">
             本次成绩无法对比或公开，可重新测速。
           </text>
@@ -392,11 +407,11 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
     <ActionOverlay
       :open="unitPickerOpen"
       kind="sheet"
-      title="速率单位"
+      title="测速单位"
       :bottom-inset="layout.bottomInset"
       @close="setUnitPicker(false)"
     >
-      <view class="speed-home__units" aria-role="radiogroup" aria-label="速率单位">
+      <view class="speed-home__units" aria-role="radiogroup" aria-label="测速单位">
         <button
           v-for="option in units"
           :key="option"
@@ -597,8 +612,8 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
 .speed-home__units {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
+  gap: 11px;
+  margin-top: 13px;
 }
 
 .speed-home__unit-option {
@@ -611,7 +626,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
   min-height: 48px;
   padding: 5px 14px;
   margin: 0;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 20px;
   color: var(--ps-color-text);

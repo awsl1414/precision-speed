@@ -108,6 +108,7 @@ async function openModeration() {
         <view v-for="item in questions" :id="`faq-${item.id}`" :key="item.id" class="faq__item">
           <button
             class="faq__question"
+            :class="{ 'faq__question--expanded': expanded === item.id }"
             :aria-expanded="expanded === item.id"
             hover-class="faq__question--pressed"
             @tap="toggleQuestion(item.id)"
@@ -215,6 +216,12 @@ async function openModeration() {
   background: var(--ps-color-accent-soft);
 }
 
+.faq__question--expanded {
+  min-height: 54px;
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+
 .faq__label {
   flex: 1;
   min-width: 0;
@@ -241,7 +248,9 @@ async function openModeration() {
 }
 
 .faq__answer {
-  padding: 12px 26px 30px 0;
+  box-sizing: border-box;
+  min-height: 86px;
+  padding: 11px 26px 10px 0;
   font-size: 13px;
   line-height: 20px;
   color: var(--ps-color-muted);

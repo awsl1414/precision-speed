@@ -16,7 +16,7 @@ const detail = computed(() => 'data' in props.state
 </script>
 
 <template>
-  <view class="ps-theme ranking-comparison">
+  <view class="ps-theme ranking-comparison" :class="{ 'ranking-comparison--empty': state.status === 'empty' }">
     <view class="ranking-comparison__header">
       <text class="ranking-comparison__title">我的对比</text>
       <text v-if="record" class="ranking-comparison__muted">本机最近一次 · {{ completedAt }}</text>
@@ -35,23 +35,38 @@ const detail = computed(() => 'data' in props.state
         </view>
       </view>
     </view>
-    <view v-if="state.status === 'ready' || state.status === 'insufficient'" class="ranking-comparison__summary">
-      <text v-if="state.status === 'insufficient'" class="ranking-comparison__message">可比成绩不足 20 条</text>
+    <view v-if="state.status === 'ready'" class="ranking-comparison__summary">
       <text class="ranking-comparison__muted">{{ detail }}</text>
       <text class="ranking-comparison__muted">近 7 天用户分享成绩，仅供参考。</text>
-      <text v-if="state.status === 'ready' && state.downloadTarget" class="ranking-comparison__target">
+      <text v-if="state.downloadTarget" class="ranking-comparison__target">
         下个目标 · 下载超过 {{ state.downloadTarget }}% 的可比成绩
       </text>
+    </view>
+    <view v-else-if="state.status === 'insufficient'" class="ranking-comparison__summary">
+      <text class="ranking-comparison__message">公开成绩样本不足</text>
+      <text class="ranking-comparison__muted">至少 20 条可比成绩后显示百分比</text>
+      <text class="ranking-comparison__muted">{{ detail }}</text>
+    </view>
+    <view v-else-if="state.status === 'failed'" class="ranking-comparison__summary">
+      <text class="ranking-comparison__message">对比暂不可用</text>
+      <view class="ranking-comparison__recovery">
+        <text class="ranking-comparison__muted">本次实测值仍可查看</text>
+        <button class="ranking-comparison__action ranking-comparison__action--retry" @tap="emit('retry')">重试对比</button>
+      </view>
     </view>
     <text v-else-if="state.status === 'idle' || state.status === 'loading'" class="ranking-comparison__status ranking-comparison__muted">
       正在查询我的对比…
     </text>
+    <view v-else-if="state.status === 'empty'" class="ranking-comparison__empty">
+      <view class="ranking-comparison__prompt">
+        <text>测一次，看看你的网速</text>
+        <text>超过多少公开成绩</text>
+      </view>
+      <button class="ranking-comparison__action ranking-comparison__action--primary" @tap="emit('measure')">去测速</button>
+    </view>
     <view v-else class="ranking-comparison__status">
-      <text v-if="state.status === 'failed'" class="ranking-comparison__message">我的对比暂时无法加载</text>
-      <text v-else-if="state.status === 'history-failed'" class="ranking-comparison__message">无法读取本机测速历史</text>
-      <text v-else class="ranking-comparison__muted ranking-comparison__empty">近 7 天暂无可对比的本机成绩</text>
-      <button v-if="state.status === 'empty'" class="ranking-comparison__action" @tap="emit('measure')">去测速</button>
-      <button v-else class="ranking-comparison__action" @tap="emit('retry')">重试对比</button>
+      <text class="ranking-comparison__prompt">无法读取本机测速历史</text>
+      <button class="ranking-comparison__action" @tap="emit('retry')">重试对比</button>
     </view>
   </view>
 </template>
@@ -66,6 +81,10 @@ const detail = computed(() => 'data' in props.state
   border-radius: 16px;
 }
 
+.ranking-comparison--empty {
+  padding-bottom: 24px;
+}
+
 .ranking-comparison__header {
   display: flex;
   flex-wrap: wrap;
@@ -77,7 +96,7 @@ const detail = computed(() => 'data' in props.state
 .ranking-comparison__title {
   font-size: 17px;
   font-weight: 700;
-  line-height: 23px;
+  line-height: 25px;
 }
 
 .ranking-comparison__muted {
@@ -128,9 +147,9 @@ const detail = computed(() => 'data' in props.state
 }
 
 .ranking-comparison__message {
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 20px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
 }
 
 .ranking-comparison__target {
@@ -149,9 +168,31 @@ const detail = computed(() => 'data' in props.state
   margin-top: 10px;
 }
 
+.ranking-comparison__empty,
+.ranking-comparison__recovery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+
 .ranking-comparison__empty {
+  margin-top: 3px;
+}
+
+.ranking-comparison__prompt {
   font-size: 13px;
-  line-height: 21px;
+  line-height: 19px;
+  color: var(--ps-color-muted);
+}
+
+.ranking-comparison__empty .ranking-comparison__prompt {
+  display: flex;
+  flex: 1 1 154px;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 16px;
 }
 
 .ranking-comparison__action {
@@ -173,5 +214,21 @@ const detail = computed(() => 'data' in props.state
 
 .ranking-comparison__action::after {
   border: 0;
+}
+
+.ranking-comparison__action--primary {
+  flex: none;
+  min-width: 90px;
+  margin-left: auto;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ps-color-on-primary);
+  background: var(--ps-color-accent);
+  border-color: var(--ps-color-accent);
+}
+
+.ranking-comparison__action--retry {
+  min-width: 84px;
+  margin-left: auto;
 }
 </style>

@@ -29,7 +29,7 @@ import { useCommunityImageGroup } from '../../features/community-media/read-runt
 import { categoryLabels } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityConfirmation } from '../../features/community/runtime'
-import { textLimits } from '../../features/community/text-draft'
+import { countCommunityText, textLimits } from '../../features/community/text-draft'
 import { speedHistory, speedUnitPreference } from '../../features/history/runtime'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
 import { rankingScoreCatalog } from '../../features/ranking/ranking-services'
@@ -45,6 +45,10 @@ const sheetTopInset = computed(() => layout.value.statusBarHeight + layout.value
 const { identity } = cloudRuntime
 const current = ref(createAuthorDraft(undefined, createComposeImages))
 const draft = computed(() => current.value.text)
+const bodyLimitLabel = computed(() => {
+  const count = countCommunityText(draft.value.body.trim())
+  return count === undefined ? `最多 ${textLimits.post} 字` : `${count} / ${textLimits.post}`
+})
 const confirmationOpen = ref(false)
 const busy = ref(false)
 const prompt = ref<IdentityPrompt | null>(null)
@@ -150,7 +154,9 @@ const editLocked = computed(() => recovering.value || busy.value || confirmation
 const formLocked = computed(() => editLocked.value || pickerOpen.value || managingTopicOpen.value || imageOverlay.value
   || selectingImages.value || !!scoreOverlay.value || navigating.value)
 const topicsLocked = computed(() => formLocked.value || prefillPending.value)
-const publishDisabled = computed(() => busy.value || confirmationOpen.value || imageOverlay.value || selectingImages.value
+const pristine = computed(() => !currentPost.value && !recovering.value && !draft.value.category && !draft.value.title && !draft.value.body
+  && !topics.value.length && !imageSnapshot.value?.images.length && !selectedScore.value)
+const publishDisabled = computed(() => pristine.value || busy.value || confirmationOpen.value || imageOverlay.value || selectingImages.value
   || pickerOpen.value || managingTopicOpen.value || prefillPending.value || !!scoreOverlay.value || navigating.value)
 const bodyEventsAllowed = computed(() => !editLocked.value && !managingTopicOpen.value && !imageOverlay.value
   && !selectingImages.value && !scoreOverlay.value && !navigating.value && (!pickerOpen.value || pickerFromBody.value))
@@ -706,6 +712,15 @@ async function openMine() {
   }
 }
 
+async function returnToCommunity() {
+  try {
+    await selectTab('community')
+  }
+  catch {
+    wx.showToast({ title: '暂无法返回社区，请重试', icon: 'none' })
+  }
+}
+
 function postRemoved() {
   current.value.revisionMessage = '帖子已删除。'
   boundImages.leave()
@@ -745,7 +760,9 @@ async function publish() {
   if (result.value) {
     closeConfirmation()
     wx.showToast({ title: authorStateLabels[result.value.state], icon: 'none' })
-    void openResult()
+    if (result.value.state !== 'pending') {
+      void openResult()
+    }
   }
 }
 
@@ -806,6 +823,19 @@ async function back() {
           <text class="compose-result__title">{{ resultTitles[result.state] }}</text>
           <text v-if="result.state === 'pending'" class="compose-result__hint">图片通过审核后，帖子会公开。你可以在「我的发帖」查看结果。</text>
         </view>
+        <template v-if="result.state === 'pending'">
+          <view v-if="topicRows.length" class="compose-receipt__topics">
+            <text v-for="topic in topicRows" :key="topic.normalizedName" class="compose-receipt__topic">#{{ topic.displayName }}</text>
+          </view>
+          <view v-if="previewImages.length" class="compose-receipt__images" aria-label="已提交的图片">
+            <image v-for="photo in previewImages" :key="photo.localImageId" class="compose-receipt__image" :src="photo.path" mode="aspectFill" />
+          </view>
+          <view class="compose-receipt__actions">
+            <button class="community-primary compose-action" @tap="openMine">查看我的发帖</button>
+            <button class="compose-outline-action" @tap="returnToCommunity">返回社区</button>
+            <AuthorDeleteAction :post="result" :top-inset="sheetTopInset" :bottom-inset="layout.bottomInset" @removed="postRemoved" />
+          </view>
+        </template>
       </view>
       <view v-else-if="readOnly" class="community-page__content compose-form">
         <text>{{ continuation === 'loading' ? '正在查找草稿…' : otherAccount ? '请使用原微信账号重新登录。' : revisionMessage || continuationMessage }}</text>
@@ -865,7 +895,7 @@ async function back() {
           @compositionstart="onBodyCompositionStart"
           @compositionend="onBodyCompositionEnd"
         />
-        <text class="compose-form__hint compose-form__limit">最多 {{ textLimits.post }} 字</text>
+        <text class="compose-form__hint compose-form__limit">{{ bodyLimitLabel }}</text>
 
         <view class="compose-topics">
           <view class="compose-topics__header">
@@ -929,18 +959,25 @@ async function back() {
       </view>
     </scroll-view>
 
-    <BottomActionBar v-if="!readOnly" :bottom-inset="layout.bottomInset">
+    <BottomActionBar v-if="!readOnly && result?.state !== 'pending'" :bottom-inset="layout.bottomInset">
       <button v-if="result" class="community-primary compose-action" :disabled="navigating" @tap="openResult">
         {{ result.state === 'published' ? '查看帖子' : '查看发帖详情' }}
       </button>
       <view v-else-if="uploading" class="compose-upload-actions">
         <button class="community-primary compose-action" disabled>{{ progressLabel }}</button>
-        <button class="community-more compose-stop" @tap="stopUploadOpen = true">停止上传</button>
+        <button class="compose-outline-action" @tap="stopUploadOpen = true">停止上传</button>
       </view>
       <button v-else class="community-primary compose-action" :disabled="publishDisabled" @tap="prepare">
         {{ busy && !confirmationOpen ? '正在提交…' : recovering ? '确认提交状态' : retryingReview ? '原样重提' : failedImages ? '重试上传' : currentPost ? '重新提交' : '发布' }}
       </button>
-      <AuthorDeleteAction v-if="currentPost" :post="currentPost" :disabled="busy || confirmationOpen || recovering" @removed="postRemoved" />
+      <AuthorDeleteAction
+        v-if="currentPost"
+        :post="currentPost"
+        :disabled="busy || confirmationOpen || recovering"
+        :top-inset="sheetTopInset"
+        :bottom-inset="layout.bottomInset"
+        @removed="postRemoved"
+      />
     </BottomActionBar>
 
     <ScoreAttachmentPicker
@@ -984,6 +1021,7 @@ async function back() {
       :open="managingTopicOpen"
       kind="sheet"
       :title="managingTopicTitle"
+      dismiss-label="关闭"
       :bottom-inset="layout.bottomInset"
       :top-inset="sheetTopInset"
       @close="closeTopicActions"
@@ -991,7 +1029,7 @@ async function back() {
       <button v-if="canSetPrimary" class="community-primary compose-topics__manage" @tap="editTopic('primary')">
         设为主话题
       </button>
-      <button class="community-more compose-topics__manage compose-topics__remove" @tap="editTopic('remove')">
+      <button class="compose-outline-action compose-topics__remove" @tap="editTopic('remove')">
         移除关联
       </button>
     </ActionOverlay>
@@ -1003,20 +1041,26 @@ async function back() {
       :bottom-inset="layout.bottomInset"
       :top-inset="sheetTopInset"
       close-label="取消"
+      close-tone="text"
+      hide-dismiss
       @close="closeImageOverlay"
     >
       <view class="compose-image-sources">
-        <button class="community-primary" @tap="selectImages('album')">从相册选择</button>
-        <button class="community-more" @tap="selectImages('camera')">拍照</button>
+        <button class="compose-outline-action" @tap="selectImages('album')">从相册选择</button>
+        <button class="compose-outline-action" @tap="selectImages('camera')">拍照</button>
       </view>
     </ActionOverlay>
     <ActionOverlay
       :open="!!imagePermission"
-      kind="dialog"
+      kind="sheet"
       :title="imagePermission === 'album' ? '无法访问相册' : '无法访问相机'"
       :description="imagePermission === 'album' ? '可以使用相机拍照，已填内容会保留。' : '可以从相册选择，已填内容会保留。'"
       :confirm-label="imagePermission === 'album' ? '使用相机' : '从相册选择'"
       close-label="返回草稿"
+      :bottom-inset="layout.bottomInset"
+      :top-inset="sheetTopInset"
+      hide-dismiss
+      stacked-actions
       @close="closeImageOverlay"
       @confirm="selectImages(alternateSource)"
     />
@@ -1036,14 +1080,18 @@ async function back() {
     />
     <ActionOverlay
       :open="stopUploadOpen"
-      kind="dialog"
+      kind="sheet"
       title="停止上传？"
       description="停止后会保留图片和已填写的内容。"
-      close-label="继续上传"
-      confirm-label="停止，返回草稿"
-      confirm-tone="danger"
-      @close="stopUploadOpen = false"
-      @confirm="confirmStopUpload"
+      :bottom-inset="layout.bottomInset"
+      :top-inset="sheetTopInset"
+      :close-on-backdrop="false"
+      close-label="停止，返回草稿"
+      confirm-label="继续上传"
+      hide-dismiss
+      stacked-actions
+      @close="confirmStopUpload"
+      @confirm="stopUploadOpen = false"
     />
     <ActionOverlay
       :open="confirmationOpen && !readOnly"
@@ -1104,6 +1152,45 @@ async function back() {
   display: block;
   margin-top: 12px;
   overflow-wrap: anywhere;
+}
+
+.compose-receipt__topics,
+.compose-receipt__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.compose-receipt__actions {
+  display: grid;
+  padding-bottom: 16px;
+}
+
+.compose-receipt__topic {
+  max-width: 100%;
+  padding: 5px 10px;
+  font-size: 13px;
+  line-height: 21px;
+  color: var(--ps-color-accent);
+  overflow-wrap: anywhere;
+  background: var(--ps-color-accent-soft);
+  border-radius: 8px;
+}
+
+.compose-receipt__images {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.compose-receipt__image {
+  width: 100%;
+  height: clamp(68px, 27vw, 100px);
+  overflow: hidden;
+  background: var(--ps-color-panel);
+  border-radius: 10px;
 }
 
 .compose-result__title {
@@ -1296,8 +1383,7 @@ async function back() {
   color: var(--ps-color-muted);
 }
 
-.compose-topics__issue,
-.compose-topics__remove {
+.compose-topics__issue {
   color: var(--ps-color-alert);
 }
 
@@ -1388,9 +1474,28 @@ async function back() {
   gap: 8px;
 }
 
-.compose-image-sources button,
-.compose-stop {
+.compose-outline-action {
+  box-sizing: border-box;
   width: 100%;
+  min-height: 46px;
+  padding: 10px 12px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 24px;
+  color: var(--ps-color-accent);
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 10px;
+}
+
+.compose-outline-action::after {
+  border: 0;
+}
+
+.compose-outline-action.compose-topics__remove {
+  margin-top: 8px;
+  color: var(--ps-color-alert);
 }
 
 .compose-mine {
@@ -1401,6 +1506,6 @@ async function back() {
 
 button.compose-action[disabled] {
   color: var(--ps-color-muted);
-  background: var(--ps-color-accent-soft);
+  background: var(--ps-color-neutral);
 }
 </style>

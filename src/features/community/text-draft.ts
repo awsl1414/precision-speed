@@ -19,6 +19,17 @@ const segmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'func
   ? new Intl.Segmenter('und', { granularity: 'grapheme' })
   : undefined
 
+export function countCommunityText(text: string): number | undefined {
+  if (!segmenter) {
+    return /^[\x20-\x7E\u3400-\u4DBF\u4E00-\u9FFF\t\r\n]*$/.test(text) ? text.replace(/\r\n/g, '\n').length : undefined
+  }
+  let count = 0
+  for (const _segment of segmenter.segment(text)) {
+    count++
+  }
+  return count
+}
+
 function exceedsLimit(text: string, max: number): boolean {
   if (text.length <= max) {
     return false

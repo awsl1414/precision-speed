@@ -48,14 +48,11 @@ const failed = computed(() => state.value.status === 'error')
 const searching = computed(() => (recent.value || name.value.ok || partialName.value) && !ready.value && !failed.value)
 const items = computed(() => state.value.status === 'ready' ? state.value.result.items : [])
 const exactId = computed(() => state.value.status === 'ready' ? state.value.result.exactTopicId : undefined)
-const resultsLabel = computed(() => recent.value ? '近期话题' : exactId.value ? '已有同名话题' : '搜索结果')
-const resultRows = computed(() => items.value.map(item => ({
-  ...item,
-  action: item.topicId === exactId.value ? '使用' : '添加',
-})))
+const exactTopic = computed(() => items.value.find(item => item.topicId === exactId.value))
+const resultsLabel = computed(() => recent.value ? '近期话题' : '搜索结果')
+const resultRows = computed(() => items.value.filter(item => item.topicId !== exactId.value))
 const candidate = computed(() => ready.value && !recent.value && !exactId.value && name.value.ok ? name.value.displayName : '')
 const emptyRecent = computed(() => ready.value && recent.value && items.value.length === 0)
-const hasResults = computed(() => items.value.length > 0)
 
 function setQuery(value: string) {
   query.value = value
@@ -90,7 +87,9 @@ function createTopic() {
   <ActionOverlay
     open
     kind="sheet"
+    long-content
     title="关联话题"
+    dismiss-label="关闭"
     :bottom-inset="bottomInset"
     :top-inset="topInset"
     @close="emit('close')"
@@ -109,7 +108,10 @@ function createTopic() {
       >
     </view>
 
-    <text v-if="nameError" class="topic-picker__error" role="alert">{{ nameError }}</text>
+    <view v-if="nameError">
+      <text class="topic-picker__error" role="alert">{{ nameError }}</text>
+      <button class="community-primary topic-picker__full" disabled>创建话题</button>
+    </view>
     <text v-if="searching" class="topic-picker__hint">正在搜索话题…</text>
     <view v-if="failed">
       <text class="topic-picker__error" role="alert">暂时无法搜索话题。</text>
@@ -119,17 +121,23 @@ function createTopic() {
     </view>
 
     <text v-if="emptyRecent" class="topic-picker__hint">暂无近期话题。你可以输入名称创建话题。</text>
-    <view v-if="hasResults">
+    <view v-if="exactTopic">
+      <text class="topic-picker__hint">已有同名话题</text>
+      <button class="community-primary topic-picker__full" @tap="selectExisting(exactTopic.topicId)">
+        使用 #{{ exactTopic.name }}
+      </button>
+    </view>
+    <view v-if="resultRows.length">
       <text class="topic-picker__hint">{{ resultsLabel }}</text>
       <button
         v-for="row in resultRows"
         :key="row.topicId"
         class="topic-picker__row"
-        :aria-label="`${row.action} #${row.name}`"
+        :aria-label="`添加 #${row.name}`"
         @tap="selectExisting(row.topicId)"
       >
         <text class="topic-picker__name">#{{ row.name }}</text>
-        <text class="topic-picker__action">{{ row.action }}</text>
+        <text class="topic-picker__action">添加</text>
       </button>
     </view>
     <view v-if="candidate">
@@ -150,8 +158,7 @@ function createTopic() {
   gap: 8px;
   align-items: center;
   padding: 0 12px;
-  background: var(--ps-color-panel);
-  border: 1px solid var(--ps-color-line);
+  background: var(--ps-color-neutral);
   border-radius: 10px;
 }
 
@@ -163,7 +170,7 @@ function createTopic() {
 .topic-search__input {
   flex: 1;
   min-width: 0;
-  min-height: 44px;
+  min-height: 49px;
   font-size: 14px;
 }
 
@@ -182,7 +189,13 @@ function createTopic() {
 
 .topic-picker__full,
 .topic-picker__row {
+  box-sizing: border-box;
   width: 100%;
+}
+
+.topic-picker__full[disabled] {
+  color: var(--ps-color-muted);
+  background: var(--ps-color-neutral);
 }
 
 .topic-picker__row {
@@ -190,15 +203,16 @@ function createTopic() {
   gap: 12px;
   align-items: center;
   justify-content: space-between;
-  min-height: 44px;
-  padding: 8px 10px;
-  margin: 4px 0;
+  min-height: 48px;
+  padding: 8px 12px;
+  margin: 6px 0;
   font-size: 14px;
   line-height: 22px;
   color: var(--ps-color-text);
   text-align: left;
-  background: var(--ps-color-panel);
-  border-radius: 8px;
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 10px;
 }
 
 .topic-picker__row::after {

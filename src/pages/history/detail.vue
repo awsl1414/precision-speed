@@ -27,6 +27,7 @@ const prompt = ref<IdentityPrompt | null>(null)
 const busy = ref(false)
 const checking = ref(false)
 const deleted = ref(false)
+const deleteWithdrawalFailed = ref(false)
 const feedback = ref('')
 
 let id = ''
@@ -57,7 +58,7 @@ const publicationLabel = computed(() => {
   switch (snapshot.value?.publication.status) {
     case 'withdrawn': return '已撤回'
     case 'published': return '已公开'
-    case 'expired': return '公开已结束'
+    case 'expired': return '已过期'
     default:
       if (checking.value || statusFailed.value) {
         return checking.value ? '读取中' : '暂未读取'
@@ -97,7 +98,8 @@ const showPublicationPeriod = computed(() => {
 })
 const canRetest = computed(() => {
   const eligibility = snapshot.value?.eligibility
-  return !needsStatusCheck.value && (eligibility === 'invalid' || eligibility === 'expired' || eligibility === 'invalid-time')
+  return !needsStatusCheck.value && snapshot.value?.publication.status !== 'expired'
+    && (eligibility === 'invalid' || eligibility === 'expired' || eligibility === 'invalid-time')
 })
 const pairedRecoveryActions = computed(() => !publishable.value && !showPublicationPeriod.value && snapshot.value?.publication.status !== 'published'
   && (needsStatusCheck.value || canRetest.value))
@@ -225,6 +227,11 @@ function openSheet(next: Sheet) {
   sheet.value = next
 }
 
+function showDeleteWithdrawalFailure() {
+  closeSheet()
+  deleteWithdrawalFailed.value = true
+}
+
 function login() {
   void flow?.login()
 }
@@ -293,6 +300,9 @@ async function handleDeletion(result: HistoryDeleteStatus) {
     case 'busy':
       feedback.value = '已有操作正在处理，请稍后重试。'
       return
+    case 'withdraw-failed':
+      showDeleteWithdrawalFailure()
+      return
     default:
       if (snapshot.value?.publication.status === 'withdrawn' || snapshot.value?.publication.status === 'expired') {
         openSheet('delete-local')
@@ -359,6 +369,9 @@ async function confirm() {
     openSheet('delete-local')
     feedback.value = '公开状态已更新，请再次确认删除。'
   }
+  else if (current === 'delete-withdraw' && result?.status === 'failed' && result.error.code !== 'AUTH_REQUIRED') {
+    showDeleteWithdrawalFailure()
+  }
   else if (result) {
     handlePublicationResult(result)
   }
@@ -370,7 +383,7 @@ async function confirm() {
     <view class="history-detail__body" :aria-hidden="sheet !== null">
       <AppHeader title="记录详情" :layout="layout" show-back @back="back">
         <template #subtitle>
-          <text v-if="details && !deleted" class="history-detail__subtitle">
+          <text v-if="details && !deleted && !deleteWithdrawalFailed" class="history-detail__subtitle">
             {{ details.subtitle }}
           </text>
         </template>
@@ -396,6 +409,16 @@ async function confirm() {
               @action="refresh"
             />
           </view>
+          <view v-else-if="details && deleteWithdrawalFailed" class="history-detail__status">
+            <HistoryStatus
+              kind="retry-delete"
+              title="暂未撤回成绩"
+              description="保留了本机记录。请检查网络后重试。"
+              action="重试删除"
+              :action-disabled="checking || busy"
+              @action="openSheet(deleteAction.sheet)"
+            />
+          </view>
           <view v-else-if="details">
             <view class="history-detail__metrics">
               <SpeedMetrics
@@ -415,7 +438,7 @@ async function confirm() {
             <view class="history-detail__actions" :class="{ 'history-detail__actions--paired': pairedRecoveryActions }">
               <button
                 v-if="needsStatusCheck"
-                class="history-detail__action"
+                class="history-detail__action history-detail__action--recovery"
                 :disabled="checking"
                 @tap="refresh"
               >
@@ -437,7 +460,7 @@ async function confirm() {
               >
                 {{ snapshot?.unknown ? '重试公开' : '公开成绩' }}
               </button>
-              <button v-else-if="canRetest" class="history-detail__action" @tap="retest">
+              <button v-else-if="canRetest" class="history-detail__action history-detail__action--recovery" @tap="retest">
                 重新测速
               </button>
               <button
@@ -557,7 +580,7 @@ async function confirm() {
 .history-detail__publication-period {
   display: block;
   font-size: 12px;
-  line-height: 18px;
+  line-height: 20px;
   color: var(--ps-color-muted);
   overflow-wrap: anywhere;
 }
@@ -576,8 +599,12 @@ async function confirm() {
 .history-detail__actions {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  margin-top: 18px;
+  gap: 22px;
+  margin-top: 17px;
+}
+
+.history-detail__publication-period + .history-detail__actions {
+  margin-top: 14px;
 }
 
 .history-detail__actions--paired {
@@ -593,7 +620,7 @@ async function confirm() {
 .history-detail__action {
   box-sizing: border-box;
   width: 100%;
-  min-height: 44px;
+  min-height: 45px;
   padding: 10px 14px;
   margin: 0;
   font-size: 14px;
@@ -617,6 +644,11 @@ async function confirm() {
 
 .history-detail__action--danger {
   color: var(--ps-color-alert);
+}
+
+.history-detail__action--recovery {
+  min-height: 44px;
+  font-size: 13px;
 }
 
 .history-detail__action[disabled] {

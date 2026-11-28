@@ -55,12 +55,14 @@ const replyFeedback = ref('')
 const replyRetryOriginal = ref(false)
 const replyExpired = ref(false)
 const replyRejected = ref(false)
+const replySendFailed = ref(false)
 const deleteKind = ref<Deletion['kind'] | ''>('')
 const deleteFeedback = ref('')
 const deleteBlocked = ref(false)
 const busy = ref(false)
 const prompt = ref<IdentityPrompt | null>(null)
 const reportTarget = ref<ReportTarget | null>(null)
+const contentActionTarget = ref<ReportTarget | null>(null)
 
 const {
   enabled: adEnabled,
@@ -92,8 +94,16 @@ const adContentReady = computed(() => postStatus.value === 'ready' && !!post.val
 const hasPendingImageRetry = computed(() => tiles.value.some(tile => tile.status === 'failed' || tile.previewStatus === 'failed'))
 
 const canDeletePost = computed(() => ownershipAvailable.value && post.value?.mine === true)
+const contentActionReply = computed(() => {
+  const target = contentActionTarget.value
+  return target?.targetType === 'reply' ? replies.value.items.find(item => item.replyId === target.targetId) : undefined
+})
+const contentActionDelete = computed(() => contentActionTarget.value?.targetType === 'post'
+  ? canDeletePost.value
+  : ownershipAvailable.value && contentActionReply.value?.mine === true)
+const contentActionName = computed(() => contentActionTarget.value?.targetType === 'reply' ? '回复' : '帖子')
 const contentStyle = computed(() => ({ paddingBottom: `${24 + (postStatus.value === 'ready' ? 0 : layout.value.bottomInset)}px` }))
-const deleteTitle = computed(() => deleteKind.value === 'post' ? '删除帖子？' : '删除回复？')
+const deleteTitle = computed(() => deleteKind.value === 'post' ? '删除帖子' : '删除回复')
 const deleteDescription = computed(() => deleteKind.value === 'post'
   ? '删除后，帖子与所属回复将从社区移除。'
   : '删除后，这条回复将从帖子中移除。')
@@ -120,6 +130,13 @@ function closeReport() {
   }
 }
 
+function closeContentActions() {
+  if (contentActionTarget.value) {
+    contentActionTarget.value = null
+    syncTabBar()
+  }
+}
+
 function markMissing() {
   readVersion++
   pager?.dispose()
@@ -128,6 +145,7 @@ function markMissing() {
   ownershipAvailable.value = false
   refreshingPost.value = false
   postStatus.value = 'missing'
+  closeContentActions()
   closeReport()
 }
 
@@ -271,6 +289,13 @@ function openReply() {
   }
 }
 
+function openContentActions(targetType: ReportTarget['targetType'], targetId: string) {
+  if (postStatus.value === 'ready' && !contentActionTarget.value && !reportTarget.value && !replyOpen.value && !deleteKind.value && !busy.value) {
+    contentActionTarget.value = { targetType, targetId }
+    syncTabBar(true)
+  }
+}
+
 function openReport(targetType: ReportTarget['targetType'], targetId: string) {
   if (postStatus.value === 'ready' && !reportTarget.value && !replyOpen.value && !deleteKind.value && !busy.value) {
     reportTarget.value = { targetType, targetId }
@@ -282,6 +307,7 @@ function editReply(event: { detail: { value: string } }) {
   if (!busy.value && !replyRetryOriginal.value) {
     replyDraft.value = event.detail.value
     replyFeedback.value = ''
+    replySendFailed.value = false
   }
 }
 
@@ -316,6 +342,7 @@ async function sendReply() {
   if (outcome.status === 'saved') {
     replyDraft.value = ''
     replyFeedback.value = ''
+    replySendFailed.value = false
     replyRetryOriginal.value = false
     replyCommand = undefined
     closeReply()
@@ -327,6 +354,7 @@ async function sendReply() {
   }
   if (outcome.status === 'failed') {
     replyFeedback.value = outcome.message
+    replySendFailed.value = true
     replyRetryOriginal.value = command.attempt?.uncertain === true
     replyExpired.value = outcome.error?.code === 'REQUEST_EXPIRED' || outcome.error?.code === 'CONFLICT'
     replyRejected.value = outcome.error?.code === 'CONTENT_REJECTED'
@@ -368,6 +396,28 @@ function offerDeleteReply(reply: ReplyItem) {
       key,
       command: communityCommand('community.deleteReply', { replyId: reply.replyId }),
     })
+  }
+}
+
+function performContentAction() {
+  const target = contentActionTarget.value
+  if (!target) {
+    return
+  }
+  const shouldDelete = contentActionDelete.value
+  const reply = contentActionReply.value
+  closeContentActions()
+  if (target.targetType === 'reply' && !reply) {
+    return
+  }
+  if (!shouldDelete) {
+    openReport(target.targetType, target.targetId)
+  }
+  else if (target.targetType === 'post') {
+    offerDeletePost()
+  }
+  else if (reply) {
+    offerDeleteReply(reply)
   }
 }
 
@@ -471,13 +521,16 @@ async function openTopic(topicId: string) {
         :style="contentStyle"
       >
         <CommunityStatus v-if="postStatus === 'loading'" title="正在加载帖子…" />
-        <CommunityStatus
-          v-else-if="postStatus === 'missing'"
-          title="帖子已不可用"
-          description="这篇帖子可能已被删除或下架。"
-          action="返回社区"
-          @action="back"
-        />
+        <view v-else-if="postStatus === 'missing'" class="community-detail__unavailable">
+          <CommunityStatus
+            panel
+            icon="error"
+            title="内容已不可用"
+            description="这篇帖子可能已被删除或下架。"
+            action="返回社区"
+            @action="back"
+          />
+        </view>
         <CommunityStatus
           v-else-if="postStatus === 'error'"
           title="暂时无法加载帖子"
@@ -490,26 +543,8 @@ async function openTopic(topicId: string) {
             <text class="community-detail__category">{{ categoryLabels[post.category] }}</text>
             <text class="community-detail__title">{{ post.title }}</text>
             <view class="community-detail__byline">
-              <text class="community-detail__meta">{{ post.nickname }} · {{ formatCommunityTime(post.publishedAtMs) }}</text>
-              <view class="community-detail__tools">
-                <text v-if="canDeletePost" class="community-detail__mine">本人</text>
-                <button
-                  v-if="canDeletePost"
-                  class="community-detail__more"
-                  aria-label="删除帖子"
-                  @tap="offerDeletePost"
-                >
-                  ⋯
-                </button>
-                <button
-                  v-else
-                  class="community-detail__more"
-                  aria-label="举报帖子"
-                  @tap="openReport('post', post.postId)"
-                >
-                  ⋯
-                </button>
-              </view>
+              <text class="community-detail__meta">{{ post.nickname }} · <text v-if="canDeletePost">我发布的 · </text>{{ formatCommunityTime(post.publishedAtMs) }}</text>
+              <button class="community-detail__more" aria-label="帖子操作" @tap="openContentActions('post', post.postId)">⋯</button>
             </view>
           </view>
           <text class="community-detail__body">{{ post.body }}</text>
@@ -523,40 +558,30 @@ async function openTopic(topicId: string) {
           />
           <PublicScoreAttachment v-if="post.attachment" :attachment="post.attachment" />
 
-          <text class="community-detail__reply-count">回复 · {{ post.replyCount }}</text>
+          <text class="community-detail__reply-count">{{ post.replyCount ? `回复 · ${post.replyCount}` : '回复' }}</text>
           <CommunityStatus
             v-if="replies.status === 'loading' || replies.status === 'refreshing'"
             title="正在加载回复…"
           />
-          <CommunityStatus
+          <text
             v-else-if="replies.status === 'ready' && replies.items.length === 0 && !replies.hasMore"
-            title="暂无回复"
-          />
+            class="community-detail__no-replies"
+          >
+            暂无回复，分享你的经验。
+          </text>
         </template>
 
         <template v-for="{ key, item: reply } in entries" :key="key">
           <view v-if="reply" class="community-reply">
             <view class="community-detail__byline">
-              <text class="community-detail__meta">{{ reply.nickname }} · {{ formatCommunityTime(reply.publishedAtMs) }}</text>
-              <view class="community-detail__tools">
-                <text v-if="ownershipAvailable && reply.mine" class="community-detail__mine">本人</text>
-                <button
-                  v-if="ownershipAvailable && reply.mine"
-                  class="community-detail__more community-detail__more--reply"
-                  aria-label="删除回复"
-                  @tap="offerDeleteReply(reply)"
-                >
-                  ⋯
-                </button>
-                <button
-                  v-else
-                  class="community-detail__more community-detail__more--reply"
-                  aria-label="举报回复"
-                  @tap="openReport('reply', reply.replyId)"
-                >
-                  ⋯
-                </button>
-              </view>
+              <text class="community-detail__meta">{{ ownershipAvailable && reply.mine ? '我' : reply.nickname }} · {{ formatCommunityTime(reply.publishedAtMs) }}</text>
+              <button
+                class="community-detail__more community-detail__more--reply"
+                aria-label="回复操作"
+                @tap="openContentActions('reply', reply.replyId)"
+              >
+                ⋯
+              </button>
             </view>
             <text class="community-detail__body community-reply__body">{{ reply.body }}</text>
           </view>
@@ -567,7 +592,7 @@ async function openTopic(topicId: string) {
             :content-ready="adContentReady"
             :valid-item-count="visibleReplies.length"
             :has-pending-image-retry="hasPendingImageRetry"
-            :operation-active="operationActive || replyOpen || !!deleteKind || !!reportTarget || !!prompt || busy"
+            :operation-active="operationActive || !!contentActionTarget || replyOpen || !!deleteKind || !!reportTarget || !!prompt || busy"
             :speed-test-active="speedTestActive"
             :viewport="viewport"
             :layout-revision="layoutRevision"
@@ -608,15 +633,27 @@ async function openTopic(topicId: string) {
     </view>
 
     <ActionOverlay
+      :open="!!contentActionTarget"
+      kind="sheet"
+      :title="`${contentActionName}操作`"
+      :bottom-inset="layout.bottomInset"
+      :top-inset="sheetTopInset"
+      :confirm-label="`${contentActionDelete ? '删除' : '举报'}${contentActionName}`"
+      :confirm-tone="contentActionDelete ? 'danger' : 'outline'"
+      @close="closeContentActions"
+      @confirm="performContentAction"
+    />
+
+    <ActionOverlay
       :open="replyOpen"
       kind="sheet"
-      title="写回复"
+      :title="replySendFailed ? '回复 · 发送失败' : '写回复'"
       :busy="busy"
       :covered="!!prompt"
       :bottom-inset="layout.bottomInset"
       :top-inset="sheetTopInset"
       :close-on-backdrop="false"
-      :confirm-label="busy ? '处理中…' : '发送回复'"
+      :confirm-label="busy ? '处理中…' : replySendFailed ? '重新发送' : '发送回复'"
       :confirm-disabled="replyExpired || postStatus !== 'ready'"
       @close="closeReply"
       @confirm="sendReply"
@@ -631,18 +668,20 @@ async function openTopic(topicId: string) {
         :show-confirm-bar="false"
         @input="editReply"
       />
-      <text class="community-reply__hint">可填写 1–{{ textLimits.reply }} 字</text>
-      <text v-if="replyFeedback" class="community-write-error" role="alert">{{ replyFeedback }}</text>
+      <text v-if="replyFeedback" class="community-reply__hint" role="alert">{{ replyFeedback }}</text>
       <text v-else-if="postStatus === 'missing'" class="community-write-error" role="alert">帖子已不可用。</text>
+      <text v-else class="community-reply__hint">可填写 1–{{ textLimits.reply }} 字</text>
     </ActionOverlay>
 
     <ActionOverlay
       :open="!!deleteKind"
-      kind="dialog"
+      kind="sheet"
       :title="deleteTitle"
       :description="deleteDescription"
       :busy="busy"
       :covered="!!prompt"
+      :bottom-inset="layout.bottomInset"
+      :top-inset="sheetTopInset"
       :close-on-backdrop="false"
       close-label="取消"
       :confirm-label="busy ? '处理中…' : '确认删除'"
@@ -665,6 +704,10 @@ async function openTopic(topicId: string) {
   padding-top: 22px;
 }
 
+.community-detail__unavailable {
+  margin-top: min(10vh, 92px);
+}
+
 .community-detail__heading {
   padding-bottom: 19px;
   border-bottom: 1px solid var(--ps-color-line);
@@ -679,9 +722,23 @@ async function openTopic(topicId: string) {
   overflow-wrap: anywhere;
 }
 
-.community-detail__category,
+.community-detail__no-replies {
+  display: block;
+  margin-top: 16px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ps-color-muted);
+}
+
 .community-detail__meta {
   font-size: 13px;
+  line-height: 20px;
+  color: var(--ps-color-muted);
+}
+
+.community-detail__category {
+  font-size: 11px;
+  font-weight: 500;
   line-height: 20px;
   color: var(--ps-color-muted);
 }
@@ -739,23 +796,6 @@ async function openTopic(topicId: string) {
   min-width: 0;
 }
 
-.community-detail__tools {
-  display: flex;
-  flex: none;
-  gap: 8px;
-  align-items: center;
-  margin-left: auto;
-}
-
-.community-detail__mine {
-  padding: 2px 6px;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--ps-color-accent);
-  background: var(--ps-color-accent-soft);
-  border-radius: 4px;
-}
-
 .community-detail__more {
   box-sizing: border-box;
   display: flex;
@@ -765,7 +805,7 @@ async function openTopic(topicId: string) {
   width: 44px;
   height: 44px;
   padding: 0;
-  margin: 0;
+  margin: 0 0 0 auto;
   font-size: 18px;
   font-weight: 700;
   line-height: 1;

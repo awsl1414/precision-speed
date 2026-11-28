@@ -12,6 +12,8 @@ import { authorDrafts } from './runtime'
 const props = defineProps<{
   post: Pick<AuthorPostSummary, 'postId' | 'revision' | 'state'>
   disabled?: boolean
+  topInset?: number
+  bottomInset?: number
 }>()
 const emit = defineEmits<{ removed: [] }>()
 const { identity } = cloudRuntime
@@ -93,13 +95,16 @@ async function remove() {
     </button>
     <ActionOverlay
       :open="open"
-      kind="dialog"
+      :kind="message ? 'dialog' : 'sheet'"
       title="删除这篇帖子？"
       :description="message || '帖子和其中的图片会一并删除。'"
       :busy="busy"
+      :top-inset="topInset"
+      :bottom-inset="bottomInset"
       close-label="取消"
       :confirm-label="message ? '重试删除' : '确认删除'"
       confirm-tone="danger"
+      hide-dismiss
       paired-actions
       @close="open = false"
       @confirm="remove"
