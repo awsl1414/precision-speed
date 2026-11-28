@@ -14,9 +14,9 @@
 
 节点证据与托管通道的限制见调研及平台文档。 [既有测速调研](research.md) · [CloudBase 小程序访问](https://docs.cloudbase.net/run/develop/access/mini) · [CloudBase 资源和包体限制](https://docs.cloudbase.net/run/limitation)
 
-基线为 `9853eea`，测速和网络详情页面仍是骨架，五项 OpenSpec 严格校验已通过。协调者在主工作树验证了 DevTools 登录、服务端口及恢复后的 `wv doctor --runtime`、`wv ide doctor`。记录的 IDE 是 2.02.2609250，实际基础库 3.18.1，入口是 `pages/index/index`。初次 automator 3 秒超时已排除为当前阻塞。私有配置曾为 `urlCheck=false`；仓库当前 AppID 的 `cloud env list` 返回 `ret=-601059`（测试号不能使用云服务）。仍缺正式 AppID 下开启域名校验的 iOS 和 Android 证据，以及实际部署和计费配置。
+基线为 `9853eea`，测速和网络详情页面仍是骨架，五项 OpenSpec 严格校验已通过。协调者在主工作树验证了 DevTools 登录、服务端口及恢复后的 `wv doctor --runtime`、`wv ide doctor`。记录的 IDE 是 2.02.2609250，实际基础库 3.18.1，入口是 `pages/index/index`。私有配置曾为 `urlCheck=false`。原 AppID 被拒绝使用云服务，用户提供的新 AppID 已在官方 CLI 验证可以列出云环境与云函数。仍需验收实际部署、计费和开启域名校验的 iOS 与 Android 真机。
 
-本文件给出实施选择。合并后先同步 [设计](design.md)、[提案](proposal.md) 和 [任务](tasks.md) 中从第三方先行改为自持服务的描述，再认领实施。行为和验收仍以 [测速规格](specs/network-speed-test/spec.md) 与 [当前网络规格](../add-mini-program-experience/specs/network-information/spec.md) 为准。
+实施顺序见 [任务](tasks.md)。产品行为以 [测速规格](specs/network-speed-test/spec.md) 与 [当前网络规格](../add-mini-program-experience/specs/network-information/spec.md) 为准。
 
 ## HTTP v1 协议
 
