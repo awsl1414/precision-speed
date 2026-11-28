@@ -1,6 +1,6 @@
 import type { CloudIssueV1, CloudMutationV1, CloudRequestV1 } from '../../../../shared/cloud/index.ts'
 
-type WireRequest = CloudRequestV1<string, Record<string, unknown>>
+export type WireRequest = CloudRequestV1<string, Record<string, unknown>>
 type ParsedRequest
   = | { ok: true, request: WireRequest }
     | { ok: false, code: 'BAD_REQUEST' | 'UNSUPPORTED_VERSION', issue: CloudIssueV1 }

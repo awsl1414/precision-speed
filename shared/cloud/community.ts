@@ -1,0 +1,69 @@
+import type { CloudMutationV1, CloudPageV1, CloudRequestV1, CloudResponseV1 } from './index.ts'
+
+type CommunityCategory = 'networkExperience' | 'broadbandPlan'
+
+interface PageInput {
+  cursor?: string
+  limit?: number
+}
+
+type TextSubmissionInput = {
+  draftId: string
+  category: CommunityCategory
+  title: string
+  body: string
+  imageIds: readonly []
+  topics: readonly []
+} & ({ postId?: never, expectedRevision?: never } | { postId: string, expectedRevision: number })
+
+interface PostSummaryData {
+  postId: string
+  category: CommunityCategory
+  title: string
+  excerpt: string
+  nickname: string
+  publishedAtMs: number
+  replyCount: number
+  topics: readonly []
+  moreTopics: false
+  imageCount: 0
+  mine?: true
+}
+
+interface ReplyData {
+  replyId: string
+  nickname: string
+  body: string
+  publishedAtMs: number
+  mine?: true
+}
+
+export interface CommunityInputByOperation {
+  'community.list': PageInput & { category?: CommunityCategory }
+  'community.post': { postId: string }
+  'community.replies': PageInput & { postId: string }
+  'community.submitPost': TextSubmissionInput
+  'community.createReply': { postId: string, body: string }
+  'community.deletePost': { postId: string, expectedRevision: number }
+  'community.deleteReply': { replyId: string }
+}
+
+export interface CommunityDataByOperation {
+  'community.list': CloudPageV1<PostSummaryData>
+  'community.post': PostSummaryData & { body: string, imageIds: readonly [], revision: number }
+  'community.replies': CloudPageV1<ReplyData>
+  'community.submitPost': { postId: string, revision: number, state: 'published', submittedAtMs: number, publishedAtMs: number }
+  'community.createReply': { reply: ReplyData, replyCount: number }
+  'community.deletePost': { removed: true }
+  'community.deleteReply': { removed: true }
+}
+
+export type CommunityOperation = keyof CommunityInputByOperation
+export type CommunityMutationOperation = 'community.submitPost' | 'community.createReply' | 'community.deletePost' | 'community.deleteReply'
+
+export type CommunityRequestV1<Operation extends CommunityOperation = CommunityOperation> = {
+  [Op in Operation]: CloudRequestV1<Op, CommunityInputByOperation[Op]>
+    & (Op extends CommunityMutationOperation ? { sessionToken: string, mutation: CloudMutationV1 } : { mutation?: never })
+}[Operation]
+
+export type CommunityResponseV1<Operation extends CommunityOperation = CommunityOperation> = CloudResponseV1<CommunityDataByOperation[Operation]>

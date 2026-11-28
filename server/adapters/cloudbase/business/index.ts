@@ -1,7 +1,12 @@
-import type { CloudErrorCode, CloudFailureV1, CloudIssueV1, IdentityDataByOperation, IdentityOperation, IdentityResponseV1 } from '../../../../shared/cloud/index.ts'
+import type { CommunityDataByOperation, CommunityRequestV1, CommunityResponseV1 } from '../../../../shared/cloud/community.ts'
+import type { CloudErrorCode, CloudFailureV1, CloudIssueV1, CloudResponseV1, IdentityDataByOperation, IdentityOperation, IdentityRequestV1, IdentityResponseV1 } from '../../../../shared/cloud/index.ts'
 import type { IdentityPort, IdentityResult, TrustedIdentityContext } from '../../../modules/identity/index.ts'
+import type { CommunityPort } from './community.ts'
 import { randomUUID } from 'node:crypto'
+import { handleCommunityRequest, isCommunityRequest } from './community.ts'
 import { parseRequest } from './request.ts'
+
+export type { CommunityPort } from './community.ts'
 
 export interface BusinessHandlerOptions {
   appId: string
@@ -9,10 +14,20 @@ export interface BusinessHandlerOptions {
   allowDevTools?: boolean
   readWechatContext: () => unknown
   identity: IdentityPort
+  community?: CommunityPort
   now?: () => number
 }
 
 export type BusinessHandler = (event: unknown) => Promise<IdentityResponseV1>
+
+type BusinessResponse = IdentityResponseV1 | CommunityResponseV1
+type BusinessRequest = IdentityRequestV1 | CommunityRequestV1
+type BusinessDataByOperation = IdentityDataByOperation & CommunityDataByOperation
+
+interface BusinessHandlerWithCommunity {
+  <Request extends BusinessRequest>(event: Request): Promise<CloudResponseV1<BusinessDataByOperation[Request['op']]>>
+  (event: unknown): Promise<BusinessResponse>
+}
 
 interface WechatContext {
   APPID?: unknown
@@ -25,14 +40,17 @@ type IdentityRoutes = {
   [Op in IdentityOperation]: (context: TrustedIdentityContext, sessionToken?: string) => Promise<IdentityResult<IdentityDataByOperation[Op]>>
 }
 
+export function createBusinessHandler(options: BusinessHandlerOptions & { community?: undefined }): BusinessHandler
+export function createBusinessHandler(options: BusinessHandlerOptions): BusinessHandlerWithCommunity
 export function createBusinessHandler({
   appId,
   environmentId,
   allowDevTools = false,
   readWechatContext,
   identity,
+  community,
   now = Date.now,
-}: BusinessHandlerOptions): BusinessHandler {
+}: BusinessHandlerOptions): (event: unknown) => Promise<BusinessResponse> {
   if (!appId || appId.trim() !== appId || !environmentId || environmentId.trim() !== environmentId) {
     throw new Error('业务入口需要配置应用和云环境')
   }
@@ -104,6 +122,10 @@ export function createBusinessHandler({
       const decoded = parseRequest(event)
       if (!decoded.ok) {
         return failure(decoded.code, decoded.issue)
+      }
+      if (isCommunityRequest(decoded.request)) {
+        const result = await handleCommunityRequest(decoded.request, context, identity, community)
+        return { ...result, requestId, serverTimeMs }
       }
       const { op, input, sessionToken } = decoded.request
       if (!hasRoute(op)) {
