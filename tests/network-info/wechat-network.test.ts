@@ -1,0 +1,214 @@
+import type { ConnectionType } from '../../src/features/speed-test/index.ts'
+import assert from 'node:assert/strict'
+// eslint-disable-next-line test/no-import-node-test -- 用项目指定的 Node 版本运行测试，避免增加测试依赖。
+import { test } from 'node:test'
+import { createWechatNetwork } from '../../src/platform/wechat/network.ts'
+
+type NetworkHost = ReturnType<Parameters<typeof createWechatNetwork>[0]>
+
+function networkSample(networkType: string, signalStrength = 0) {
+  return { networkType, signalStrength, hasSystemProxy: false, weakNet: false, errMsg: 'getNetworkType:ok' }
+}
+
+function wifiSample(signalStrength: number, BSSID = '9C:14:63:44:32:22') {
+  return { wifi: { signalStrength, BSSID, SSID: '测试网络', frequency: 0, secure: true }, errMsg: 'getConnectedWifi:ok' }
+}
+
+function fixture(verify?: Parameters<typeof createWechatNetwork>[1]) {
+  let platform = 'android'
+  let sample = wifiSample(82)
+  let currentNetwork = networkSample('wifi')
+  let nativeListener: WechatMiniprogram.OnNetworkStatusChangeCallback | undefined
+  const registered: WechatMiniprogram.OnNetworkStatusChangeCallback[] = []
+  const clipboard: string[] = []
+  const host = {
+    getNetworkType: ({ success }: WechatMiniprogram.GetNetworkTypeOption) => success?.(currentNetwork as WechatMiniprogram.GetNetworkTypeSuccessCallbackResult),
+    getDeviceInfo: () => ({ platform }),
+    startWifi: ({ success }: WechatMiniprogram.StartWifiOption) => success?.({ errMsg: 'startWifi:ok' }),
+    getConnectedWifi: ({ partialInfo, success }: WechatMiniprogram.GetConnectedWifiOption) => {
+      assert.equal(partialInfo, false)
+      success?.(sample)
+    },
+    getLocalIPAddress: ({ success }: WechatMiniprogram.GetLocalIPAddressOption) => success?.({
+      localip: 'fd12:3456:789a:1:1234:5678:9abc:def0',
+      netmask: '',
+      errMsg: 'getLocalIPAddress:ok',
+    }),
+    setClipboardData: ({ data, success }: WechatMiniprogram.SetClipboardDataOption) => {
+      clipboard.push(data)
+      success?.({ errMsg: 'setClipboardData:ok' })
+    },
+    onNetworkStatusChange: (listener: WechatMiniprogram.OnNetworkStatusChangeCallback) => {
+      nativeListener = listener
+      registered.push(listener)
+    },
+    offNetworkStatusChange: (listener: WechatMiniprogram.OnNetworkStatusChangeCallback) => {
+      assert.equal(listener, nativeListener)
+      nativeListener = undefined
+    },
+  }
+  return {
+    network: createWechatNetwork(() => host as unknown as NetworkHost, verify),
+    host,
+    registered,
+    clipboard,
+    isListening: () => nativeListener !== undefined,
+    networkChanged: (networkType: WechatMiniprogram.OnNetworkStatusChangeListenerResult['networkType'], isConnected = true) => {
+      nativeListener?.({ networkType, isConnected })
+    },
+    setPlatform: (value: string) => { platform = value },
+    setNetworkSample: (type: string, strength?: number) => { currentNetwork = networkSample(type, strength) },
+    setWifiSample: (strength: number, identity?: string) => { sample = wifiSample(strength, identity) },
+  }
+}
+
+test('一次原生监听向所有订阅者报告断网、重连及相同制式事件', async () => {
+  const { network, networkChanged, isListening, registered, setNetworkSample } = fixture()
+  assert.equal(await network.readConnection(), 'wifi')
+  const speed: ConnectionType[] = []
+  const details: ConnectionType[] = []
+  const stopSpeed = network.subscribeConnection(type => speed.push(type))
+  const stopDetails = network.subscribeConnection(type => details.push(type))
+  assert.equal(registered.length, 1)
+  assert.deepEqual(speed, [])
+
+  networkChanged('wifi', false)
+  networkChanged('wifi')
+  networkChanged('wifi')
+  networkChanged('4g')
+  assert.deepEqual(speed, ['offline', 'wifi', 'wifi', '4g'])
+  assert.deepEqual(details, speed)
+
+  stopDetails()
+  assert.equal(isListening(), true)
+  networkChanged('5g')
+  assert.equal(speed.at(-1), '5g')
+  assert.equal(details.at(-1), '4g')
+  stopSpeed()
+  assert.equal(isListening(), false)
+  registered[0]!({ networkType: 'none', isConnected: false })
+  assert.equal(speed.at(-1), '5g')
+
+  setNetworkSample('none')
+  assert.equal(await network.readConnection(), 'offline')
+  setNetworkSample('unexpected')
+  assert.equal(await network.readConnection(), 'unknown')
+})
+
+test('查询网络类型期间若收到事件，迟到的微信快照不能回退类型', async () => {
+  const { network, host, networkChanged } = fixture()
+  let reply: WechatMiniprogram.GetNetworkTypeOption['success']
+  host.getNetworkType = ({ success }) => {
+    reply = success
+  }
+  const stop = network.subscribeConnection(() => {})
+  const reading = network.readConnection()
+  networkChanged('none', false)
+  reply?.(networkSample('wifi') as WechatMiniprogram.GetNetworkTypeSuccessCallbackResult)
+  assert.equal(await reading, 'offline')
+  stop()
+})
+
+test('断网处理时立即重启的新订阅从下一次连接变化开始接收事件', () => {
+  const { network, networkChanged } = fixture()
+  const nextChanges: ConnectionType[] = []
+  let stopNext: (() => void) | undefined
+  const stopPrevious = network.subscribeConnection(() => {
+    stopPrevious()
+    stopNext = network.subscribeConnection(type => nextChanges.push(type))
+  })
+  networkChanged('none', false)
+  assert.deepEqual(nextChanges, [])
+  networkChanged('wifi')
+  assert.deepEqual(nextChanges, ['wifi'])
+  stopNext?.()
+})
+
+test('完整 Wi-Fi 快照中可观测的 BSSID 变化也报告同类型切换，不报告重复值和占位值', async () => {
+  const { network, setWifiSample } = fixture()
+  const changes: ConnectionType[] = []
+  const stop = network.subscribeConnection(type => changes.push(type))
+  assert.deepEqual(await network.readWifiSignal(), { value: 82, unit: '%' })
+  setWifiSample(81, '9c:14:63:44:32:22')
+  assert.deepEqual(await network.readWifiSignal(), { value: 81, unit: '%' })
+  setWifiSample(80, '02:00:00:00:00:00')
+  assert.deepEqual(await network.readWifiSignal(), { value: 80, unit: '%' })
+  assert.deepEqual(changes, [])
+
+  setWifiSample(74, '9c:14:63:44:32:23')
+  assert.equal(await network.readWifiSignal(), null)
+  assert.deepEqual(changes, ['wifi'])
+  assert.deepEqual(await network.readWifiSignal(), { value: 74, unit: '%' })
+  assert.deepEqual(changes, ['wifi'])
+  stop()
+})
+
+test('老连接的 Wi-Fi 回调晚到时不会覆盖新连接的身份', async () => {
+  const { network, host, networkChanged } = fixture()
+  const requests: WechatMiniprogram.GetConnectedWifiOption[] = []
+  host.getConnectedWifi = (options) => {
+    requests.push(options)
+  }
+  const changes: ConnectionType[] = []
+  const stop = network.subscribeConnection(type => changes.push(type))
+  const previous = network.readWifiSignal()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  networkChanged('none', false)
+  networkChanged('wifi')
+  const next = network.readWifiSignal()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  requests[1]!.success?.(wifiSample(49, '9c:14:63:44:32:23'))
+  assert.deepEqual(await next, { value: 49, unit: '%' })
+  requests[0]!.success?.(wifiSample(94, '9c:14:63:44:32:22'))
+  assert.equal(await previous, null)
+  assert.deepEqual(changes, ['offline', 'wifi'])
+  stop()
+})
+
+test('按 Android 和 iOS 量程归一 Wi-Fi 百分比，保留有效的零', async () => {
+  const { network, setPlatform, setWifiSample } = fixture()
+  assert.deepEqual(await network.readSignal('wifi'), { value: 82, unit: '%' })
+  setWifiSample(0)
+  assert.deepEqual(await network.readSignal('wifi'), { value: 0, unit: '%' })
+  setWifiSample(101)
+  assert.equal(await network.readSignal('wifi'), null)
+
+  setPlatform('ios')
+  setWifiSample(0.815)
+  assert.deepEqual(await network.readSignal('wifi'), { value: 82, unit: '%' })
+  setWifiSample(82)
+  assert.equal(await network.readSignal('wifi'), null)
+  setPlatform('devtools')
+  assert.equal(await network.readSignal('wifi'), null)
+})
+
+test('蜂窝类型和负 dBm 校验独立，未确认的测量值和占位值不显示', async () => {
+  const unverified = fixture()
+  unverified.setNetworkSample('5g', -94)
+  assert.equal(await unverified.network.readConnection(), '5g')
+  assert.equal(await unverified.network.readSignal('5g'), null)
+
+  const verified = fixture((platform, value) => platform === 'android' && value >= -140)
+  verified.setNetworkSample('5g', -94)
+  assert.deepEqual(await verified.network.readSignal('5g'), { value: -94, unit: 'dBm' })
+  assert.equal(await verified.network.readSignal('4g'), null)
+  verified.setNetworkSample('5g', 0)
+  assert.equal(await verified.network.readSignal('5g'), null)
+  verified.setNetworkSample('5g', -999)
+  assert.equal(await verified.network.readSignal('5g'), null)
+})
+
+test('缺失原生接口时字段降级，局域网读取和完整地址剪贴板保持独立', async () => {
+  const missing = createWechatNetwork(() => ({}))
+  assert.equal(await missing.readConnection(), 'unknown')
+  assert.equal(await missing.readWifiSignal(), null)
+  assert.equal(await missing.readLocalIp(), null)
+  await assert.rejects(missing.copyText('192.0.2.24'), /剪贴板暂不可用/)
+  missing.subscribeConnection(() => assert.fail())()
+
+  const { network, clipboard } = fixture()
+  const address = 'fd12:3456:789a:1:1234:5678:9abc:def0'
+  assert.equal(await network.readLocalIp(), address)
+  await network.copyText(address)
+  assert.deepEqual(clipboard, [address])
+})

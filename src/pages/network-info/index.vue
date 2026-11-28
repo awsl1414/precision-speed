@@ -1,9 +1,364 @@
+<script setup lang="ts">
+import { computed, onHide, onResize, onShow, onUnload, ref } from 'wevu'
+import AppHeader from '../../components/AppHeader.vue'
+import { formatNetworkField, formatNetworkSummary, initialNetworkDetails } from '../../features/network-info'
+import { goBack, openSignalHelp } from '../../platform/wechat/navigation'
+import { networkInformation } from '../../platform/wechat/network'
+import { readWindowLayout } from '../../platform/wechat/window-layout'
+
+definePageJson({
+  navigationBarTitleText: '当前网络信息',
+  disableScroll: true,
+})
+
+const addressLabels = { publicIp: '公网出口 IP', localIp: '局域网 IP' }
+const details = ref(initialNetworkDetails)
+const layout = ref(readWindowLayout())
+const feedback = ref<{ text: string, warning: boolean }>()
+const copying = ref(false)
+let unsubscribe: (() => void) | undefined
+
+const summary = computed(() => formatNetworkSummary(details.value.summary))
+const addresses = computed(() => {
+  const { localIp, summary: { publicIp } } = details.value
+  return (['publicIp', 'localIp'] as const).map((key) => {
+    const field = key === 'publicIp' ? publicIp : localIp
+    return { key, label: addressLabels[key], text: formatNetworkField(field), canCopy: field.status === 'available' }
+  })
+})
+const loading = computed(() => {
+  const { localIp, summary: { connection, signal, publicIp } } = details.value
+  return [connection, signal, publicIp, localIp].some(field => field.status === 'loading')
+})
+const showSignalHelp = computed(() => details.value.summary.signal.status === 'unavailable')
+const notice = computed(() => {
+  if (feedback.value) {
+    return feedback.value
+  }
+  const { localIp, summary: { connection, publicIp } } = details.value
+  if (connection.status === 'available' && connection.value === 'offline') {
+    return { text: '网络连接恢复后，可以刷新当前信息。', warning: false }
+  }
+  const missing = []
+  if (publicIp.status === 'unavailable') {
+    missing.push(addressLabels.publicIp)
+  }
+  if (localIp.status === 'unavailable') {
+    missing.push(addressLabels.localIp)
+  }
+  return missing.length ? { text: `${missing.join(' 和')} 暂不可用，可刷新重试。`, warning: false } : undefined
+})
+
+function stopUpdates() {
+  unsubscribe?.()
+  unsubscribe = undefined
+}
+
+onShow(() => {
+  layout.value = readWindowLayout()
+  stopUpdates()
+  unsubscribe = networkInformation.subscribeDetails((snapshot) => {
+    if (snapshot.revision !== details.value.revision) {
+      feedback.value = undefined
+    }
+    details.value = snapshot
+  })
+})
+onHide(stopUpdates)
+onUnload(stopUpdates)
+onResize(() => {
+  layout.value = readWindowLayout()
+})
+
+function refresh() {
+  networkInformation.refresh()
+}
+
+async function copyAddress(event: WechatMiniprogram.BaseEvent) {
+  const field: unknown = event.currentTarget.dataset.field
+  if ((field !== 'publicIp' && field !== 'localIp') || copying.value) {
+    return
+  }
+  copying.value = true
+  feedback.value = undefined
+  const result = await networkInformation.copyAddress(field)
+  copying.value = false
+  const label = addressLabels[field]
+  if (result === 'copied') {
+    feedback.value = { text: `已复制${label}。`, warning: false }
+  }
+  else if (result === 'failed') {
+    feedback.value = { text: `复制失败，请再次点击${label} 旁的「复制」。`, warning: true }
+  }
+}
+
+async function back() {
+  try {
+    await goBack('speed')
+  }
+  catch {
+    feedback.value = { text: '返回失败，请重试。', warning: true }
+  }
+}
+
+async function viewSignalHelp() {
+  try {
+    await openSignalHelp()
+  }
+  catch {
+    feedback.value = { text: '说明暂时无法打开，请重试。', warning: true }
+  }
+}
+</script>
+
 <template>
-  <view />
+  <view class="ps-theme network-info" :style="{ paddingBottom: `${layout.bottomInset}px` }">
+    <AppHeader title="当前网络信息" :layout="layout" show-back @back="back" />
+    <scroll-view class="network-info__scroll" :scroll-y="true">
+      <view class="network-info__content">
+        <view class="network-info__connection">
+          <image class="network-info__connection-icon" src="/features/network-info/wifi.png" mode="aspectFit" :aria-hidden="true" />
+          <view class="network-info__connection-text">
+            <text class="network-info__eyebrow">当前连接</text>
+            <text class="network-info__type">{{ summary.connection }}</text>
+          </view>
+        </view>
+        <view class="network-info__signal">
+          <image class="network-info__icon" src="/features/network-info/signal-high.png" mode="aspectFit" :aria-hidden="true" />
+          <text class="network-info__label">信号强度</text>
+          <text class="network-info__signal-value">{{ summary.signal }}</text>
+        </view>
+        <view class="network-info__addresses">
+          <view v-for="address in addresses" :key="address.key" class="network-info__address">
+            <view class="network-info__address-text">
+              <text class="network-info__address-label">{{ address.label }}</text>
+              <text class="network-info__ip" :class="{ 'network-info__ip--unavailable': !address.canCopy }">{{ address.text }}</text>
+            </view>
+            <button
+              v-if="address.canCopy"
+              class="network-info__button network-info__copy"
+              hover-class="network-info__button--pressed"
+              :aria-label="`复制${address.label}`"
+              :data-field="address.key"
+              :disabled="copying"
+              @tap="copyAddress"
+            >
+              复制
+            </button>
+          </view>
+        </view>
+        <button
+          class="network-info__button network-info__refresh"
+          hover-class="network-info__button--pressed"
+          @tap="refresh"
+        >
+          {{ loading ? '刷新中…' : '刷新' }}
+        </button>
+        <view v-if="notice" class="network-info__notice" :class="{ 'network-info__notice--warning': notice.warning }">
+          {{ notice.text }}
+        </view>
+        <button
+          v-if="showSignalHelp"
+          class="network-info__button network-info__help"
+          hover-class="network-info__button--pressed"
+          @tap="viewSignalHelp"
+        >
+          <image class="network-info__icon" src="/features/network-info/book-open.png" mode="aspectFit" :aria-hidden="true" />
+          <text>查看信号强度说明</text>
+        </button>
+      </view>
+    </scroll-view>
+  </view>
 </template>
 
-<json>
-{
-  "navigationBarTitleText": "当前网络信息"
+<style scoped>
+.network-info {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  color: var(--ps-color-text);
+  background: var(--ps-color-canvas);
 }
-</json>
+
+.network-info__scroll {
+  flex: 1;
+  height: 0;
+  min-height: 0;
+}
+
+.network-info__content {
+  padding: 24px var(--ps-page-gutter) 24px;
+}
+
+.network-info__connection {
+  box-sizing: border-box;
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  min-height: 107px;
+  padding: 16px 17px;
+  border-bottom: 1px solid var(--ps-color-line);
+}
+
+.network-info__connection-icon {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-top: 3px;
+}
+
+.network-info__connection-text {
+  min-width: 0;
+}
+
+.network-info__eyebrow {
+  display: block;
+  font-size: 13px;
+  line-height: 21px;
+  color: var(--ps-color-muted);
+}
+
+.network-info__type {
+  display: block;
+  margin-top: 5px;
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 43px;
+}
+
+.network-info__signal {
+  box-sizing: border-box;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 48px;
+  padding: 8px 16px 8px 14px;
+  margin-top: 17px;
+  border-bottom: 1px solid var(--ps-color-line);
+}
+
+.network-info__icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
+.network-info__label {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 21px;
+}
+
+.network-info__signal-value {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ps-color-muted);
+  text-align: right;
+}
+
+.network-info__addresses {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.network-info__address {
+  box-sizing: border-box;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 78px;
+  padding: 8px 14px 8px 15px;
+  border-bottom: 1px solid var(--ps-color-line);
+}
+
+.network-info__address-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 22px;
+}
+
+.network-info__address-label {
+  display: block;
+  font-weight: 600;
+}
+
+.network-info__ip {
+  display: block;
+  padding: 7px 0;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.network-info__ip--unavailable {
+  color: var(--ps-color-muted);
+}
+
+.network-info__button {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 21px;
+  color: var(--ps-color-accent);
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 10px;
+}
+
+.network-info__button::after {
+  border: 0;
+}
+
+.network-info__button--pressed {
+  background: var(--ps-color-accent-soft);
+}
+
+.network-info__copy {
+  flex: none;
+  width: auto;
+  min-width: 55px;
+}
+
+.network-info__refresh {
+  width: 100%;
+  min-height: 47px;
+  margin-top: 16px;
+}
+
+.network-info__notice {
+  padding: 14px;
+  margin-top: 14px;
+  font-size: 13px;
+  line-height: 21px;
+  color: var(--ps-color-accent);
+  overflow-wrap: anywhere;
+  background: var(--ps-color-accent-soft);
+  border-radius: 10px;
+}
+
+.network-info__notice--warning {
+  color: var(--ps-color-warning);
+  background: var(--ps-color-warning-soft);
+}
+
+.network-info__help {
+  gap: 12px;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 12px;
+  color: var(--ps-color-text);
+  text-align: left;
+}
+</style>

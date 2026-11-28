@@ -1,0 +1,248 @@
+import type { NetworkDetails, NetworkSummary, SignalStrength } from '../../src/features/network-info/index.ts'
+import type { ConnectionType } from '../../src/features/speed-test/index.ts'
+import assert from 'node:assert/strict'
+// eslint-disable-next-line test/no-import-node-test -- 用项目指定的 Node 版本运行测试，避免增加测试依赖。
+import { test } from 'node:test'
+import { createNetworkInformation, formatNetworkSummary, initialNetworkDetails } from '../../src/features/network-info/index.ts'
+import { readIpAddress } from '../../src/features/network-info/ip-address.ts'
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<T>((accept, fail) => {
+    resolve = accept
+    reject = fail
+  })
+  return { promise, resolve, reject }
+}
+
+function fixture(overrides: Partial<Parameters<typeof createNetworkInformation>[0]> = {}) {
+  let onConnection: ((type: ConnectionType) => void) | undefined
+  let snapshot = initialNetworkDetails
+  const information = createNetworkInformation({
+    readConnection: async () => 'wifi',
+    subscribeConnection: (listener) => {
+      onConnection = listener
+      return () => {
+        onConnection = undefined
+      }
+    },
+    readSignal: async () => ({ value: 82, unit: '%' }),
+    readLocalIp: async () => '192.168.1.23',
+    copyText: async () => {},
+    ...overrides,
+  })
+  return {
+    ...information,
+    details: () => snapshot,
+    openDetails: () => information.subscribeDetails((details: NetworkDetails) => {
+      snapshot = details
+    }),
+    networkChanged: (type: ConnectionType) => onConnection?.(type),
+    isListening: () => onConnection !== undefined,
+  }
+}
+
+function settled() {
+  return new Promise<void>(resolve => setImmediate(resolve))
+}
+
+test('类型读取未返回时 IP 独立更新，公网和信号失败后已取得的局域网地址仍可用', async () => {
+  const connection = deferred<ConnectionType>()
+  const publicIp = deferred<string>()
+  const localIp = deferred<string>()
+  const session = fixture({
+    readConnection: () => connection.promise,
+    readPublicIp: () => publicIp.promise,
+    readLocalIp: () => localIp.promise,
+    readSignal: async () => {
+      throw new Error('无 Wi-Fi 权限')
+    },
+  })
+
+  session.openDetails()
+  localIp.resolve('192.168.1.23')
+  await settled()
+  assert.deepEqual(session.details().localIp, { status: 'available', value: '192.168.1.23' })
+  assert.deepEqual(formatNetworkSummary(session.details().summary), { connection: '读取中', signal: '读取中', publicIp: '读取中' })
+
+  connection.reject(new Error('获取网络类型失败'))
+  publicIp.reject(new Error('公网查询失败'))
+  await settled()
+  assert.deepEqual(formatNetworkSummary(session.details().summary), { connection: '未知', signal: '暂不可用', publicIp: '暂不可用' })
+  assert.equal(session.details().localIp.status, 'available')
+})
+
+test('主页只读取摘要，进入详情才读取局域网地址，关掉最后一个订阅后停止监听', async () => {
+  let localReads = 0
+  const session = fixture({
+    readLocalIp: async () => {
+      localReads++
+      return null
+    },
+  })
+  let summary: NetworkSummary | undefined
+  const closeSummary = session.subscribeSummary((value) => {
+    summary = value
+  })
+  await settled()
+  assert.equal(localReads, 0)
+  assert.equal(session.isListening(), true)
+  assert.deepEqual(formatNetworkSummary(summary!), { connection: 'Wi-Fi', signal: '82%', publicIp: '暂不可用' })
+
+  const closeDetails = session.openDetails()
+  await settled()
+  assert.equal(localReads, 1)
+  closeDetails()
+  session.refresh()
+  assert.equal(localReads, 1)
+  closeSummary()
+  assert.equal(session.isListening(), false)
+})
+
+test('同为 Wi-Fi 的连接事件和连续手动刷新废弃旧信号及旧地址', async () => {
+  const signals = Array.from({ length: 3 }, () => deferred<SignalStrength>())
+  const publicIps = Array.from({ length: 3 }, () => deferred<string>())
+  const localIps = Array.from({ length: 3 }, () => deferred<string>())
+  let signalReads = 0
+  let publicReads = 0
+  let localReads = 0
+  const session = fixture({
+    readSignal: () => signals[signalReads++]!.promise,
+    readPublicIp: () => publicIps[publicReads++]!.promise,
+    readLocalIp: () => localIps[localReads++]!.promise,
+  })
+
+  session.openDetails()
+  await settled()
+  const firstRevision = session.details().revision
+  session.networkChanged('wifi')
+  assert.ok(session.details().revision > firstRevision)
+  assert.deepEqual(formatNetworkSummary(session.details().summary), { connection: 'Wi-Fi', signal: '读取中', publicIp: '读取中' })
+  session.refresh()
+  await settled()
+  signals[2]!.resolve({ value: 53, unit: '%' })
+  publicIps[2]!.resolve('2001:0DB8::71')
+  localIps[2]!.resolve('fd12:3456:789a:1:1234:5678:9abc:def0')
+  await settled()
+  const latest = session.details()
+
+  signals[0]!.resolve({ value: 91, unit: '%' })
+  signals[1]!.resolve({ value: 21, unit: '%' })
+  publicIps[0]!.resolve('192.0.2.24')
+  publicIps[1]!.reject(new Error('旧的请求失败'))
+  localIps[0]!.resolve('192.168.10.2')
+  localIps[1]!.resolve('192.168.10.3')
+  await settled()
+  assert.strictEqual(session.details(), latest)
+  assert.deepEqual(formatNetworkSummary(latest.summary), { connection: 'Wi-Fi', signal: '53%', publicIp: '2001:0DB8::71' })
+})
+
+test('断网立即清空全部旧字段，重连时迟到的类型和地址回调不会覆盖新连接', async () => {
+  const firstConnection = deferred<ConnectionType>()
+  const firstIp = deferred<string>()
+  let publicReads = 0
+  const session = fixture({
+    readConnection: () => firstConnection.promise,
+    readSignal: async type => type === '5g' ? { value: -94, unit: 'dBm' } : null,
+    readPublicIp: () => ++publicReads === 1 ? firstIp.promise : Promise.resolve('2001:db8::48'),
+  })
+  session.openDetails()
+  await settled()
+  session.networkChanged('offline')
+  assert.equal(publicReads, 1)
+  assert.deepEqual(formatNetworkSummary(session.details().summary), { connection: '离线', signal: '暂不可用', publicIp: '暂不可用' })
+  assert.equal(session.details().localIp.status, 'unavailable')
+  session.networkChanged('5g')
+  firstConnection.resolve('wifi')
+  firstIp.resolve('192.0.2.24')
+  await settled()
+  assert.deepEqual(formatNetworkSummary(session.details().summary), { connection: '5G', signal: '-94 dBm', publicIp: '2001:db8::48' })
+})
+
+test('订阅时同步报告离线，初始刷新不发起字段查询', () => {
+  let reads = 0
+  const unexpectedRead = () => {
+    reads++
+    return Promise.reject(new Error('离线时无需查询字段'))
+  }
+  const session = fixture({
+    subscribeConnection: (listener) => {
+      listener('offline')
+      return () => {}
+    },
+    readConnection: unexpectedRead,
+    readPublicIp: unexpectedRead,
+    readLocalIp: unexpectedRead,
+    readSignal: unexpectedRead,
+  })
+  session.openDetails()
+  assert.equal(reads, 0)
+  assert.deepEqual(formatNetworkSummary(session.details().summary), { connection: '离线', signal: '暂不可用', publicIp: '暂不可用' })
+  assert.equal(session.details().localIp.status, 'unavailable')
+})
+
+test('可分别复制完整 IPv4 与 IPv6，复制失败可重试且不影响其他字段', async () => {
+  const longIp = 'FD12:3456:789a:1:1234:5678:9abc:def0'
+  const copied: string[] = []
+  const session = fixture({
+    readPublicIp: async () => '192.0.2.24',
+    readLocalIp: async () => longIp,
+    copyText: async (address) => {
+      copied.push(address)
+      if (copied.length === 1) {
+        throw new Error('拒绝写入剪贴板')
+      }
+    },
+  })
+  session.openDetails()
+  assert.equal(await session.copyAddress('localIp'), 'unavailable')
+  await settled()
+  assert.equal(await session.copyAddress('localIp'), 'failed')
+  assert.equal(await session.copyAddress('publicIp'), 'copied')
+  assert.equal(await session.copyAddress('localIp'), 'copied')
+  assert.deepEqual(copied, [longIp, '192.0.2.24', longIp])
+})
+
+test('连接变化和离开详情后，迟到的复制回调不显示成功', async () => {
+  const pending = deferred<void>()
+  const session = fixture({ copyText: () => pending.promise })
+  const close = session.openDetails()
+  await settled()
+  const copying = session.copyAddress('localIp')
+  const previous = session.details()
+  session.networkChanged('offline')
+  close()
+  pending.resolve()
+  assert.equal(await copying, 'stale')
+  assert.notEqual(session.details(), previous)
+})
+
+test('地址校验接受完整 IPv4、压缩和未压缩 IPv6、IPv4 嵌入 IPv6', () => {
+  for (const valid of [
+    '192.0.2.24',
+    'FD12:3456:789a:1:1234:5678:9abc:def0',
+    '2001:0DB8::71',
+    '::ffff:192.0.2.24',
+    '::1',
+  ]) {
+    assert.equal(readIpAddress(valid), valid)
+  }
+  for (const invalid of [
+    null,
+    0,
+    '',
+    '0.0.0.0',
+    '::',
+    '0:0:0:0:0:0:0:0',
+    '192.0.2.256',
+    '192.0.2.01',
+    '192.0.2.1:8080',
+    '2001:db8::1::2',
+    '2001:db8:0:1',
+    '[2001:db8::1]',
+    '2001:db8:1:2:3:4:5::192.0.2.24',
+  ]) {
+    assert.equal(readIpAddress(invalid), null)
+  }
+})
