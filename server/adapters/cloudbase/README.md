@@ -19,9 +19,11 @@ mkdir -p .tmp
 
 本地预检范围为包体、依赖、入口和原生文件格式。锁定 SDK 的传输替身、Web 环回启动、维护入口及净化子进程的本地验证分别见 [业务包冒烟](business/media-integration.md#本地验证)、[Web 包冒烟](media-http/README.md#构建与本地验收) 和 [维护包冒烟](media-maintenance/execution.md#本地验收与打包)。运行状态、权限、回调和兼容性由隔离环境验收确认。
 
-## 小程序配图构建配置
+## 小程序构建配置
 
 `mini-program-env.example.json` 列出构建所需的公开值，由管理员在隔离联调后提供，构建脚本不会读取此样例。`VITE_PRECISION_CLOUD_ENV` 使用目标 CloudBase 环境 ID，`VITE_PRECISION_COMMUNITY_IMAGE_ORIGIN` 使用媒体网关的 HTTPS 源。`VITE_PRECISION_COMMUNITY_UPLOAD_ORIGIN` 填写 `https://<COS_BUCKET>.cos.<COS_REGION>.myqcloud.com`，其中 `COS_BUCKET` 是包含腾讯云账号数字 APPID 后缀的完整桶名。上传源须为小写，省略端口、路径、尾斜杠、查询参数、片段及凭据。三个值都有效时才显示发帖选图入口。网关与 COS 桶分别登记为 `downloadFile` 和 `uploadFile` 合法域名。 [媒体权限与域名](media-cos/README.md#桶与权限) · [媒体网关配置](media-http/README.md#管理员配置)
+
+各页广告单元 ID 由流量主在微信后台创建后提供，模板中的七处广告位均为空。公网 IP 自查配置同样留空，待供应商许可、合法域名和 iOS、Android 真机证据齐备后单独注入。 [微信广告配置](../../../src/features/advertising/ui/README.md#微信构建配置) · [网络详情自查](../../../src/platform/speed-test/README.md#网络详情自查及恢复条件)
 
 ## 函数设置
 
