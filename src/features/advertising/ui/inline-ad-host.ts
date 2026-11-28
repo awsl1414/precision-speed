@@ -13,6 +13,14 @@ export interface InlineAdLayoutChange {
   readonly height: number
   readonly delta: number
   readonly anchorTop: number | null
+  readonly scrollTopBefore?: number
+}
+
+export function getInlineAdScrollTarget(change: InlineAdLayoutChange): number | null {
+  if (change.anchorTop === null || change.anchorTop >= 0 || change.scrollTopBefore === undefined) {
+    return null
+  }
+  return Math.max(0, change.scrollTopBefore + change.delta)
 }
 
 export function createInlineAdHost(page: AdvertisingPage) {

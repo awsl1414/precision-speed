@@ -11,6 +11,10 @@ const placements = {
 export type AdvertisingPage = keyof typeof placements
 export type AdvertisingPlacement = typeof placements[AdvertisingPage]
 
+export function getAdvertisingPlacement<Page extends AdvertisingPage>(page: Page): typeof placements[Page] {
+  return placements[page]
+}
+
 export interface AdvertisingInput {
   readonly contentReady: boolean
   readonly validItemCount?: number
@@ -64,7 +68,7 @@ function anchorRange(viewport: AdvertisingInput['viewport']): 'unknown' | 'near'
 }
 
 export function createAdvertisingSession(page: AdvertisingPage): AdvertisingSession {
-  const placement = placements[page]
+  const placement = getAdvertisingPlacement(page)
   let contentEligible = false
   let range: ReturnType<typeof anchorRange> = 'unknown'
   let displayed = false

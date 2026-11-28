@@ -3,6 +3,9 @@ import type { SpeedHistoryRecord } from '../../features/history/index'
 import { computed, onResize, onShow, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
 import SpeedMetrics from '../../components/SpeedMetrics.vue'
+import { getAdvertisingPlacement } from '../../features/advertising/index'
+import InlineAd from '../../features/advertising/ui/InlineAd.vue'
+import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
 import HistoryStatus from '../../features/history/components/HistoryStatus.vue'
 import { formatHistoryMetrics, formatHistoryTime, historyNetworkLabels } from '../../features/history/format'
 import { speedHistory, speedUnitPreference } from '../../features/history/runtime'
@@ -20,6 +23,21 @@ const rows = computed(() => records.value.map(record => ({
   network: historyNetworkLabels[record.networkType],
   metrics: formatHistoryMetrics(record, unit.value),
 })))
+const {
+  enabled: adEnabled,
+  adUnitIds,
+  scrollEvent,
+  scrollSelector,
+  viewport,
+  layoutRevision,
+  speedTestActive,
+  operationActive,
+  runOperation,
+  restoreScroll,
+} = useInlineAdPlacement('history', '.history__scroll', () => rows.value)
+
+const { count: adAfter } = getAdvertisingPlacement('history')
+const rowGroups = computed(() => adEnabled ? [rows.value.slice(0, adAfter), rows.value.slice(adAfter)] : [rows.value])
 
 function refresh() {
   const result = speedHistory.list()
@@ -39,7 +57,7 @@ onResize(() => {
 
 async function openRecord(id: string) {
   try {
-    await openPage({ path: 'pages/history/detail', query: { id } })
+    await runOperation(() => openPage({ path: 'pages/history/detail', query: { id } }))
   }
   catch {
     wx.showToast({ title: '暂无法打开记录，请重试', icon: 'none' })
@@ -48,7 +66,7 @@ async function openRecord(id: string) {
 
 async function startSpeedTest() {
   try {
-    await selectTab('speed')
+    await runOperation(() => selectTab('speed'))
   }
   catch {
     wx.showToast({ title: '暂无法前往测速，请重试', icon: 'none' })
@@ -57,7 +75,7 @@ async function startSpeedTest() {
 
 async function back() {
   try {
-    await goBack('speed')
+    await runOperation(() => goBack('speed'))
   }
   catch {
     wx.showToast({ title: '暂无法返回，请重试', icon: 'none' })
@@ -73,7 +91,7 @@ async function back() {
       </template>
     </AppHeader>
 
-    <scroll-view class="history__scroll" scroll-y enhanced :show-scrollbar="false">
+    <scroll-view class="history__scroll" scroll-y enhanced :show-scrollbar="false" :bindscroll="scrollEvent">
       <view class="history__content" :style="{ paddingBottom: `calc(20px + ${layout.bottomInset}px)` }">
         <view v-if="readFailed" class="history__status">
           <HistoryStatus
@@ -93,27 +111,42 @@ async function back() {
             @action="startSpeedTest"
           />
         </view>
-        <view v-else>
-          <button
-            v-for="row in rows"
-            :key="row.id"
-            class="history-row"
-            hover-class="history-row--pressed"
-            :aria-label="`${row.completedAt}，${row.network}，${row.metrics.download.ariaLabel}，${row.metrics.upload.ariaLabel}，${row.metrics.latency.ariaLabel}，查看记录`"
-            @tap="openRecord(row.id)"
-          >
-            <view class="history-row__heading" aria-hidden="true">
-              <text class="history-row__time">{{ row.completedAt }}</text>
-              <text class="history-row__network">{{ row.network }}</text>
-            </view>
-            <view aria-hidden="true">
-              <SpeedMetrics
-                :download="row.metrics.download"
-                :upload="row.metrics.upload"
-                :latency="row.metrics.latency"
-              />
-            </view>
-          </button>
+        <view v-show="rows.length > 0">
+          <template v-for="(groupRows, group) in rowGroups" :key="group">
+            <button
+              v-for="row in groupRows"
+              :key="row.id"
+              class="history-row"
+              hover-class="history-row--pressed"
+              :aria-label="`${row.completedAt}，${row.network}，${row.metrics.download.ariaLabel}，${row.metrics.upload.ariaLabel}，${row.metrics.latency.ariaLabel}，查看记录`"
+              @tap="openRecord(row.id)"
+            >
+              <view class="history-row__heading" aria-hidden="true">
+                <text class="history-row__time">{{ row.completedAt }}</text>
+                <text class="history-row__network">{{ row.network }}</text>
+              </view>
+              <view aria-hidden="true">
+                <SpeedMetrics
+                  :download="row.metrics.download"
+                  :upload="row.metrics.upload"
+                  :latency="row.metrics.latency"
+                />
+              </view>
+            </button>
+            <InlineAd
+              v-if="adEnabled && group === 0"
+              page="history"
+              :ad-unit-ids="adUnitIds"
+              :content-ready="!readFailed && rows.length > 0"
+              :valid-item-count="rows.length"
+              :operation-active="operationActive"
+              :speed-test-active="speedTestActive"
+              :viewport="viewport"
+              :layout-revision="layoutRevision"
+              :scroll-selector="scrollSelector"
+              @layoutchange="restoreScroll"
+            />
+          </template>
         </view>
       </view>
     </scroll-view>

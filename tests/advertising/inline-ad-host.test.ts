@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 使用项目指定 Node 版本的测试运行器，广告宿主测试无需安装平台模拟依赖。
 import { test } from 'node:test'
-import { createInlineAdHost, createInlineAdLayoutTracker } from '../../src/features/advertising/ui/inline-ad-host.ts'
+import { createInlineAdHost, createInlineAdLayoutTracker, getInlineAdScrollTarget } from '../../src/features/advertising/ui/inline-ad-host.ts'
 import { getWechatInlineAdUnit, readWechatInlineAdEvent } from '../../src/platform/wechat/advertising.ts'
 
 const ready = { contentReady: true, operationActive: false, speedTestActive: false }
@@ -110,4 +110,30 @@ test('高度变化给出窗口像素增量，收起时可使用最近的锚点�
   assert.equal(track(96, -180), null)
   assert.deepEqual(track(0, null), { previousHeight: 96, height: 0, delta: -96, anchorTop: -180 })
   assert.equal(track(0, null), null)
+})
+
+test('使用布局变化前的滚动偏移补偿上方高度变化，避免容器自动钳制后重复扣减', () => {
+  const collapsed = { previousHeight: 120, height: 0, delta: -120, anchorTop: -400, scrollTopBefore: 900 }
+  assert.equal(getInlineAdScrollTarget(collapsed), 780)
+  assert.equal(getInlineAdScrollTarget({ ...collapsed, scrollTopBefore: 80 }), 0)
+  assert.equal(getInlineAdScrollTarget({ ...collapsed, previousHeight: 120, height: 150, delta: 30 }), 930)
+  for (const anchorTop of [null, 0, 220]) {
+    assert.equal(getInlineAdScrollTarget({ ...collapsed, anchorTop }), null)
+  }
+  assert.equal(getInlineAdScrollTarget({ ...collapsed, scrollTopBefore: undefined }), null)
+})
+
+test('社区分页跨过门槛后，滚动和刷新不会绕过操作暂停', () => {
+  const host = createInlineAdHost('community')
+  const unit = 'fixture-unit'
+  host.updateContext({ ...ready, validItemCount: 2 })
+  assert.deepEqual(host.measure(near, unit), collapsed)
+  host.updateContext({ ...ready, validItemCount: 7, operationActive: true })
+  assert.deepEqual(host.measure(near, unit), collapsed)
+  host.updateContext({ ...ready, contentReady: false, validItemCount: 7, operationActive: true })
+  assert.deepEqual(host.measure(passed, unit), collapsed)
+  host.updateContext({ ...ready, validItemCount: 3, operationActive: true })
+  assert.deepEqual(host.measure(near, unit), collapsed)
+  host.updateContext({ ...ready, validItemCount: 3 })
+  assert.deepEqual(host.measure(near, unit), { requestId: 1, visible: false })
 })

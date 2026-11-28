@@ -2,8 +2,9 @@
 import type { WechatInlineAdUnits, WechatInlineAdViewport } from '../../../platform/wechat/advertising'
 import type { AdvertisingPage } from '../index'
 import type { InlineAdLayoutChange, InlineAdView } from './inline-ad-host'
-import { getCurrentInstance, nextTick, onDetached, onHide, onReady, onResize, onShow, shallowRef, useBoundingClientRect, watch } from 'wevu'
+import { getCurrentInstance, nextTick, onDetached, onHide, onReady, onResize, onShow, ref, shallowRef, useSelectorQuery, watch } from 'wevu'
 import { getWechatInlineAdUnit, readWechatInlineAdEvent } from '../../../platform/wechat/advertising'
+import { readWechatInlineAdScroller } from '../../../platform/wechat/advertising-scroll'
 import { createInlineAdHost, createInlineAdLayoutTracker } from './inline-ad-host'
 
 const props = defineProps<{
@@ -16,6 +17,7 @@ const props = defineProps<{
   speedTestActive: boolean
   viewport: WechatInlineAdViewport | null
   layoutRevision?: number
+  scrollSelector?: string
 }>()
 
 const emit = defineEmits<{
@@ -25,9 +27,10 @@ const emit = defineEmits<{
 const unitId = import.meta.env.PLATFORM === 'weapp' ? getWechatInlineAdUnit(props.page, props.adUnitIds) : ''
 const host = createInlineAdHost(props.page)
 const trackLayout = createInlineAdLayoutTracker()
-const readRect = useBoundingClientRect()
+const query = useSelectorQuery()
 const instance = getCurrentInstance()
 const view = shallowRef<InlineAdView>({ requestId: null, visible: false })
+const height = ref(0)
 let ready = false
 let pageVisible = true
 let measuring = false
@@ -41,19 +44,33 @@ function render(next: InlineAdView): boolean {
   return changed
 }
 
+function viewTick() {
+  // 实例的 $nextTick 等待宿主提交，避免复测到上一次显示状态的高度。
+  return instance?.$wevu?.proxy.$nextTick() ?? nextTick()
+}
+
+function readRects(): Promise<(WechatMiniprogram.BoundingClientRectCallbackResult | null)[]> {
+  const selector = query()
+  if (!selector) {
+    return Promise.resolve([])
+  }
+  selector.select('.inline-ad').boundingClientRect()
+  selector.select('.inline-ad__material').boundingClientRect()
+  return new Promise(resolve => selector.exec(resolve))
+}
+
 async function measure() {
   measuring = true
   try {
     for (;;) {
       const sampledRevision = revision
-      let rect: Awaited<ReturnType<typeof readRect>> = null
+      let rects: Awaited<ReturnType<typeof readRects>> = []
       try {
-        // 实例的 $nextTick 等待宿主提交，避免复测到上一次显示状态的高度。
-        await (instance?.$wevu?.proxy.$nextTick() ?? nextTick())
+        await viewTick()
         if (!ready || !pageVisible) {
           return
         }
-        rect = await readRect('.inline-ad')
+        rects = await readRects()
       }
       catch {}
       if (!ready || !pageVisible) {
@@ -63,18 +80,37 @@ async function measure() {
         continue
       }
 
+      const [rect, material] = rects
       const bounds = props.viewport
       const viewport = bounds && rect && Number.isFinite(rect.top - bounds.top)
         && Number.isFinite(bounds.height) && bounds.height > 0
         ? { anchorTop: rect.top - bounds.top, height: bounds.height }
         : null
-      const height = rect && Number.isFinite(rect.height) ? Math.max(0, rect.height) : 0
-      const layout = trackLayout(height, viewport?.anchorTop ?? null)
-      if (layout) {
-        emit('layoutchange', layout)
+      if (render(host.measure(viewport, unitId))) {
+        continue
       }
 
-      if (!render(host.measure(viewport, unitId))) {
+      const measuredHeight = view.value.visible && material && Number.isFinite(material.height) ? material.height : 0
+      const anchorTop = viewport?.anchorTop ?? null
+      const scroller = props.scrollSelector && measuredHeight !== height.value && anchorTop !== null && anchorTop < 0
+        ? await readWechatInlineAdScroller(props.scrollSelector)
+        : null
+      if (!ready || !pageVisible) {
+        return
+      }
+      if (sampledRevision !== revision) {
+        continue
+      }
+
+      const layout = trackLayout(measuredHeight, anchorTop)
+      if (layout) {
+        // 滚动容器会在缩短时自动钳制偏移，先读取原偏移，再提交高度并还原阅读位置。
+        height.value = measuredHeight
+        await viewTick()
+        emit('layoutchange', scroller ? { ...layout, scrollTopBefore: scroller.scrollTop } : layout)
+      }
+
+      if (sampledRevision === revision) {
         return
       }
     }
@@ -144,8 +180,8 @@ onDetached(() => {
 </script>
 
 <template>
-  <view v-if="unitId" class="inline-ad">
-    <view v-if="view.requestId !== null" :hidden="!view.visible">
+  <view v-if="unitId" class="inline-ad" :style="{ height: `${height}px` }">
+    <view v-if="view.requestId !== null" class="inline-ad__material" :hidden="!view.visible">
       <ad-custom
         :unit-id="unitId"
         :data-request-id="view.requestId"
@@ -167,5 +203,6 @@ onDetached(() => {
 <style scoped>
 .inline-ad {
   width: 100%;
+  overflow: hidden;
 }
 </style>

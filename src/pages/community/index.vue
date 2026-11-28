@@ -3,6 +3,9 @@ import type { CommunityCategory, PostSummary } from '../../features/community/in
 import type { CommunityPageState } from '../../features/community/pager'
 import { computed, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
+import { getAdvertisingPlacement } from '../../features/advertising/index'
+import InlineAd from '../../features/advertising/ui/InlineAd.vue'
+import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
 import { categoryLabels, describeReadError, formatCommunityTime } from '../../features/community/index'
 import { createCommunityPager } from '../../features/community/pager'
@@ -24,6 +27,24 @@ const selected = ref<Filter>('all')
 const feed = ref<CommunityPageState<PostSummary>>({ items: [], status: 'loading', hasMore: false })
 const errorDescription = ref('')
 const scrollAnchor = computed(() => `community-filter-${selected.value}`)
+const {
+  enabled: adEnabled,
+  adUnitIds,
+  scrollEvent,
+  scrollSelector,
+  viewport,
+  layoutRevision,
+  speedTestActive,
+  operationActive,
+  runOperation,
+  restoreScroll,
+} = useInlineAdPlacement('community', '.community-page__scroll', () => feed.value)
+
+const { count: adAfter } = getAdvertisingPlacement('community')
+const postGroups = computed(() => adEnabled
+  ? [feed.value.items.slice(0, adAfter), feed.value.items.slice(adAfter)]
+  : [feed.value.items])
+const adContentReady = computed(() => feed.value.status !== 'loading' && feed.value.status !== 'refreshing' && feed.value.status !== 'first-error')
 
 const pager = createCommunityPager(
   cursor => community.list({ category: selected.value === 'all' ? undefined : selected.value, cursor }),
@@ -69,7 +90,7 @@ function reachBottom() {
 
 async function openPost(postId: string) {
   try {
-    await openPage({ path: 'pages/community/detail', query: { postId } })
+    await runOperation(() => openPage({ path: 'pages/community/detail', query: { postId } }))
   }
   catch {
     wx.showToast({ title: '暂无法打开帖子，请重试', icon: 'none' })
@@ -78,7 +99,7 @@ async function openPost(postId: string) {
 
 async function compose() {
   try {
-    await openPage({ path: 'pages/community/compose' })
+    await runOperation(() => openPage({ path: 'pages/community/compose' }))
   }
   catch {
     wx.showToast({ title: '暂无法打开发帖页，请重试', icon: 'none' })
@@ -108,9 +129,11 @@ async function compose() {
     <scroll-view
       class="community-page__scroll"
       scroll-y
+      :enhanced="adEnabled"
       refresher-enabled
       :refresher-triggered="feed.status === 'refreshing'"
       :scroll-into-view="scrollAnchor"
+      :bindscroll="scrollEvent"
       @refresherrefresh="refresh"
       @scrolltolower="reachBottom"
     >
@@ -131,21 +154,36 @@ async function compose() {
           @action="compose"
         />
 
-        <button
-          v-for="post in feed.items"
-          :key="post.postId"
-          class="community-post"
-          hover-class="community-post--pressed"
-          @tap="openPost(post.postId)"
-        >
-          <text class="community-post__category">{{ categoryLabels[post.category] }}</text>
-          <text class="community-post__title">{{ post.title }}</text>
-          <text class="community-post__excerpt">{{ post.excerpt }}</text>
-          <view class="community-post__meta">
-            <text class="community-post__author">{{ post.nickname }} · {{ formatCommunityTime(post.publishedAtMs) }}</text>
-            <text class="community-post__replies">{{ post.replyCount === 0 ? '暂无回复' : `${post.replyCount} 条回复` }}</text>
-          </view>
-        </button>
+        <template v-for="(posts, group) in postGroups" :key="group">
+          <button
+            v-for="post in posts"
+            :key="post.postId"
+            class="community-post"
+            hover-class="community-post--pressed"
+            @tap="openPost(post.postId)"
+          >
+            <text class="community-post__category">{{ categoryLabels[post.category] }}</text>
+            <text class="community-post__title">{{ post.title }}</text>
+            <text class="community-post__excerpt">{{ post.excerpt }}</text>
+            <view class="community-post__meta">
+              <text class="community-post__author">{{ post.nickname }} · {{ formatCommunityTime(post.publishedAtMs) }}</text>
+              <text class="community-post__replies">{{ post.replyCount === 0 ? '暂无回复' : `${post.replyCount} 条回复` }}</text>
+            </view>
+          </button>
+          <InlineAd
+            v-if="adEnabled && group === 0"
+            page="community"
+            :ad-unit-ids="adUnitIds"
+            :content-ready="adContentReady"
+            :valid-item-count="feed.items.length"
+            :operation-active="operationActive"
+            :speed-test-active="speedTestActive"
+            :viewport="viewport"
+            :layout-revision="layoutRevision"
+            :scroll-selector="scrollSelector"
+            @layoutchange="restoreScroll"
+          />
+        </template>
 
         <CommunityStatus
           v-if="feed.status === 'first-error' && feed.items.length > 0"

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onHide, onResize, onShow, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
+import InlineAd from '../../features/advertising/ui/InlineAd.vue'
+import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
 import { syncTabBar, takeAboutTarget } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
@@ -42,12 +44,26 @@ type QuestionId = typeof questions[number]['id']
 const layout = ref(readWindowLayout())
 const expanded = ref<QuestionId>()
 const scrollTarget = ref('')
+const {
+  enabled: adEnabled,
+  adUnitIds,
+  scrollEvent,
+  scrollSelector,
+  viewport,
+  layoutRevision,
+  speedTestActive,
+  operationActive,
+  restoreScroll,
+} = useInlineAdPlacement('about', '.about__scroll', () => expanded.value)
 
 onShow(() => {
   syncTabBar()
   layout.value = readWindowLayout()
-  expanded.value = takeAboutTarget()
-  scrollTarget.value = expanded.value ? `faq-${expanded.value}` : 'faq-start'
+  const target = takeAboutTarget()
+  if (target || !adEnabled) {
+    expanded.value = target
+    scrollTarget.value = target ? `faq-${target}` : 'faq-start'
+  }
 })
 
 onHide(() => {
@@ -70,7 +86,7 @@ function toggleQuestion(id: QuestionId) {
         <text class="about__subtitle">测速指标、网络常识和使用说明</text>
       </template>
     </AppHeader>
-    <scroll-view class="about__scroll" :scroll-y="true" :scroll-into-view="scrollTarget">
+    <scroll-view class="about__scroll" scroll-y :enhanced="adEnabled" :scroll-into-view="scrollTarget" :bindscroll="scrollEvent">
       <view id="faq-start" class="faq">
         <view v-for="item in questions" :id="`faq-${item.id}`" :key="item.id" class="faq__item">
           <button
@@ -92,6 +108,18 @@ function toggleQuestion(id: QuestionId) {
             {{ item.answer }}
           </view>
         </view>
+        <InlineAd
+          v-if="adEnabled"
+          page="about"
+          :ad-unit-ids="adUnitIds"
+          :content-ready="true"
+          :operation-active="operationActive"
+          :speed-test-active="speedTestActive"
+          :viewport="viewport"
+          :layout-revision="layoutRevision"
+          :scroll-selector="scrollSelector"
+          @layoutchange="restoreScroll"
+        />
       </view>
     </scroll-view>
   </view>
