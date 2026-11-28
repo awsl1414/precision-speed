@@ -6,13 +6,13 @@
 
 使用同地域独立的标准私有 COS 桶，注入 `COS_BUCKET`（完整 `BucketName-APPID`）和 `COS_REGION`（如 `ap-shanghai`）。桶必须从未启用版本控制，保持私有 ACL，关闭公共访问及 CDN。COS 依赖该版本控制状态执行原子的 `x-cos-forbid-overwrite: true`。将 `community-media/staging/` 配置为 2 天生命周期。封存和净化前缀按业务状态清理。微信小程序的上传合法域名填 `https://<bucket>.cos.<region>.myqcloud.com`，下载合法域名填媒体 HTTP 网关。 [条件复制](https://cloud.tencent.com/document/product/436/10881) · [COS 生命周期](https://cloud.tencent.com/document/product/436/17029)
 
-| 函数                    | 适配器                        | COS 权限范围                                                                                                                                                                   |
-| ----------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `precision_business`    | `createCosUploadStorage`      | staging 的 `PostObject`、`HeadObject` 和复制源 `GetObject`。sealed 的 `HeadObject` 和复制目标 `PutObject`，要求 `cos:x-cos-forbid-overwrite` 为 `true`。                       |
-| `precision_maintenance` | `createCosMaintenanceStorage` | 三个媒体前缀内的单对象 `DeleteObject`。桶级 `GetBucket` 的 `cos:prefix` 限定为 `community-media%2Fstaging%2F`、`community-media%2Fsealed%2F`、`community-media%2Fderived%2F`。 |
+| 函数                    | 适配器                        | COS 权限范围                                                                                                                                                                                                              |
+| ----------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `precision_business`    | `createCosUploadStorage`      | staging 的 `PostObject`、`HeadObject` 和复制源 `GetObject`。sealed 的 `HeadObject` 和复制目标 `PutObject`，要求 `cos:x-cos-forbid-overwrite` 为 `true`。                                                                  |
+| `precision_maintenance` | `createCosMaintenanceStorage` | 三个媒体前缀内的单对象 `DeleteObject`。桶级 `GetBucket` 的 `cos:prefix` 限定为 `community-media%2Fstaging%2F`、`community-media%2Fsealed%2F`、`community-media%2Fderived%2F`。                                            |
 | `precision_maintenance` | `createCosDerivationStorage`  | sealed 的 `GetObject`，`community-media/derived/*/full` 和 `community-media/derived/*/thumb` 的 `HeadObject` 与 `PutObject`。派生 `PutObject` 要求 `cos:x-cos-forbid-overwrite` 为 `true`、`cos:x-cos-acl` 为 `private`。 |
-| `precision_maintenance` | `createCosReviewReader`       | 审核专用临时角色凭证仅具净化大图（`community-media/derived/*/full`）的 `GetObject`。                                                                                           |
-| `precision_media_http`  | `createCosImageReader`        | 独立 CAM 凭据仅具 `community-media/derived/*` 的 `GetObject`。                                                                                                                 |
+| `precision_maintenance` | `createCosReviewReader`       | 审核专用临时角色凭证仅具净化大图（`community-media/derived/*/full`）的 `GetObject`。                                                                                                                                      |
+| `precision_media_http`  | `createCosImageReader`        | 独立 CAM 凭据仅具 `community-media/derived/*` 的 `GetObject`。                                                                                                                                                            |
 
 应用策略时使用具体桶的资源 ARN，保留 HTTPS 约束。运行角色的权限限于表中的对象和桶操作。为 staging 的 `PostObject` 明确拒绝公共 ACL 和带非空 `x-cos-grant-*` 的写入，防止附加表单字段改变权限。 [COS CAM 支持的动作](https://cloud.tencent.com/document/product/598/69901) · [COS 条件键](https://cloud.tencent.com/document/product/436/71307)
 
