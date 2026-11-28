@@ -1,0 +1,125 @@
+import type { CloudErrorCode, CloudFailureV1, CloudIssueV1, IdentityDataByOperation, IdentityOperation, IdentityResponseV1 } from '../../../../shared/cloud/index.ts'
+import type { IdentityPort, IdentityResult, TrustedIdentityContext } from '../../../modules/identity/index.ts'
+import { randomUUID } from 'node:crypto'
+import { parseRequest } from './request.ts'
+
+export interface BusinessHandlerOptions {
+  appId: string
+  environmentId: string
+  allowDevTools?: boolean
+  readWechatContext: () => unknown
+  identity: IdentityPort
+  now?: () => number
+}
+
+export type BusinessHandler = (event: unknown) => Promise<IdentityResponseV1>
+
+interface WechatContext {
+  APPID?: unknown
+  ENV?: unknown
+  SOURCE?: unknown
+  OPENID?: unknown
+}
+
+type IdentityRoutes = {
+  [Op in IdentityOperation]: (context: TrustedIdentityContext, sessionToken?: string) => Promise<IdentityResult<IdentityDataByOperation[Op]>>
+}
+
+export function createBusinessHandler({
+  appId,
+  environmentId,
+  allowDevTools = false,
+  readWechatContext,
+  identity,
+  now = Date.now,
+}: BusinessHandlerOptions): BusinessHandler {
+  if (!appId || appId.trim() !== appId || !environmentId || environmentId.trim() !== environmentId) {
+    throw new Error('业务入口需要配置应用和云环境')
+  }
+
+  function verifyContext(value: unknown): TrustedIdentityContext | null {
+    if (!value || typeof value !== 'object' || !['APPID', 'ENV', 'SOURCE'].every(key => Object.hasOwn(value, key))) {
+      return null
+    }
+    const { APPID, ENV, SOURCE, OPENID } = value as WechatContext
+    if (APPID !== appId || ENV !== environmentId) {
+      return null
+    }
+    if (SOURCE !== 'wx_client' && !(allowDevTools === true && SOURCE === 'wx_devtools')) {
+      return null
+    }
+    const openId = Object.hasOwn(value, 'OPENID') && typeof OPENID === 'string' && OPENID.trim() === OPENID && OPENID.length > 0 ? OPENID : null
+    return { appId, environmentId, openId }
+  }
+
+  const routes: IdentityRoutes = {
+    'identity.open': async function (context) {
+      const result = await identity.open(context)
+      if (!result.ok) {
+        return result
+      }
+      const { sessionToken, expiresAtMs, nickname, canModerate } = result.data
+      return { ok: true, data: { sessionToken, expiresAtMs, nickname, canModerate } }
+    },
+    'identity.session': async function (context, sessionToken) {
+      const result = await identity.authenticate(context, sessionToken)
+      if (!result.ok) {
+        return result
+      }
+      const { expiresAtMs, nickname, canModerate } = result.data
+      return { ok: true, data: { expiresAtMs, nickname, canModerate } }
+    },
+    'identity.close': async function (context, sessionToken) {
+      const result = await identity.close(context, sessionToken)
+      return result.ok ? { ok: true, data: { closed: true } } : result
+    },
+  }
+
+  function hasRoute(op: string): op is IdentityOperation {
+    return Object.hasOwn(routes, op)
+  }
+
+  return async (event) => {
+    const requestId = randomUUID()
+    let serverTimeMs: number | undefined
+    function failure(code: CloudErrorCode, issue?: CloudIssueV1): CloudFailureV1 {
+      const error: CloudFailureV1['error'] = { code, retryable: code === 'UNAVAILABLE' }
+      if (issue) {
+        error.issues = [issue]
+      }
+      return { ok: false, error, requestId, serverTimeMs: serverTimeMs ?? Date.now() }
+    }
+
+    try {
+      const startedAtMs = now()
+      if (!Number.isSafeInteger(startedAtMs)) {
+        return failure('UNAVAILABLE')
+      }
+      serverTimeMs = startedAtMs
+      const context = verifyContext(await readWechatContext())
+      if (!context) {
+        return failure('FORBIDDEN')
+      }
+
+      const decoded = parseRequest(event)
+      if (!decoded.ok) {
+        return failure(decoded.code, decoded.issue)
+      }
+      const { op, input, sessionToken } = decoded.request
+      if (!hasRoute(op)) {
+        return failure('BAD_REQUEST', { field: 'op', reason: 'unsupported_operation' })
+      }
+      if (Reflect.ownKeys(input).length !== 0) {
+        return failure('BAD_REQUEST', { field: 'input', reason: 'unknown_field' })
+      }
+
+      const result = await routes[op](context, sessionToken)
+      return result.ok
+        ? { ok: true, data: result.data, requestId, serverTimeMs }
+        : failure(result.code)
+    }
+    catch {
+      return failure('UNAVAILABLE')
+    }
+  }
+}
