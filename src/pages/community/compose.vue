@@ -1,13 +1,20 @@
 <script setup lang="ts">
+import type { TextareaEvent } from '../../features/community-hashtags/compose-body'
+import type { BodyTopicTrigger, DraftTopicSelection } from '../../features/community-hashtags/index'
 import type { CommunityCategory } from '../../features/community/index'
 import type { IdentityPrompt } from '../../features/identity/index'
-import { computed, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
+import { computed, nextTick, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
 import BottomActionBar from '../../components/BottomActionBar.vue'
 import { authorStateLabels, isReviewFailure } from '../../features/community-author/contracts'
-import { authorAccount, createAuthorDraft, createAuthorDraftSubmission, prepareAuthorDraft } from '../../features/community-author/draft'
+import { authorAccount, createAuthorDraft, createAuthorDraftSubmission, describeDraftTopicIssue, prepareAuthorDraft } from '../../features/community-author/draft'
 import { authorDrafts, communityAuthor } from '../../features/community-author/runtime'
+import { createComposeBodyInput } from '../../features/community-hashtags/compose-body'
+import ComposeTopicPicker from '../../features/community-hashtags/ComposeTopicPicker.vue'
+import { addDraftTopic, maxDraftTopics, prefillDraftTopic, removeDraftTopic, setPrimaryDraftTopic } from '../../features/community-hashtags/index'
+import { resolveTopicComposePrefill } from '../../features/community-hashtags/public-runtime'
+import { topicIdFromRoute } from '../../features/community-hashtags/topic-routing'
 import { categoryLabels } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityConfirmation } from '../../features/community/runtime'
@@ -32,13 +39,44 @@ const navigating = ref(false)
 const account = ref<string>()
 const continuation = ref<'none' | 'loading' | 'ready' | 'missing'>('none')
 const recovering = computed(() => !!current.value.attempt)
-const readOnly = computed(() => continuation.value !== 'none'
-  && (continuation.value !== 'ready' || current.value.owner !== account.value))
+const otherAccount = computed(() => !!account.value && !!current.value.owner && current.value.owner !== account.value)
+const readOnly = computed(() => otherAccount.value || (continuation.value !== 'none'
+  && (continuation.value !== 'ready' || current.value.owner !== account.value)))
 const result = computed(() => current.value.owner === account.value && !isReviewFailure(current.value.post)
   ? current.value.post
   : undefined)
+const topics = computed(() => current.value.topics ?? [])
+const topicRows = computed(() => topics.value.map((topic, index) => ({
+  ...topic,
+  primary: index === 0,
+  issue: describeDraftTopicIssue(current.value, topic),
+})))
+const topicsFull = computed(() => topics.value.length >= maxDraftTopics)
+const topicLimitMessage = '已选满 5 个，移除后可以继续添加。'
+const topicCountLabel = computed(() => `${topics.value.length} / ${maxDraftTopics}`)
+const topicAddLabel = computed(() => topics.value.length ? '＋ 继续关联' : '＃ 关联话题')
+const pickerOpen = ref(false)
+const pickerQuery = ref('')
+const pickerFromBody = ref(false)
+const managingTopicIndex = ref<number>()
+const managingTopic = computed(() => managingTopicIndex.value === undefined ? undefined : topicRows.value[managingTopicIndex.value])
+const managingTopicOpen = computed(() => !!managingTopic.value)
+const managingTopicTitle = computed(() => managingTopic.value ? `#${managingTopic.value.displayName}` : '')
+const canSetPrimary = computed(() => managingTopic.value?.primary === false)
+const prefillState = ref<'idle' | 'loading' | 'error'>('idle')
+const prefillPending = computed(() => prefillState.value === 'loading')
+const prefillFailed = computed(() => prefillState.value === 'error')
+const editLocked = computed(() => recovering.value || busy.value || confirmationOpen.value || readOnly.value || !!result.value)
+const formLocked = computed(() => editLocked.value || pickerOpen.value || managingTopicOpen.value)
+const topicsLocked = computed(() => formLocked.value || prefillPending.value)
+const publishDisabled = computed(() => busy.value || pickerOpen.value || managingTopicOpen.value || prefillPending.value)
+const bodyEventsAllowed = computed(() => !editLocked.value && !managingTopicOpen.value && (!pickerOpen.value || pickerFromBody.value))
+const bodyFocused = ref(false)
+const bodyCursor = ref(-1)
+const bodyInput = createComposeBodyInput()
 
 let requested: { postId: string, revision: number } | undefined
+let prefillTopicId: string | undefined
 let mayResume = true
 let unloaded = false
 const viewer = bindCommunityOwnership(identity, (token) => {
@@ -51,6 +89,11 @@ const confirmation = createCommunityConfirmation((state) => {
 })
 const submission = createAuthorDraftSubmission({ identity, author: communityAuthor, confirmation, retain: authorDrafts.retain })
 
+function restoreDraft(saved: typeof current.value) {
+  current.value = saved
+  bodyInput.reset(saved.text.body)
+}
+
 async function resume() {
   const session = await identity.refreshSession()
   if (unloaded || !mayResume) {
@@ -61,19 +104,54 @@ async function resume() {
     const saved = authorDrafts.forPost(owner, requested.postId, requested.revision)
     continuation.value = saved ? 'ready' : 'missing'
     if (saved) {
-      current.value = saved
+      restoreDraft(saved)
     }
   }
-  else if (current.value.text.category === '' && !current.value.text.title && !current.value.text.body) {
-    current.value = authorDrafts.unresolved(owner) ?? current.value
+  else if (!prefillTopicId && current.value.text.category === '' && !current.value.text.title && !current.value.text.body) {
+    const saved = authorDrafts.unresolved(owner)
+    if (saved) {
+      restoreDraft(saved)
+    }
   }
   mayResume = false
+}
+
+async function prefill() {
+  if (!prefillTopicId || prefillPending.value) {
+    return
+  }
+  if (topicsFull.value) {
+    wx.showToast({ title: topicLimitMessage, icon: 'none' })
+    return
+  }
+  prefillState.value = 'loading'
+  try {
+    const topic = await resolveTopicComposePrefill({ topicId: prefillTopicId })
+    if (unloaded) {
+      return
+    }
+    if (topic) {
+      current.value.topics = prefillDraftTopic(topics.value, topic).topics
+    }
+    prefillState.value = 'idle'
+  }
+  catch {
+    if (!unloaded) {
+      prefillState.value = 'error'
+    }
+  }
 }
 
 onLoad((options) => {
   if (options?.postId) {
     requested = { postId: options.postId, revision: Number(options.revision) }
     continuation.value = 'loading'
+  }
+  else {
+    prefillTopicId = topicIdFromRoute(options)
+    if (prefillTopicId) {
+      void prefill()
+    }
   }
 })
 onShow(() => {
@@ -91,8 +169,8 @@ onUnload(() => {
   viewer.dispose()
 })
 
-function edit(field: 'category' | 'title' | 'body', value: string) {
-  if (recovering.value || busy.value || confirmationOpen.value || readOnly.value) {
+function edit(field: 'category' | 'title', value: string) {
+  if (formLocked.value) {
     return
   }
   mayResume = false
@@ -105,8 +183,129 @@ function edit(field: 'category' | 'title' | 'body', value: string) {
   error.value = ''
 }
 
+function openTopicPicker(trigger?: BodyTopicTrigger) {
+  if (topicsLocked.value || topicsFull.value) {
+    if (trigger) {
+      bodyInput.finish('cancel')
+    }
+    if (topicsFull.value) {
+      wx.showToast({ title: topicLimitMessage, icon: 'none' })
+    }
+    return
+  }
+  mayResume = false
+  bodyFocused.value = false
+  pickerQuery.value = trigger?.query ?? ''
+  pickerFromBody.value = !!trigger
+  pickerOpen.value = true
+  syncTabBar(true)
+}
+
+function updateBody(update: ReturnType<typeof bodyInput.input>) {
+  if (!update) {
+    return
+  }
+  mayResume = false
+  draft.value.body = update.body
+  error.value = ''
+  if (update.trigger) {
+    if (pickerOpen.value) {
+      pickerQuery.value = update.trigger.query
+    }
+    else {
+      openTopicPicker(update.trigger)
+    }
+  }
+}
+
+function onBodyInput(event: TextareaEvent) {
+  if (bodyEventsAllowed.value) {
+    mayResume = false
+    updateBody(bodyInput.input(event.detail))
+  }
+}
+
+function onBodyCompositionStart() {
+  if (bodyEventsAllowed.value) {
+    mayResume = false
+    bodyInput.compositionStart()
+  }
+}
+
+function onBodyCompositionEnd(event: TextareaEvent) {
+  if (!editLocked.value) {
+    updateBody(bodyInput.compositionEnd(event.detail, bodyEventsAllowed.value))
+  }
+}
+
+function onBodyFocus() {
+  bodyFocused.value = !formLocked.value
+}
+
+function onBodyBlur(event: TextareaEvent) {
+  bodyFocused.value = false
+  if (!editLocked.value) {
+    updateBody(bodyInput.blur(event.detail))
+  }
+}
+
+async function closeTopicPicker(decision: 'select' | 'cancel') {
+  if (!pickerOpen.value) {
+    return
+  }
+  const snapshot = bodyInput.finish(decision)
+  if (snapshot) {
+    draft.value.body = snapshot.body
+    bodyCursor.value = snapshot.cursor ?? -1
+  }
+  pickerOpen.value = false
+  pickerFromBody.value = false
+  syncTabBar()
+  await nextTick()
+  if (snapshot && !unloaded && !formLocked.value) {
+    bodyFocused.value = true
+  }
+}
+
+function selectTopic(selection: DraftTopicSelection) {
+  if (!pickerOpen.value || editLocked.value) {
+    return
+  }
+  const added = addDraftTopic(topics.value, selection)
+  if (added.status === 'limit' || added.status === 'invalid') {
+    wx.showToast({ title: added.status === 'limit' ? topicLimitMessage : '无法关联这个话题', icon: 'none' })
+    return
+  }
+  current.value.topics = added.topics
+  error.value = ''
+  void closeTopicPicker('select')
+}
+
+function openTopicActions(index: number) {
+  if (!topicsLocked.value && topicRows.value[index]) {
+    managingTopicIndex.value = index
+    syncTabBar(true)
+  }
+}
+
+function closeTopicActions() {
+  managingTopicIndex.value = undefined
+  syncTabBar()
+}
+
+function editTopic(action: 'primary' | 'remove') {
+  const index = managingTopicIndex.value
+  if (index === undefined || editLocked.value) {
+    return
+  }
+  mayResume = false
+  current.value.topics = action === 'primary' ? setPrimaryDraftTopic(topics.value, index) : removeDraftTopic(topics.value, index)
+  error.value = ''
+  closeTopicActions()
+}
+
 function prepare() {
-  if (busy.value || confirmationOpen.value || result.value || readOnly.value) {
+  if (publishDisabled.value || confirmationOpen.value || result.value || readOnly.value) {
     return
   }
   mayResume = false
@@ -179,6 +378,14 @@ async function openMine() {
 }
 
 async function back() {
+  if (pickerOpen.value) {
+    await closeTopicPicker('cancel')
+    return
+  }
+  if (managingTopicOpen.value) {
+    closeTopicActions()
+    return
+  }
   if (!busy.value) {
     try {
       await goBack('community')
@@ -216,7 +423,7 @@ async function back() {
             class="compose-form__category"
             :class="{ 'compose-form__category--selected': draft.category === category }"
             :aria-pressed="draft.category === category"
-            :disabled="recovering || confirmationOpen"
+            :disabled="formLocked"
             @tap="edit('category', category)"
           >
             {{ categoryLabels[category] }}
@@ -230,7 +437,7 @@ async function back() {
           placeholder="填写帖子标题"
           :value="draft.title"
           :maxlength="-1"
-          :disabled="recovering || confirmationOpen"
+          :disabled="formLocked"
           @input="edit('title', $event.detail.value)"
         >
         <text class="compose-form__hint">最多 {{ textLimits.title }} 字</text>
@@ -242,11 +449,53 @@ async function back() {
           placeholder="分享你的网络体验或宽带套餐"
           :value="draft.body"
           :maxlength="-1"
-          :disabled="recovering || confirmationOpen"
+          :disabled="formLocked"
+          :focus="bodyFocused"
+          :cursor="bodyCursor"
+          :selection-start="bodyCursor"
+          :selection-end="bodyCursor"
           :show-confirm-bar="false"
-          @input="edit('body', $event.detail.value)"
+          @focus="onBodyFocus"
+          @blur="onBodyBlur"
+          @input="onBodyInput"
+          @compositionstart="onBodyCompositionStart"
+          @compositionend="onBodyCompositionEnd"
         />
         <text class="compose-form__hint">最多 {{ textLimits.post }} 字</text>
+
+        <view class="compose-topics">
+          <view class="compose-topics__header">
+            <text class="compose-form__label">话题</text>
+            <text class="compose-topics__count">{{ topicCountLabel }}</text>
+          </view>
+          <view class="compose-topics__list">
+            <view v-for="(topic, index) in topicRows" :key="topic.normalizedName" class="compose-topics__item">
+              <button
+                class="compose-topics__chip"
+                :class="{ 'compose-topics__chip--primary': topic.primary, 'compose-topics__chip--issue': topic.issue }"
+                :disabled="topicsLocked"
+                @tap="openTopicActions(index)"
+              >
+                <text class="compose-topics__name">#{{ topic.displayName }}</text>
+                <text v-if="topic.primary" class="compose-topics__primary">主</text>
+              </button>
+              <text v-if="topic.issue" class="compose-topics__issue" role="alert">{{ topic.issue }}</text>
+            </view>
+            <button v-if="!topicsFull" class="compose-topics__add" :disabled="topicsLocked" @tap="openTopicPicker()">
+              {{ topicAddLabel }}
+            </button>
+          </view>
+          <text v-if="topicsFull" class="compose-topics__count">{{ topicLimitMessage }}</text>
+          <text v-else class="compose-topics__count">也可在正文中输入 #</text>
+          <text v-if="prefillPending" class="compose-topics__count">正在获取话题…</text>
+          <view v-if="prefillFailed" class="compose-topics__notice">
+            <text class="compose-topics__issue" role="alert">暂时无法预填话题。</text>
+            <button class="community-more compose-topics__retry" :disabled="formLocked" @tap="prefill">
+              重试
+            </button>
+          </view>
+        </view>
+
         <text v-if="error && !confirmationOpen" class="compose-form__error" role="alert">{{ error }}</text>
       </view>
     </scroll-view>
@@ -255,10 +504,33 @@ async function back() {
       <button v-if="result" class="community-primary compose-action" :disabled="navigating" @tap="openResult">
         查看帖子
       </button>
-      <button v-else class="community-primary compose-action" :disabled="busy" @tap="prepare">
+      <button v-else class="community-primary compose-action" :disabled="publishDisabled" @tap="prepare">
         {{ recovering ? '确认提交状态' : current.post ? '重新提交' : '发布帖子' }}
       </button>
     </BottomActionBar>
+
+    <ComposeTopicPicker
+      v-if="pickerOpen"
+      :initial-query="pickerQuery"
+      :focus-search="pickerFromBody"
+      :bottom-inset="layout.bottomInset"
+      @close="closeTopicPicker('cancel')"
+      @select="selectTopic"
+    />
+    <ActionOverlay
+      :open="managingTopicOpen"
+      kind="sheet"
+      :title="managingTopicTitle"
+      :bottom-inset="layout.bottomInset"
+      @close="closeTopicActions"
+    >
+      <button v-if="canSetPrimary" class="community-primary compose-topics__manage" @tap="editTopic('primary')">
+        设为主话题
+      </button>
+      <button class="community-more compose-topics__manage compose-topics__remove" @tap="editTopic('remove')">
+        移除关联
+      </button>
+    </ActionOverlay>
 
     <ActionOverlay
       :open="confirmationOpen && !readOnly"
@@ -278,6 +550,12 @@ async function back() {
         <text class="compose-form__hint">{{ draft.category ? categoryLabels[draft.category] : '' }}</text>
         <text class="compose-preview__title">{{ draft.title }}</text>
         <text class="compose-preview__body">{{ draft.body }}</text>
+        <view class="compose-preview__topics">
+          <view v-for="topic in topicRows" :key="topic.normalizedName">
+            <text>#{{ topic.displayName }}</text>
+            <text v-if="topic.issue" class="compose-topics__issue" role="alert">{{ topic.issue }}</text>
+          </view>
+        </view>
       </view>
       <text v-if="error" class="compose-form__error" role="alert">{{ error }}</text>
     </ActionOverlay>
@@ -377,6 +655,98 @@ async function back() {
   border-radius: 8px;
 }
 
+.compose-topics {
+  padding: 12px;
+  background: var(--ps-color-panel);
+  border-radius: 12px;
+}
+
+.compose-topics__header,
+.compose-topics__notice {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.compose-topics__list,
+.compose-preview__topics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.compose-topics__list {
+  margin: 8px 0;
+}
+
+.compose-topics__item {
+  max-width: 100%;
+}
+
+.compose-topics__chip,
+.compose-topics__add {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 10px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ps-color-accent);
+  text-align: left;
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 10px;
+}
+
+.compose-topics__chip::after,
+.compose-topics__add::after {
+  border: 0;
+}
+
+.compose-topics__chip--primary {
+  background: var(--ps-color-accent-soft);
+  border-color: var(--ps-color-accent);
+}
+
+.compose-topics__chip--issue {
+  border-color: var(--ps-color-alert);
+}
+
+.compose-topics__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.compose-topics__primary {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.compose-topics__count,
+.compose-topics__issue {
+  display: block;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ps-color-muted);
+}
+
+.compose-topics__issue,
+.compose-topics__remove {
+  color: var(--ps-color-alert);
+}
+
+.compose-topics__manage {
+  width: 100%;
+}
+
+.compose-topics__retry {
+  margin: 0;
+}
+
 .compose-preview {
   padding: 12px;
   color: var(--ps-color-text);
@@ -392,6 +762,11 @@ async function back() {
 .compose-preview__body {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.compose-preview__topics {
+  color: var(--ps-color-accent);
+  overflow-wrap: anywhere;
 }
 
 .compose-preview__body {

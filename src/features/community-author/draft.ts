@@ -1,9 +1,12 @@
 import type { AuthorDraftPost, AuthorPostDetail } from '../../../shared/cloud/community-author.ts'
 import type { CommunityInputByOperation } from '../../../shared/cloud/community.ts'
+import type { CloudIssueV1 } from '../../../shared/cloud/index.ts'
+import type { DraftTopic, DraftTopics, TopicSubmission } from '../community-hashtags/draft-topics.ts'
 import type { TextPostDraft } from '../community/text-draft.ts'
 import type { createCommunityWriter } from '../community/write.ts'
 import type { createIdentityClient } from '../identity/index.ts'
 import type { createCommunityAuthorClient } from './client.ts'
+import { toTopicSubmissions } from '../community-hashtags/draft-topics.ts'
 import { validatePostDraft } from '../community/text-draft.ts'
 import { communityCommand, newCommunityId } from '../community/write.ts'
 import { describeAuthorReadError } from './client.ts'
@@ -15,15 +18,45 @@ type Command = ReturnType<typeof communityCommand<'community.submitPost'>>
 interface DraftAttempt {
   command: Command
   outcome: 'uncertain' | 'reviewFailure' | 'conflict' | 'expired'
+  issues?: readonly CloudIssueV1[]
+}
+
+interface DraftTopicIssue {
+  topic: TopicSubmission
+  reason: string
 }
 
 export interface AuthorDraft {
   readonly draftId: string
   readonly text: TextPostDraft
+  topics?: DraftTopics
+  topicIssues?: readonly DraftTopicIssue[]
   owner?: string
   post?: AuthorDraftPost
   attempt?: DraftAttempt
   rejectedInput?: Input
+  rejectedTopics?: readonly TopicSubmission[]
+}
+
+function matchesTopic(topic: DraftTopic, submitted: TopicSubmission): boolean {
+  return 'topicId' in submitted ? topic.topicId === submitted.topicId : topic.topicId === undefined && topic.displayName === submitted.name
+}
+
+function toDraftTopicIssues(issues: readonly CloudIssueV1[], topics: readonly TopicSubmission[]): DraftTopicIssue[] {
+  return issues.flatMap(({ field, index, reason }) => {
+    const topic = field === 'topics' && index !== undefined ? topics[index] : undefined
+    return topic ? [{ topic, reason }] : []
+  })
+}
+
+export function describeDraftTopicIssue(draft: AuthorDraft, topic: DraftTopic): string {
+  const issue = draft.topicIssues?.find(({ topic: submitted }) => matchesTopic(topic, submitted))
+  switch (issue?.reason) {
+    case 'rejected': return '名称未通过审核，请移除或更换。'
+    case 'unavailable': return '暂时无法审核，请稍后重试。'
+    case undefined: return ''
+    default: return '话题不可用，请移除或更换。'
+  }
 }
 
 type Identity = ReturnType<typeof createIdentityClient>
@@ -68,7 +101,7 @@ export function createAuthorDrafts() {
 
 export function canContinueTextPost(detail: AuthorPostDetail): boolean {
   return (detail.state === 'rejected' || detail.state === 'reviewUnavailable')
-    && detail.imageIds.length === 0 && detail.topics.length === 0 && !detail.attachment
+    && detail.imageIds.length === 0 && !detail.attachment
 }
 
 export function prepareAuthorDraft(draft: AuthorDraft): { input: Input } | { error: string } {
@@ -79,13 +112,16 @@ export function prepareAuthorDraft(draft: AuthorDraft): { input: Input } | { err
   if ('error' in validation) {
     return validation
   }
-  const { input } = validation
   const { post, rejectedInput } = draft
+  const input = { ...validation.input, topics: toTopicSubmissions(draft.topics ?? []) }
   if (post && !isReviewFailure(post)) {
     return { error: `帖子${authorStateLabels[post.state]}。` }
   }
   if (post?.state === 'rejected' && rejectedInput?.title === input.title && rejectedInput.body === input.body) {
-    return { error: '请先修改未通过审核的内容。' }
+    const rejectedTopicChanged = draft.rejectedTopics?.some(topic => !draft.topics?.some(selected => matchesTopic(selected, topic)))
+    if (!rejectedTopicChanged) {
+      return { error: '请先修改未通过审核的内容。' }
+    }
   }
   return { input: post ? { ...input, postId: post.postId, expectedRevision: post.revision } : input }
 }
@@ -104,17 +140,22 @@ export function createAuthorDraftSubmission({
   now = Date.now,
 }: {
   identity: Identity
-  author: Pick<ReturnType<typeof createCommunityAuthorClient>, 'draftStatus'>
+  author: Pick<ReturnType<typeof createCommunityAuthorClient>, 'draftStatus' | 'myPost'>
   confirmation: Pick<Confirmation, 'confirm'>
   retain: (draft: AuthorDraft) => void
   now?: () => number
 }) {
   let busy = false
 
-  function record(draft: AuthorDraft, command: Command, post: AuthorDraftPost) {
+  function record(draft: AuthorDraft, command: Command, post: AuthorDraftPost, issues: readonly CloudIssueV1[] = [], topics = command.input.topics ?? []) {
+    const topicIssues = toDraftTopicIssues(issues, topics)
     draft.post = post
     draft.attempt = undefined
+    draft.topicIssues = topicIssues
     draft.rejectedInput = post.state === 'rejected' ? command.input : undefined
+    draft.rejectedTopics = post.state === 'rejected' && topicIssues.length === issues.length
+      ? topicIssues.filter(issue => issue.reason === 'rejected').map(issue => issue.topic)
+      : undefined
     return isReviewFailure(post) ? reviewMessage(post.state) : ''
   }
 
@@ -127,7 +168,17 @@ export function createAuthorDraftSubmission({
         return { message: accountMessage }
       }
       if (post && (postId === undefined || post.postId === postId) && post.revision > expectedRevision) {
-        return { message: record(draft, command, post) }
+        if (isReviewFailure(post) && command.input.topics?.length && attempt.issues === undefined) {
+          const detail = await author.myPost(post.postId, token)
+          if (identity.currentCredential()?.sessionToken !== token || authorAccount(identity) !== draft.owner) {
+            return { message: accountMessage }
+          }
+          if (detail.revision !== post.revision || !('issues' in detail) || detail.state !== post.state) {
+            return { message: unknownMessage }
+          }
+          return { message: record(draft, command, post, detail.issues, detail.topics) }
+        }
+        return { message: record(draft, command, post, attempt.issues) }
       }
       const unchanged = postId === undefined
         ? post === null
@@ -210,9 +261,14 @@ export function createAuthorDraftSubmission({
       }
 
       const code = result.error?.code
+      const issues = result.error?.issues ?? []
       const reviewFailed = code === 'CONTENT_REJECTED' || code === 'REVIEW_UNAVAILABLE'
       if (reviewFailed || code === 'CONFLICT' || code === 'NOT_FOUND' || code === 'REQUEST_EXPIRED') {
-        const pending: DraftAttempt = { command, outcome: reviewFailed ? 'reviewFailure' : code === 'REQUEST_EXPIRED' ? 'expired' : 'conflict' }
+        const outcome = reviewFailed ? 'reviewFailure' : code === 'REQUEST_EXPIRED' ? 'expired' : 'conflict'
+        const pending: DraftAttempt = { command, outcome, ...(reviewFailed ? { issues } : {}) }
+        if (reviewFailed) {
+          draft.topicIssues = toDraftTopicIssues(issues, command.input.topics ?? [])
+        }
         draft.attempt = pending
         const recovered = await recover(draft, pending, writeToken)
         if (reviewFailed) {
@@ -225,6 +281,7 @@ export function createAuthorDraftSubmission({
         return 'message' in recovered ? recovered.message : unknownMessage
       }
       draft.attempt = undefined
+      draft.topicIssues = toDraftTopicIssues(issues, command.input.topics ?? [])
       return result.message
     }
     finally {

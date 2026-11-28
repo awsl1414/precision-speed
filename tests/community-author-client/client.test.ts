@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { createBusinessHandler } from '../../server/adapters/cloudbase/business/index.ts'
 import { AuthorServiceUnavailable, createCommunityAuthorClient } from '../../src/features/community-author/client.ts'
 import { authorAccount, createAuthorDraft, createAuthorDrafts, createAuthorDraftSubmission, prepareAuthorDraft } from '../../src/features/community-author/draft.ts'
+import { addDraftTopic } from '../../src/features/community-hashtags/draft-topics.ts'
 import { createCommunityWriter } from '../../src/features/community/write.ts'
 import { createIdentityClient } from '../../src/features/identity/index.ts'
 import { createWechatCloud } from '../../src/platform/wechat/cloud.ts'
@@ -100,6 +101,22 @@ test('确认前不发写请求，登录后回到同一草稿并再次确认才�
   })
   assert.equal(f.draft.post?.state, 'published')
   assert.equal(f.draft.post.revision, 1)
+})
+
+test('旧部署拒绝非空话题时保留草稿，不会静默剥离话题并发布', async () => {
+  const f = fixture()
+  await f.switchAccount(accountA)
+  f.draft.topics = addDraftTopic([], { name: '晚高峰掉速' }).topics
+  assert.match(await f.submit(), /暂未开放话题发布/)
+  assert.deepEqual(f.operations(), ['community.submitPost'])
+  assert.deepEqual(f.writes()[0].input, { draftId: f.draft.draftId, category: 'networkExperience', title: '网络记录', body: '晚高峰测速', imageIds: [], topics: [{ name: '晚高峰掉速' }] })
+  assert.equal(f.draft.topics.length, 1)
+  assert.equal(f.draft.attempt, undefined)
+
+  f.draft.topics = []
+  assert.equal(await f.submit(), '')
+  assert.deepEqual(f.writes()[1].input, { ...f.writes()[0].input, topics: [] })
+  assert.notEqual(f.writes()[1].mutation?.requestId, f.writes()[0].mutation?.requestId)
 })
 
 test('已写入但回包丢失时从同一草稿恢复状态，无需再写', async () => {

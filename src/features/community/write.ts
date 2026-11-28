@@ -58,14 +58,18 @@ export function communityCommand<Op extends Operation>(op: Op, input: CommunityI
 
 export function describeWriteError(error: WriteFailure, op: Operation): string {
   const body = op === 'community.createReply' ? '回复正文' : '正文'
-  const labels: Record<string, string> = { category: '分类', title: '标题', body }
+  const labels: Record<string, string> = { category: '分类', title: '标题', body, topics: '话题' }
   const fields = (error.issues ?? [])
     .map(issue => labels[issue.field])
     .filter(field => typeof field === 'string')
     .join('、')
 
   switch (error.code) {
-    case 'BAD_REQUEST': return fields ? `请检查${fields}的填写内容。` : '提交内容有误，请检查后重试。'
+    case 'BAD_REQUEST':
+      if (op === 'community.submitPost' && error.issues?.some(issue => issue.field === 'topics' && issue.reason === 'unsupported')) {
+        return '当前服务暂未开放话题发布。可以保留草稿稍后再试，或移除话题后发布。'
+      }
+      return fields ? `请检查${fields}的填写内容。` : '提交内容有误，请检查后重试。'
     case 'CONTENT_REJECTED': return `${fields || '内容'}未通过审核，请修改后重新确认。`
     case 'REVIEW_UNAVAILABLE': return `${fields || '内容'}暂时无法审核，已保留草稿。请稍后重试。`
     case 'AUTH_REQUIRED': return '登录已失效。请再次确认并重新登录。'
