@@ -152,10 +152,10 @@ export function createWechatNetwork(getHost: () => NetworkHost, verifyCellularSi
     if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0) {
       return null
     }
-    if (platform === 'ios' && strength <= 1) {
-      return { value: Math.round(strength * 100), unit: '%' }
+    if (platform === 'ios') {
+      return strength > 0 && strength <= 1 ? { value: strength * 100, unit: '%' } : null
     }
-    return platform === 'android' && strength <= 100 ? { value: Math.round(strength), unit: '%' } : null
+    return platform === 'android' && strength <= 100 ? { value: strength, unit: '%' } : null
   }
 
   async function readSignal(type: ConnectionType): Promise<SignalStrength | null> {

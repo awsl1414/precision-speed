@@ -310,7 +310,10 @@ export function formatConnectionType(type: ConnectionType): string {
 }
 
 export function formatSignalStrength(signal: SignalStrength): string {
-  return signal.unit === '%' ? `${signal.value}%` : `${signal.value} dBm`
+  if (signal.unit === 'dBm') {
+    return `${signal.value} dBm`
+  }
+  return signal.value > 0 && signal.value < 1 ? '<1%' : `${Math.round(signal.value)}%`
 }
 
 export function formatNetworkSummary(summary: NetworkSummary) {

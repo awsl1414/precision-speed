@@ -2,6 +2,7 @@ import type { ConnectionType } from '../../src/features/speed-test/index.ts'
 import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 用项目指定的 Node 版本运行测试，避免增加测试依赖。
 import { test } from 'node:test'
+import { formatSignalStrength } from '../../src/features/network-info/index.ts'
 import { createWechatNetwork } from '../../src/platform/wechat/network.ts'
 
 type NetworkHost = ReturnType<Parameters<typeof createWechatNetwork>[0]>
@@ -165,7 +166,7 @@ test('老连接的 Wi-Fi 回调晚到时不会覆盖新连接的身份', async (
   stop()
 })
 
-test('按 Android 和 iOS 量程归一 Wi-Fi 百分比，保留有效的零', async () => {
+test('按 Android 和 iOS 量程归一 Wi-Fi 百分比，并降级 iOS 中无法判定来源的零', async () => {
   const { network, setPlatform, setWifiSample } = fixture()
   assert.deepEqual(await network.readSignal('wifi'), { value: 82, unit: '%' })
   setWifiSample(0)
@@ -175,11 +176,34 @@ test('按 Android 和 iOS 量程归一 Wi-Fi 百分比，保留有效的零', as
 
   setPlatform('ios')
   setWifiSample(0.815)
-  assert.deepEqual(await network.readSignal('wifi'), { value: 82, unit: '%' })
+  assert.deepEqual(await network.readSignal('wifi'), { value: 81.5, unit: '%' })
+  setWifiSample(0)
+  assert.equal(await network.readSignal('wifi'), null)
   setWifiSample(82)
   assert.equal(await network.readSignal('wifi'), null)
   setPlatform('devtools')
   assert.equal(await network.readSignal('wifi'), null)
+})
+
+test('Wi-Fi 百分比格式化区分精确零、低于 1% 的正值与常规读数', async () => {
+  const { network, setPlatform, setWifiSample } = fixture()
+  const cases = [
+    { platform: 'android', raw: 0, display: '0%' },
+    { platform: 'android', raw: 0.4, display: '<1%' },
+    { platform: 'android', raw: 1, display: '1%' },
+    { platform: 'android', raw: 82, display: '82%' },
+    { platform: 'ios', raw: 0.004, display: '<1%' },
+    { platform: 'ios', raw: 0.009, display: '<1%' },
+    { platform: 'ios', raw: 0.01, display: '1%' },
+    { platform: 'ios', raw: 0.815, display: '82%' },
+  ]
+  for (const { platform, raw, display } of cases) {
+    setPlatform(platform)
+    setWifiSample(raw)
+    const reading = await network.readSignal('wifi')
+    assert.ok(reading)
+    assert.equal(formatSignalStrength(reading), display)
+  }
 })
 
 test('蜂窝类型和负 dBm 校验独立，未确认的测量值和占位值不显示', async () => {
