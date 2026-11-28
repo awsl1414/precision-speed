@@ -1,88 +1,121 @@
 <script setup lang="ts">
 import type { CommunityCategory } from '../../features/community/index'
-import type { TextPostDraft } from '../../features/community/text-draft'
 import type { IdentityPrompt } from '../../features/identity/index'
-import { onResize, onShow, onUnload, reactive, ref } from 'wevu'
+import { computed, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
 import BottomActionBar from '../../components/BottomActionBar.vue'
+import { authorStateLabels, isReviewFailure } from '../../features/community-author/contracts'
+import { authorAccount, createAuthorDraft, createAuthorDraftSubmission, prepareAuthorDraft } from '../../features/community-author/draft'
+import { authorDrafts, communityAuthor } from '../../features/community-author/runtime'
 import { categoryLabels } from '../../features/community/index'
+import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityConfirmation } from '../../features/community/runtime'
-import { textLimits, validatePostDraft } from '../../features/community/text-draft'
-import { communityCommand, newCommunityId } from '../../features/community/write'
+import { textLimits } from '../../features/community/text-draft'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
-import { goBack, syncTabBar } from '../../platform/wechat/navigation'
+import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
+import { goBack, openPage, syncTabBar } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
 definePageJson({ navigationBarTitleText: '发布帖子', disableScroll: true })
 
 const categories = Object.keys(categoryLabels) as CommunityCategory[]
 const layout = ref(readWindowLayout())
-const draft = reactive<TextPostDraft>({ category: '', title: '', body: '' })
+const { identity } = cloudRuntime
+const current = ref(createAuthorDraft())
+const draft = computed(() => current.value.text)
 const confirmationOpen = ref(false)
 const busy = ref(false)
 const prompt = ref<IdentityPrompt | null>(null)
 const error = ref('')
-const retryOriginal = ref(false)
-const requestExpired = ref(false)
-const rejected = ref(false)
-const publishedId = ref('')
 const navigating = ref(false)
+const account = ref<string>()
+const continuation = ref<'none' | 'loading' | 'ready' | 'missing'>('none')
+const recovering = computed(() => !!current.value.attempt)
+const readOnly = computed(() => continuation.value !== 'none'
+  && (continuation.value !== 'ready' || current.value.owner !== account.value))
+const result = computed(() => current.value.owner === account.value && !isReviewFailure(current.value.post)
+  ? current.value.post
+  : undefined)
 
-let draftId = newCommunityId()
-let command: ReturnType<typeof communityCommand<'community.submitPost'>> | undefined
+let requested: { postId: string, revision: number } | undefined
+let mayResume = true
+let unloaded = false
+const viewer = bindCommunityOwnership(identity, (token) => {
+  account.value = token ? authorAccount(identity) : undefined
+})
+
 const confirmation = createCommunityConfirmation((state) => {
-  busy.value = state.busy
   prompt.value = state.prompt
   syncTabBar(confirmationOpen.value)
 })
+const submission = createAuthorDraftSubmission({ identity, author: communityAuthor, confirmation, retain: authorDrafts.retain })
 
+async function resume() {
+  const session = await identity.refreshSession()
+  if (unloaded || !mayResume) {
+    return
+  }
+  const owner = session.status === 'valid' ? authorAccount(identity) : undefined
+  if (requested) {
+    const saved = authorDrafts.forPost(owner, requested.postId, requested.revision)
+    continuation.value = saved ? 'ready' : 'missing'
+    if (saved) {
+      current.value = saved
+    }
+  }
+  else if (current.value.text.category === '' && !current.value.text.title && !current.value.text.body) {
+    current.value = authorDrafts.unresolved(owner) ?? current.value
+  }
+  mayResume = false
+}
+
+onLoad((options) => {
+  if (options?.postId) {
+    requested = { postId: options.postId, revision: Number(options.revision) }
+    continuation.value = 'loading'
+  }
+})
 onShow(() => {
   layout.value = readWindowLayout()
+  if (mayResume) {
+    void resume()
+  }
 })
 onResize(() => {
   layout.value = readWindowLayout()
 })
-onUnload(confirmation.dispose)
+onUnload(() => {
+  unloaded = true
+  confirmation.dispose()
+  viewer.dispose()
+})
 
-function editCategory(value: CommunityCategory) {
-  if (!retryOriginal.value && !busy.value && !confirmationOpen.value && value !== draft.category) {
-    draft.category = value
-    error.value = ''
+function edit(field: 'category' | 'title' | 'body', value: string) {
+  if (recovering.value || busy.value || confirmationOpen.value || readOnly.value) {
+    return
   }
-}
-
-function editText(field: 'title' | 'body', event: { detail: { value: string } }) {
-  if (!retryOriginal.value && !busy.value && !confirmationOpen.value) {
-    draft[field] = event.detail.value
-    error.value = ''
+  mayResume = false
+  if (field === 'category') {
+    draft.value.category = value as CommunityCategory
   }
+  else {
+    draft.value[field] = value
+  }
+  error.value = ''
 }
 
 function prepare() {
-  if (busy.value || confirmationOpen.value || publishedId.value || requestExpired.value) {
+  if (busy.value || confirmationOpen.value || result.value || readOnly.value) {
     return
   }
-  const result = validatePostDraft(draftId, draft)
-  if ('error' in result) {
-    error.value = result.error
+  mayResume = false
+  const validation = prepareAuthorDraft(current.value)
+  if ('error' in validation) {
+    error.value = validation.error
     return
   }
-  const { category, title, body } = result.input
-  const previous = command?.input
-  if (!previous || previous.category !== category || previous.title !== title || previous.body !== body) {
-    if (rejected.value) {
-      // V1 只返回审核问题。恢复已拒绝版本所需的帖子 ID 和 revision 没有读取端口。
-      draftId = newCommunityId()
-    }
-    rejected.value = false
-    command = communityCommand('community.submitPost', { ...result.input, draftId })
-  }
-  if (rejected.value) {
-    error.value = '请先修改未通过审核的内容。'
-    return
-  }
-  if (!retryOriginal.value) {
+  if (!recovering.value) {
     error.value = ''
   }
   confirmationOpen.value = true
@@ -96,13 +129,15 @@ function closeConfirmation() {
   }
 }
 
-async function openPublished() {
-  if (navigating.value || !publishedId.value) {
+async function openResult() {
+  const post = result.value
+  if (navigating.value || !post) {
     return
   }
   navigating.value = true
   try {
-    await wx.redirectTo({ url: `/pages/community/detail?postId=${encodeURIComponent(publishedId.value)}` })
+    const path = post.state === 'published' ? 'pages/community/detail' : 'pages/community/mine'
+    await wx.redirectTo({ url: `/${path}?postId=${encodeURIComponent(post.postId)}` })
   }
   catch {
     wx.showToast({ title: '暂时无法打开帖子，请重试', icon: 'none' })
@@ -113,26 +148,33 @@ async function openPublished() {
 }
 
 async function publish() {
-  if (!command || !confirmationOpen.value || busy.value || requestExpired.value || rejected.value) {
+  if (!confirmationOpen.value || busy.value || readOnly.value) {
     return
   }
-  const outcome = await confirmation.confirm(command)
-  if (outcome.status === 'saved') {
-    closeConfirmation()
-    publishedId.value = outcome.data.postId
-    wx.showToast({ title: '帖子已发布', icon: 'none' })
-    void openPublished()
-  }
-  if (outcome.status === 'failed') {
-    error.value = outcome.message
-    retryOriginal.value = command.attempt?.uncertain === true
-    const code = outcome.error?.code
-    requestExpired.value = code === 'REQUEST_EXPIRED' || code === 'CONFLICT'
-    rejected.value = code === 'CONTENT_REJECTED'
-    if (code === 'REVIEW_UNAVAILABLE') {
-      draftId = newCommunityId()
-      command = communityCommand('community.submitPost', { ...command.input, draftId })
+  busy.value = true
+  try {
+    const message = await submission.submit(current.value)
+    if (unloaded) {
+      return
     }
+    error.value = message
+  }
+  finally {
+    busy.value = false
+  }
+  if (result.value) {
+    closeConfirmation()
+    wx.showToast({ title: authorStateLabels[result.value.state], icon: 'none' })
+    void openResult()
+  }
+}
+
+async function openMine() {
+  try {
+    await openPage({ path: 'pages/community/mine' })
+  }
+  catch {
+    wx.showToast({ title: '暂无法打开我的发帖，请重试', icon: 'none' })
   }
 }
 
@@ -150,11 +192,20 @@ async function back() {
 
 <template>
   <view class="ps-theme community-page">
-    <AppHeader title="发布帖子" :layout="layout" show-back @back="back" />
+    <AppHeader title="发布帖子" :layout="layout" show-back @back="back">
+      <template #actions>
+        <button v-if="account" class="community-more compose-mine" :disabled="busy" @tap="openMine">
+          我的发帖
+        </button>
+      </template>
+    </AppHeader>
 
     <scroll-view class="community-page__scroll" scroll-y>
-      <view v-if="publishedId" class="community-page__content compose-form">
-        <text>帖子已发布</text>
+      <view v-if="result" class="community-page__content compose-form">
+        <text>{{ authorStateLabels[result.state] }}</text>
+      </view>
+      <view v-else-if="readOnly" class="community-page__content compose-form">
+        <text>{{ continuation === 'loading' ? '正在查找草稿…' : '当前账号无法恢复这篇帖子的原草稿。' }}</text>
       </view>
       <view v-else class="community-page__content compose-form">
         <text class="compose-form__label">帖子分类</text>
@@ -165,8 +216,8 @@ async function back() {
             class="compose-form__category"
             :class="{ 'compose-form__category--selected': draft.category === category }"
             :aria-pressed="draft.category === category"
-            :disabled="retryOriginal || confirmationOpen"
-            @tap="editCategory(category)"
+            :disabled="recovering || confirmationOpen"
+            @tap="edit('category', category)"
           >
             {{ categoryLabels[category] }}
           </button>
@@ -179,8 +230,8 @@ async function back() {
           placeholder="填写帖子标题"
           :value="draft.title"
           :maxlength="-1"
-          :disabled="retryOriginal || confirmationOpen"
-          @input="editText('title', $event)"
+          :disabled="recovering || confirmationOpen"
+          @input="edit('title', $event.detail.value)"
         >
         <text class="compose-form__hint">最多 {{ textLimits.title }} 字</text>
 
@@ -191,36 +242,35 @@ async function back() {
           placeholder="分享你的网络体验或宽带套餐"
           :value="draft.body"
           :maxlength="-1"
-          :disabled="retryOriginal || confirmationOpen"
+          :disabled="recovering || confirmationOpen"
           :show-confirm-bar="false"
-          @input="editText('body', $event)"
+          @input="edit('body', $event.detail.value)"
         />
         <text class="compose-form__hint">最多 {{ textLimits.post }} 字</text>
         <text v-if="error && !confirmationOpen" class="compose-form__error" role="alert">{{ error }}</text>
       </view>
     </scroll-view>
 
-    <BottomActionBar :bottom-inset="layout.bottomInset">
-      <button v-if="publishedId" class="community-primary compose-action" :disabled="navigating" @tap="openPublished">
+    <BottomActionBar v-if="!readOnly" :bottom-inset="layout.bottomInset">
+      <button v-if="result" class="community-primary compose-action" :disabled="navigating" @tap="openResult">
         查看帖子
       </button>
-      <button v-else class="community-primary compose-action" :disabled="busy || requestExpired" @tap="prepare">
-        {{ retryOriginal ? '继续确认发布' : '发布帖子' }}
+      <button v-else class="community-primary compose-action" :disabled="busy" @tap="prepare">
+        {{ recovering ? '确认提交状态' : current.post ? '重新提交' : '发布帖子' }}
       </button>
     </BottomActionBar>
 
     <ActionOverlay
-      :open="confirmationOpen"
+      :open="confirmationOpen && !readOnly"
       kind="sheet"
-      title="确认发布"
-      description="发布后，社区用户可看到这篇帖子。"
+      :title="recovering ? '确认提交状态' : '确认发布'"
+      :description="recovering ? '先查询原草稿的提交结果，必要时重传原请求。' : '通过审核后，社区用户可看到这篇帖子。'"
       :busy="busy"
       :covered="!!prompt"
       :bottom-inset="layout.bottomInset"
       :close-on-backdrop="false"
       close-label="返回草稿"
-      :confirm-label="busy ? '处理中…' : '确认发布'"
-      :confirm-disabled="requestExpired || rejected"
+      :confirm-label="busy ? '处理中…' : recovering ? '查询提交状态' : '确认发布'"
       @close="closeConfirmation"
       @confirm="publish"
     >
@@ -353,6 +403,12 @@ async function back() {
 .compose-action {
   width: 100%;
   min-height: 49px;
+}
+
+.compose-mine {
+  padding-right: 8px;
+  padding-left: 8px;
+  margin: 0;
 }
 
 button.compose-action[disabled] {
