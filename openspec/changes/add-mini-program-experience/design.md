@@ -2,7 +2,7 @@
 
 ## Context
 
-小程序目前处于脚手架阶段。单轮测速流程和测量契约由 `add-network-speed-test` 负责，本变更使用其测量状态和成功成绩。界面及交互原型维护在 Figma。 [正式设计](https://www.figma.com/design/h5kEfXMxmHn6mYVNgOKEPl/precision-speed?node-id=12-2749)
+单轮测速流程和测量契约由 `add-network-speed-test` 负责，本变更使用其测量状态和成功成绩。界面布局、状态映射和宿主实现在界面决策中维护。微信云开发的接口和部署边界在云业务决策中维护。 [正式设计](https://www.figma.com/design/h5kEfXMxmHn6mYVNgOKEPl/precision-speed?node-id=12-2749) · [界面决策](visual-delivery.md) · [云业务决策](cloud-delivery.md)
 
 ## Scaffold
 
