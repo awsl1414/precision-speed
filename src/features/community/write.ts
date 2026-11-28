@@ -76,9 +76,26 @@ export function communityCommand<Op extends Operation>(op: Op, input: WriteInput
   return { op, input }
 }
 
+export function describePostScoreError(error: WriteFailure): string {
+  const issues = error.issues?.filter(({ field }) => field === 'scoreReport' || field.startsWith('scoreReport.'))
+  if (error.code === 'BAD_REQUEST' && issues?.some(({ reason }) => reason === 'unsupported')) {
+    return '当前服务暂未开放测速附件。草稿已保留，可稍后重试或移除附件后重新确认。'
+  }
+  if (error.code === 'INVALID_SCORE' || error.code === 'SCORE_EXPIRED' || (error.code === 'BAD_REQUEST' && issues?.length)) {
+    return '这条测速附件无法使用。请更换或移除附件后重新确认。'
+  }
+  return ''
+}
+
 export function describeWriteError(error: WriteFailure, op: Operation): string {
+  if (op === 'community.submitPost') {
+    const scoreError = describePostScoreError(error)
+    if (scoreError) {
+      return scoreError
+    }
+  }
   const body = op === 'community.createReply' ? '回复正文' : '正文'
-  const labels: Record<string, string> = { category: '分类', title: '标题', body, topics: '话题', imageIds: '图片', scoreReport: '测速附件' }
+  const labels: Record<string, string> = { category: '分类', title: '标题', body, topics: '话题', imageIds: '图片' }
   const fields = (error.issues ?? [])
     .map(issue => labels[issue.field])
     .filter(field => typeof field === 'string')

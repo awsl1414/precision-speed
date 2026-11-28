@@ -5,11 +5,17 @@ import { test } from 'node:test'
 import { createBusinessHandler } from '../../server/adapters/cloudbase/business/index.ts'
 import { AuthorServiceUnavailable, createCommunityAuthorClient } from '../../src/features/community-author/client.ts'
 import { authorAccount, createAuthorDraft, createAuthorDrafts, createAuthorDraftSubmission, prepareAuthorDraft } from '../../src/features/community-author/draft.ts'
+import { listScoreAttachments, presentScoreAttachment } from '../../src/features/community-author/score-attachment.ts'
 import { addDraftTopic } from '../../src/features/community-hashtags/draft-topics.ts'
 import { createCommunityWriter } from '../../src/features/community/write.ts'
+import { createSpeedHistory } from '../../src/features/history/index.ts'
 import { createIdentityClient } from '../../src/features/identity/index.ts'
 import { createWechatCloud } from '../../src/platform/wechat/cloud.ts'
 import { accountA, accountB, authorFixture } from '../community-author/fixture.ts'
+import { catalog, historyRecord, NOW, scoreReport } from '../ranking-client/fixture.ts'
+
+const scoreAttachment = { report: scoreReport(), nodeLabel: '登记测速节点' }
+const replacement = { report: scoreReport({ id: 'AAAAAAAAAAAAAAAAAAAAAA', downloadMbps: 50 }), nodeLabel: '登记测速节点' }
 
 function fixture() {
   const server = authorFixture()
@@ -119,6 +125,134 @@ test('旧部署拒绝非空话题时保留草稿，不会静默剥离话题并�
   assert.notEqual(f.writes()[1].mutation?.requestId, f.writes()[0].mutation?.requestId)
 })
 
+test('只列可接收的本机成功记录，按历史顺序保留过排行期限的成绩', () => {
+  const old = historyRecord({ id: 'AAAAAAAAAAAAAAAAAAAAAA', completedAt: NOW - 8 * 86_400_000, downloadMbps: 80 })
+  const records = [
+    old,
+    historyRecord({ id: 'AAAAAAAAAAAAAAAAAAAAAQ', completedAt: NOW + 1 }),
+    historyRecord({ id: 'AAAAAAAAAAAAAAAAAAAAAg', nodeId: undefined }),
+    historyRecord({ id: 'AAAAAAAAAAAAAAAAAAAAAw', methodId: 'retired' }),
+    historyRecord({ id: 'AAAAAAAAAAAAAAAAAAAABA', networkType: '4g' }),
+    historyRecord({ id: 'AAAAAAAAAAAAAAAAAAAABQ', uploadMbps: 1e4 }),
+    historyRecord({ id: 'local-round-id' }),
+    historyRecord(),
+  ]
+  const history = createSpeedHistory({ read: () => records, write: () => assert.fail('选择时只读取本机历史') })
+  const registration = {
+    getCombination(pair: Parameters<typeof catalog.getCombination>[0]) {
+      const combination = catalog.getCombination(pair)
+      return combination && { ...combination, nodeLabel: scoreAttachment.nodeLabel }
+    },
+  }
+  assert.deepEqual(listScoreAttachments(history, { getCombination: () => undefined }, NOW), { status: 'ready', value: [] })
+  const retired = {
+    getCombination(pair: Parameters<typeof catalog.getCombination>[0]) {
+      const combination = registration.getCombination(pair)
+      return combination && { ...combination, acceptsReports: false }
+    },
+  }
+  assert.deepEqual(listScoreAttachments(history, retired, NOW), {
+    status: 'ready',
+    value: [],
+  })
+  const candidates = listScoreAttachments(history, registration, NOW)
+  assert.equal(candidates.status, 'ready')
+  assert.deepEqual(candidates.value.map(({ report }) => report.roundId), [scoreAttachment.report.roundId, old.id])
+  assert.deepEqual(candidates.value[0], scoreAttachment)
+  const rendered = presentScoreAttachment(candidates.value[1], 'MB/s')
+  assert.equal(rendered.nodeLabel, scoreAttachment.nodeLabel)
+  assert.equal(rendered.network, 'Wi-Fi')
+  assert.equal(rendered.metrics.download.value, '10 MB/s')
+  assert.equal(rendered.metrics.latency.ariaLabel, '请求延迟 22 ms')
+  assert.match(rendered.completedAt, /月.*日 · \d{2}:\d{2}$/)
+  assert.deepEqual(listScoreAttachments({ list: () => ({ status: 'read-failed' }) }, registration, NOW), { status: 'read-failed' })
+})
+
+test('切到测速后可从发帖恢复同一份草稿，并保护由其他账号提交过的草稿', () => {
+  const drafts = createAuthorDrafts()
+  const draft = createAuthorDraft('paused-for-speed')
+  draft.owner = 'original-account'
+  draft.text.title = '继续填写'
+  draft.scoreAttachment = scoreAttachment
+  draft.topics = addDraftTopic([], { name: '晚高峰' }).topics
+  drafts.pauseForSpeed(draft)
+  assert.equal(drafts.takeSpeedDraft(undefined), undefined)
+  assert.equal(drafts.takeSpeedDraft('another-account'), undefined)
+  assert.equal(drafts.takeSpeedDraft('original-account'), draft)
+  assert.equal(drafts.takeSpeedDraft('original-account'), undefined)
+  draft.owner = undefined
+  const rollback = drafts.pauseForSpeed(draft)
+  rollback()
+  assert.equal(drafts.takeSpeedDraft(undefined), undefined)
+})
+
+test('现有云业务明确拒绝附件并保留草稿，只有手动移除和再次确认才按文字发布', async () => {
+  const f = fixture()
+  f.draft.scoreAttachment = scoreAttachment
+  await f.switchAccount(accountA)
+  assert.match(await f.submit(), /暂未开放测速附件/)
+  assert.match(f.draft.scoreIssue!, /移除附件/)
+  assert.equal(f.draft.scoreAttachment, scoreAttachment)
+  assert.equal(f.draft.post, undefined)
+  assert.equal(f.draft.attempt, undefined)
+  assert.equal(f.writes().length, 1)
+  assert.deepEqual(f.writes()[0].input, {
+    draftId: f.draft.draftId,
+    category: 'networkExperience',
+    title: '网络记录',
+    body: '晚高峰测速',
+    topics: [],
+    imageIds: [],
+    scoreReport: scoreAttachment.report,
+  })
+
+  f.draft.scoreAttachment = undefined
+  assert.equal(await f.submit(), '')
+  assert.ok(!Object.hasOwn(f.writes()[1].input as object, 'scoreReport'))
+  assert.notEqual(f.writes()[1].mutation?.requestId, f.writes()[0].mutation?.requestId)
+  assert.equal(f.draft.scoreIssue, undefined)
+})
+
+test('云端标明无效字段或轮次冲突时将错误定位到附件，允许下一次确认使用替换记录', async () => {
+  const f = fixture()
+  await f.switchAccount(accountA)
+  f.draft.scoreAttachment = scoreAttachment
+  f.draft.topics = addDraftTopic([], { name: '晚高峰' }).topics
+  f.intercept(async (request, next) => {
+    if (request.op !== 'community.submitPost') {
+      return next()
+    }
+    const mode = f.writes().length
+    const error = mode === 1
+      ? { code: 'BAD_REQUEST', retryable: false, issues: [{ field: 'scoreReport.finishedAtMs', reason: 'invalid_finished_at' }] }
+      : { code: 'INVALID_SCORE', retryable: false, issues: [{ field: 'scoreReport', reason: 'round_conflict' }] }
+    return { result: {
+      requestId: 'receipt-score',
+      serverTimeMs: f.now(),
+      ...(mode < 3
+        ? { ok: false, error }
+        : {
+            ok: true,
+            data: { postId: 'with-attachment', revision: 1, state: 'published', submittedAtMs: f.now(), publishedAtMs: f.now() },
+          }),
+    } }
+  })
+  for (let i = 0; i < 2; i++) {
+    assert.match(await f.submit(), /这条测速附件无法使用/)
+    assert.match(f.draft.scoreIssue!, /更换或移除/)
+    assert.equal(f.draft.attempt, undefined)
+    assert.equal(f.draft.scoreAttachment, scoreAttachment)
+  }
+  f.draft.scoreAttachment = replacement
+  assert.equal(await f.submit(), '')
+  assert.equal(f.writes().length, 3)
+  assert.deepEqual(f.writes()[2].input, {
+    ...(f.writes()[0].input as object),
+    scoreReport: replacement.report,
+  })
+  assert.equal(f.draft.scoreIssue, undefined)
+})
+
 test('已写入但回包丢失时从同一草稿恢复状态，无需再写', async () => {
   const f = fixture()
   await f.switchAccount(accountA)
@@ -135,6 +269,36 @@ test('已写入但回包丢失时从同一草稿恢复状态，无需再写', as
   assert.equal(f.draft.post?.state, 'published')
   assert.equal(f.draft.attempt, undefined)
   assert.deepEqual(f.reviewCalls, ['postTitle', 'postBody'])
+})
+
+test('带附件写入丢失回包时，作者详情核对成功快照后才结束确认', async () => {
+  const f = fixture()
+  await f.switchAccount(accountA)
+  f.draft.scoreAttachment = scoreAttachment
+  const post = { postId: 'attachment-post', revision: 1, state: 'published', submittedAtMs: f.now(), publishedAtMs: f.now() }
+  const { downloadBps, uploadBps, latencyMs, networkType } = scoreAttachment.report
+  let attachment: object = { nodeLabel: '登记测速节点', source: 'userShared', downloadBps: downloadBps + 1, uploadBps, latencyMs, networkType }
+  f.intercept(async (request, next) => {
+    if (request.op === 'community.submitPost') {
+      throw new Error('提交后丢失回包')
+    }
+    const wrap = (data: unknown) => ({ result: { ok: true, requestId: 'score-read', serverTimeMs: f.now(), data } })
+    if (request.op === 'community.draftStatus') {
+      return wrap({ post })
+    }
+    if (request.op === 'community.myPost') {
+      return wrap({ ...post, title: '网络记录', body: '晚高峰测速', category: 'networkExperience', imageCount: 0, imageIds: [], topics: [], attachment })
+    }
+    return next()
+  })
+
+  assert.match(await f.submit(), /暂时无法确认提交结果/)
+  assert.equal(f.draft.attempt?.outcome, 'uncertain')
+  assert.equal(f.draft.post, undefined)
+  attachment = { ...attachment, downloadBps }
+  assert.equal(await f.submit(), '')
+  assert.equal(f.draft.post?.state, 'published')
+  assert.equal(f.writes().length, 1)
 })
 
 test('首次请求未达时再次确认先查询，随后沿用同一请求号、时间和载荷', async () => {

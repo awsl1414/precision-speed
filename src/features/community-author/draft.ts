@@ -1,4 +1,4 @@
-import type { AuthorDraftPost, AuthorPostDetail } from '../../../shared/cloud/community-author.ts'
+import type { AuthorDraftPost, AuthorPostDetail, AuthorScoreAttachment } from '../../../shared/cloud/community-author.ts'
 import type { CloudIssueV1 } from '../../../shared/cloud/index.ts'
 import type { DraftTopic, DraftTopics, TopicSubmission } from '../community-hashtags/draft-topics.ts'
 import type { CommunityMediaDraft } from '../community-media/index.ts'
@@ -6,9 +6,10 @@ import type { TextPostDraft } from '../community/text-draft.ts'
 import type { createCommunityWriter, PostSubmissionInput } from '../community/write.ts'
 import type { createIdentityClient } from '../identity/index.ts'
 import type { createCommunityAuthorClient } from './client.ts'
+import type { DraftScoreAttachment } from './score-attachment.ts'
 import { toTopicSubmissions } from '../community-hashtags/draft-topics.ts'
 import { validatePostDraft } from '../community/text-draft.ts'
-import { communityCommand, newCommunityId } from '../community/write.ts'
+import { communityCommand, describePostScoreError, newCommunityId } from '../community/write.ts'
 import { describeAuthorReadError } from './client.ts'
 import { authorStateLabels, isReviewFailure } from './contracts.ts'
 
@@ -32,7 +33,8 @@ export interface AuthorDraft {
   topics?: DraftTopics
   topicIssues?: readonly DraftTopicIssue[]
   images?: CommunityMediaDraft
-  scoreReport?: Input['scoreReport']
+  scoreAttachment?: DraftScoreAttachment
+  scoreIssue?: string
   owner?: string
   post?: AuthorDraftPost
   attempt?: DraftAttempt
@@ -80,7 +82,23 @@ export function authorAccount(identity: Identity): string | undefined {
 
 export function createAuthorDrafts() {
   const drafts = new Map<string, AuthorDraft>()
+  let speedDraft: AuthorDraft | undefined
   return {
+    pauseForSpeed(draft: AuthorDraft) {
+      speedDraft = draft
+      return () => {
+        if (speedDraft === draft) {
+          speedDraft = undefined
+        }
+      }
+    },
+    takeSpeedDraft(owner: string | undefined) {
+      if (speedDraft && (speedDraft.owner === undefined || speedDraft.owner === owner)) {
+        const draft = speedDraft
+        speedDraft = undefined
+        return draft
+      }
+    },
     retain(draft: AuthorDraft) {
       if (draft.attempt || isReviewFailure(draft.post)) {
         drafts.set(draft.draftId, draft)
@@ -114,11 +132,11 @@ export function prepareAuthorDraft(draft: AuthorDraft): { input: Input } | { err
   if ('error' in validation) {
     return validation
   }
-  const { post, rejectedInput, scoreReport } = draft
+  const { post, rejectedInput, scoreAttachment } = draft
   const input = {
     ...validation.input,
     topics: toTopicSubmissions(draft.topics ?? []),
-    ...(scoreReport ? { scoreReport: Object.freeze({ ...scoreReport }) } : {}),
+    ...(scoreAttachment ? { scoreReport: Object.freeze({ ...scoreAttachment.report }) } : {}),
   }
   if (post && !isReviewFailure(post)) {
     return { error: `帖子${authorStateLabels[post.state]}。` }
@@ -138,6 +156,11 @@ function postCommand(input: Input, imageIds = input.imageIds): Command {
     topics: Object.freeze((input.topics ?? []).map(topic => Object.freeze({ ...topic }))),
     imageIds: Object.freeze([...imageIds]),
   }))
+}
+
+function matchesAttachment(attachment: AuthorScoreAttachment | undefined, report: NonNullable<Input['scoreReport']>): boolean {
+  return !!attachment && attachment.downloadBps === report.downloadBps && attachment.uploadBps === report.uploadBps
+    && attachment.latencyMs === report.latencyMs && attachment.networkType === report.networkType
 }
 
 function reviewMessage(state: AuthorDraftPost['state']): string {
@@ -166,6 +189,7 @@ export function createAuthorDraftSubmission({
     draft.post = post
     draft.attempt = undefined
     draft.topicIssues = topicIssues
+    draft.scoreIssue = undefined
     draft.rejectedInput = post.state === 'rejected' ? command.input : undefined
     draft.rejectedTopics = post.state === 'rejected' && topicIssues.length === issues.length
       ? topicIssues.filter(issue => issue.reason === 'rejected').map(issue => issue.topic)
@@ -182,16 +206,19 @@ export function createAuthorDraftSubmission({
         return { message: accountMessage }
       }
       if (post && (postId === undefined || post.postId === postId) && post.revision > expectedRevision) {
-        const verifyPublishedImages = post.state === 'published' && command.input.imageIds.length > 0
-        const needIssues = isReviewFailure(post) && (command.input.topics?.length || command.input.imageIds.length) && attempt.issues === undefined
-        if (verifyPublishedImages || needIssues) {
+        const { scoreReport, imageIds, topics } = command.input
+        const verifyPublishedImages = post.state === 'published' && imageIds.length > 0
+        const verifyAttachment = (post.state === 'published' || post.state === 'pending') && scoreReport
+        const needIssues = isReviewFailure(post) && (topics?.length || imageIds.length) && attempt.issues === undefined
+        if (verifyPublishedImages || verifyAttachment || needIssues) {
           const detail = await author.myPost(post.postId, token)
           if (identity.currentCredential()?.sessionToken !== token || authorAccount(identity) !== draft.owner) {
             return { message: accountMessage }
           }
           if (detail.revision !== post.revision || detail.state !== post.state || !('imageIds' in detail)
-            || (verifyPublishedImages && (detail.imageIds.length !== command.input.imageIds.length
-              || detail.imageIds.some((id, index) => id !== command.input.imageIds[index])))) {
+            || (verifyPublishedImages && (detail.imageIds.length !== imageIds.length
+              || detail.imageIds.some((id, index) => id !== imageIds[index])))
+            || (verifyAttachment && !matchesAttachment(detail.attachment, verifyAttachment))) {
             return { message: unknownMessage }
           }
           return { message: record(draft, command, post, 'issues' in detail ? detail.issues : [], detail.topics) }
@@ -308,6 +335,12 @@ export function createAuthorDraftSubmission({
 
       const code = result.error?.code
       const issues = result.error?.issues ?? []
+      const scoreIssue = command.input.scoreReport && result.error && describePostScoreError(result.error)
+      if (scoreIssue) {
+        draft.attempt = undefined
+        draft.scoreIssue = scoreIssue
+        return scoreIssue
+      }
       if (command.input.imageIds.length && code === 'BAD_REQUEST'
         && issues.some(issue => issue.field === 'imageIds' && issue.reason === 'unsupported')) {
         draft.attempt = undefined

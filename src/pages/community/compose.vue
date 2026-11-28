@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { DraftScoreAttachment } from '../../features/community-author/score-attachment'
 import type { TextareaEvent } from '../../features/community-hashtags/compose-body'
 import type { BodyTopicTrigger, DraftTopicSelection } from '../../features/community-hashtags/index'
 import type { CommunityImageSelectionFailure, CommunityImageSource, CommunityMediaSnapshot } from '../../features/community-media/index'
@@ -11,6 +12,9 @@ import BottomActionBar from '../../components/BottomActionBar.vue'
 import { authorStateLabels, isReviewFailure } from '../../features/community-author/contracts'
 import { authorAccount, createAuthorDraft, createAuthorDraftSubmission, describeDraftTopicIssue, prepareAuthorDraft } from '../../features/community-author/draft'
 import { authorDrafts, communityAuthor } from '../../features/community-author/runtime'
+import { listScoreAttachments, presentScoreAttachment } from '../../features/community-author/score-attachment'
+import ScoreAttachmentCard from '../../features/community-author/ScoreAttachmentCard.vue'
+import ScoreAttachmentPicker from '../../features/community-author/ScoreAttachmentPicker.vue'
 import { createComposeBodyInput } from '../../features/community-hashtags/compose-body'
 import ComposeTopicPicker from '../../features/community-hashtags/ComposeTopicPicker.vue'
 import { addDraftTopic, maxDraftTopics, prefillDraftTopic, removeDraftTopic, setPrimaryDraftTopic } from '../../features/community-hashtags/index'
@@ -23,9 +27,11 @@ import { categoryLabels } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityConfirmation } from '../../features/community/runtime'
 import { textLimits } from '../../features/community/text-draft'
+import { speedHistory, speedUnitPreference } from '../../features/history/runtime'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
+import { rankingScoreCatalog } from '../../features/ranking/ranking-services'
 import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
-import { goBack, openPage, syncTabBar } from '../../platform/wechat/navigation'
+import { goBack, openPage, selectTab, syncTabBar } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
 definePageJson({ navigationBarTitleText: '发布帖子', disableScroll: true })
@@ -48,7 +54,7 @@ const imagePermission = ref<CommunityImageSource>()
 const imagePreviewIndex = ref(-1)
 const stopUploadOpen = ref(false)
 const imageSelectionMessages = ref<string[]>([])
-const imageScrollTarget = ref('')
+const scrollTarget = ref('')
 const uploading = computed(() => imageSnapshot.value?.status === 'uploading')
 const selectingImages = computed(() => imageSnapshot.value?.status === 'selecting')
 const failedImages = computed(() => imageSnapshot.value?.images.some(image => image.status === 'failed'))
@@ -89,13 +95,20 @@ const canSetPrimary = computed(() => managingTopic.value?.primary === false)
 const prefillState = ref<'idle' | 'loading' | 'error'>('idle')
 const prefillPending = computed(() => prefillState.value === 'loading')
 const prefillFailed = computed(() => prefillState.value === 'error')
+const unit = ref(speedUnitPreference.getUnit())
+const scoreOverlay = ref<'picker' | 'preview'>()
+const scoreCandidates = ref<readonly DraftScoreAttachment[]>([])
+const scoreReadFailed = ref(false)
+const scoreRows = computed(() => scoreCandidates.value.map(record => presentScoreAttachment(record, unit.value)))
+const selectedScore = computed(() => current.value.scoreAttachment && presentScoreAttachment(current.value.scoreAttachment, unit.value))
 const editLocked = computed(() => recovering.value || busy.value || confirmationOpen.value || readOnly.value || !!result.value)
-const formLocked = computed(() => editLocked.value || pickerOpen.value || managingTopicOpen.value || imageOverlay.value || selectingImages.value)
+const formLocked = computed(() => editLocked.value || pickerOpen.value || managingTopicOpen.value || imageOverlay.value
+  || selectingImages.value || !!scoreOverlay.value || navigating.value)
 const topicsLocked = computed(() => formLocked.value || prefillPending.value)
 const publishDisabled = computed(() => busy.value || confirmationOpen.value || imageOverlay.value || selectingImages.value
-  || pickerOpen.value || managingTopicOpen.value || prefillPending.value)
+  || pickerOpen.value || managingTopicOpen.value || prefillPending.value || !!scoreOverlay.value || navigating.value)
 const bodyEventsAllowed = computed(() => !editLocked.value && !managingTopicOpen.value && !imageOverlay.value
-  && !selectingImages.value && (!pickerOpen.value || pickerFromBody.value))
+  && !selectingImages.value && !scoreOverlay.value && !navigating.value && (!pickerOpen.value || pickerFromBody.value))
 const bodyFocused = ref(false)
 const bodyCursor = ref(-1)
 const bodyInput = createComposeBodyInput()
@@ -104,6 +117,7 @@ let requested: { postId: string, revision: number } | undefined
 let prefillTopicId: string | undefined
 let mayResume = true
 let unloaded = false
+let leavingForSpeed = false
 let unsubscribeImages: (() => void) | undefined
 const viewer = bindCommunityOwnership(identity, (token) => {
   account.value = token ? authorAccount(identity) : undefined
@@ -125,7 +139,7 @@ function bindImages() {
     imageSnapshot.value = snapshot
     if (snapshot.status === 'uploading' && confirmationOpen.value) {
       confirmationOpen.value = false
-      imageScrollTarget.value = 'compose-image-section'
+      scrollTarget.value = 'compose-image-section'
       syncTabBar()
     }
     if (snapshot.status !== 'uploading') {
@@ -157,7 +171,7 @@ async function resume() {
     }
   }
   else if (!prefillTopicId && current.value.text.category === '' && !current.value.text.title && !current.value.text.body) {
-    const saved = authorDrafts.unresolved(owner)
+    const saved = authorDrafts.takeSpeedDraft(owner) ?? authorDrafts.unresolved(owner)
     if (saved) {
       restoreDraft(saved)
     }
@@ -205,6 +219,7 @@ onLoad((options) => {
 })
 onShow(() => {
   layout.value = readWindowLayout()
+  unit.value = speedUnitPreference.getUnit()
   if (mayResume) {
     void resume()
   }
@@ -216,7 +231,7 @@ onUnload(() => {
   unloaded = true
   confirmation.dispose()
   unsubscribeImages?.()
-  if (current.value.attempt || current.value.post) {
+  if (leavingForSpeed || current.value.attempt || current.value.post) {
     current.value.images?.cancelUpload()
   }
   else {
@@ -437,6 +452,86 @@ function confirmStopUpload() {
   syncTabBar()
 }
 
+function refreshScores() {
+  const records = listScoreAttachments(speedHistory, rankingScoreCatalog)
+  scoreReadFailed.value = records.status === 'read-failed'
+  scoreCandidates.value = records.status === 'ready' ? records.value : []
+}
+
+function openScorePicker() {
+  refreshScores()
+  scoreOverlay.value = 'picker'
+  syncTabBar(true)
+}
+
+function openScoreAttachment() {
+  if (formLocked.value) {
+    return
+  }
+  mayResume = false
+  bodyFocused.value = false
+  if (selectedScore.value) {
+    scoreOverlay.value = 'preview'
+    syncTabBar(true)
+  }
+  else {
+    openScorePicker()
+  }
+}
+
+function closeScoreOverlay() {
+  scoreOverlay.value = undefined
+  scoreCandidates.value = []
+  syncTabBar()
+}
+
+function editScoreAttachment(record?: DraftScoreAttachment) {
+  current.value.scoreAttachment = record
+  current.value.scoreIssue = undefined
+  error.value = ''
+  closeScoreOverlay()
+}
+
+function selectScore(id: string) {
+  if (scoreOverlay.value === 'picker' && !editLocked.value) {
+    const record = scoreCandidates.value.find(candidate => candidate.report.roundId === id)
+    if (id === current.value.scoreAttachment?.report.roundId) {
+      closeScoreOverlay()
+    }
+    else if (record) {
+      editScoreAttachment(record)
+    }
+  }
+}
+
+function removeScore() {
+  if (scoreOverlay.value === 'preview' && !editLocked.value) {
+    editScoreAttachment()
+  }
+}
+
+async function goToSpeed() {
+  if (navigating.value || scoreOverlay.value !== 'picker' || scoreCandidates.value.length || scoreReadFailed.value) {
+    return
+  }
+  navigating.value = true
+  leavingForSpeed = true
+  const rollback = authorDrafts.pauseForSpeed(current.value)
+  closeScoreOverlay()
+  try {
+    await selectTab('speed')
+  }
+  catch {
+    leavingForSpeed = false
+    rollback()
+    openScorePicker()
+    wx.showToast({ title: '暂无法前往测速，请重试', icon: 'none' })
+  }
+  finally {
+    navigating.value = false
+  }
+}
+
 function prepare() {
   if (publishDisabled.value || confirmationOpen.value || result.value || readOnly.value) {
     return
@@ -450,7 +545,7 @@ function prepare() {
   if (!recovering.value) {
     error.value = ''
   }
-  imageScrollTarget.value = ''
+  scrollTarget.value = ''
   confirmationOpen.value = true
   syncTabBar(true)
 }
@@ -490,7 +585,14 @@ async function publish() {
     if (unloaded) {
       return
     }
-    error.value = message
+    if (message && message === current.value.scoreIssue) {
+      confirmationOpen.value = false
+      scrollTarget.value = 'compose-score-section'
+      syncTabBar()
+    }
+    else {
+      error.value = message
+    }
   }
   finally {
     busy.value = false
@@ -512,6 +614,10 @@ async function openMine() {
 }
 
 async function back() {
+  if (scoreOverlay.value) {
+    closeScoreOverlay()
+    return
+  }
   if (pickerOpen.value) {
     await closeTopicPicker('cancel')
     return
@@ -532,7 +638,11 @@ async function back() {
     closeImageOverlay()
     return
   }
-  if (!busy.value) {
+  if (confirmationOpen.value) {
+    closeConfirmation()
+    return
+  }
+  if (!busy.value && !navigating.value) {
     try {
       await goBack('community')
     }
@@ -553,7 +663,7 @@ async function back() {
       </template>
     </AppHeader>
 
-    <scroll-view class="community-page__scroll" :scroll-into-view="imageScrollTarget" scroll-y>
+    <scroll-view class="community-page__scroll" :scroll-into-view="scrollTarget" scroll-y>
       <view v-if="result" class="community-page__content compose-form">
         <text>{{ authorStateLabels[result.state] }}</text>
       </view>
@@ -651,6 +761,14 @@ async function back() {
             @preview="previewImage"
           />
         </view>
+        <view id="compose-score-section" class="compose-score">
+          <button class="compose-score__entry" :disabled="formLocked" @tap="openScoreAttachment">
+            <text>{{ selectedScore ? '测速附件' : '添加测速记录' }}</text>
+            <text class="compose-score__entry-hint">{{ selectedScore ? '查看' : '选填' }} ›</text>
+          </button>
+          <ScoreAttachmentCard v-if="selectedScore" :record="selectedScore" />
+          <text v-if="current.scoreIssue" class="compose-form__error" role="alert">{{ current.scoreIssue }}</text>
+        </view>
         <text v-if="error && !confirmationOpen" class="compose-form__error" role="alert">{{ error }}</text>
       </view>
     </scroll-view>
@@ -668,6 +786,32 @@ async function back() {
       </button>
     </BottomActionBar>
 
+    <ScoreAttachmentPicker
+      v-if="scoreOverlay === 'picker'"
+      :records="scoreRows"
+      :read-failed="scoreReadFailed"
+      :selected-id="selectedScore?.id"
+      :bottom-inset="layout.bottomInset"
+      @close="closeScoreOverlay"
+      @retry="refreshScores"
+      @select="selectScore"
+      @speed="goToSpeed"
+    />
+    <ActionOverlay
+      :open="scoreOverlay === 'preview'"
+      kind="sheet"
+      title="测速附件"
+      :bottom-inset="layout.bottomInset"
+      close-label="返回草稿"
+      confirm-label="更换记录"
+      @close="closeScoreOverlay"
+      @confirm="openScorePicker"
+    >
+      <ScoreAttachmentCard v-if="selectedScore" :record="selectedScore" preview />
+      <button class="community-more compose-score__remove" @tap="removeScore">
+        移除附件
+      </button>
+    </ActionOverlay>
     <ComposeTopicPicker
       v-if="pickerOpen"
       :initial-query="pickerQuery"
@@ -762,6 +906,9 @@ async function back() {
         <text v-if="imageSnapshot && imageSnapshot.images.length" class="compose-form__hint">
           {{ imageSnapshot.images.length }} 张图片
         </text>
+      </view>
+      <view v-if="selectedScore" class="compose-score">
+        <ScoreAttachmentCard :record="selectedScore" preview />
       </view>
       <text v-if="error" class="compose-form__error" role="alert">{{ error }}</text>
     </ActionOverlay>
@@ -984,6 +1131,46 @@ async function back() {
 .compose-action {
   width: 100%;
   min-height: 49px;
+}
+
+.compose-score {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.compose-score__entry {
+  box-sizing: border-box;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ps-color-text);
+  text-align: left;
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 10px;
+}
+
+.compose-score__entry::after {
+  border: 0;
+}
+
+.compose-score__entry-hint {
+  font-size: 13px;
+  color: var(--ps-color-muted);
+}
+
+.compose-score__remove {
+  width: 100%;
+  margin-top: 8px;
+  color: var(--ps-color-alert);
 }
 
 .compose-image-sources,

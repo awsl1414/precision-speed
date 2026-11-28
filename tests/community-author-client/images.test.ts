@@ -12,21 +12,12 @@ import { createComposeImageFactory, createComposeImages } from '../../src/featur
 import { createCommunityWriter } from '../../src/features/community/write.ts'
 import { createIdentityClient } from '../../src/features/identity/index.ts'
 import { createWechatCloud } from '../../src/platform/wechat/cloud.ts'
+import { scoreReport } from '../ranking-client/fixture.ts'
 
 const origin = 'https://compose-test.invalid'
 const pending = { postId: 'new-post', revision: 1, state: 'pending', submittedAtMs: 100 }
 const textResult = { ...pending, state: 'published', publishedAtMs: 100 }
-const scoreReport: PostSubmissionInput['scoreReport'] = {
-  v: 1,
-  roundId: 'round-1',
-  nodeId: 'node-1',
-  methodId: 'method-1',
-  networkType: 'wifi',
-  downloadBps: 500_000_000,
-  uploadBps: 50_000_000,
-  latencyMs: 11,
-  finishedAtMs: 50,
-}
+const scoreAttachment = { report: scoreReport({ completedAt: 50 }), nodeLabel: '登记测速节点' }
 
 type Upload = Parameters<NonNullable<WechatCommunityMediaUploadHost['uploadFile']>>[0]
 
@@ -171,7 +162,7 @@ test('默认关闭配图，游客预选、取消登录和登录回跳不触发�
   const f = fixture()
   assert.equal(createComposeImages, undefined)
   assert.equal(createAuthorDraft().images, undefined)
-  f.draft.scoreReport = scoreReport
+  f.draft.scoreAttachment = scoreAttachment
   await f.media.select('album')
   assert.equal(f.media.getSnapshot().images.length, 3)
   const cancelled = f.submit()
@@ -209,7 +200,7 @@ test('默认关闭配图，游客预选、取消登录和登录回跳不触发�
     title: '测速',
     body: '测速正文',
     topics: [{ name: '晚高峰' }],
-    scoreReport,
+    scoreReport: scoreAttachment.report,
     imageIds: ['asset-3', 'asset-1', 'asset-2'],
   })
   assert.equal(f.draft.post?.state, 'pending')
@@ -269,8 +260,9 @@ test('中止保留已封存图，离页清理未提交槽位并忽略迟到上�
   assert.deepEqual(f.writes, [])
 })
 
-test('结果未知时以草稿查询和冻结图片顺序、话题及幂等键重放，不发起第二轮上传', async () => {
+test('结果未知时以草稿查询和冻结附件、图片顺序、话题及幂等键重放，不发起第二轮上传', async () => {
   const f = fixture()
+  f.draft.scoreAttachment = scoreAttachment
   await f.selectOne()
   await f.login()
   f.setMode('lost')
@@ -281,8 +273,10 @@ test('结果未知时以草稿查询和冻结图片顺序、话题及幂等键�
   const frozen = f.drafts.unresolved('测速用户')!
   assert.equal(frozen, f.draft)
   assert.equal(Object.isFrozen(frozen.attempt?.command.input.imageIds), true)
+  assert.equal(Object.isFrozen(frozen.attempt?.command.input.scoreReport), true)
   f.draft.text.body = '用户草稿中的另一版本'
   f.draft.topics = []
+  f.draft.scoreAttachment = undefined
   f.setMode('save')
   assert.equal(await f.submit(), '')
   assert.equal(f.transfers.length, 1)
