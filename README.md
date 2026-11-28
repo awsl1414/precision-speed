@@ -2,7 +2,7 @@
 
 Precision Speed 是一个微信网络测速小程序，首版规划包括测速、历史记录、当前网络信息、公开排行和社区讨论。
 
-项目使用 `weapp-vite`、`wevu` 和 Vue SFC。开发版已接入一级导航、说明、测量核心和云业务身份核心。测速采用第三方节点直连，正式节点等待微信真机验收。 [测速接入与验收](openspec/changes/add-network-speed-test/transport-decision.md)
+项目使用 `weapp-vite`、`wevu` 和 Vue SFC。开发版已接入测速、历史、身份、排行和社区的主要流程。测速由用户设备直连第三方节点，正式清单保持为空，等待运营方许可和微信真机签收。 [OpenSpec 验收任务](openspec/changes/) · [测速接入与验收](openspec/changes/add-network-speed-test/transport-decision.md)
 
 正式 AppID 的体验版可按操作说明采集首个节点的小样本和全轮证据。 [微信测速发布与真机验收](src/platform/speed-test/README.md)
 
