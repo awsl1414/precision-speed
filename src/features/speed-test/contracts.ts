@@ -39,16 +39,45 @@ export interface SpeedTestChannel {
   readonly upload: (bytes: number, context: SpeedTestRequestContext) => SpeedTestRequest<SpeedTestThroughputSample>
 }
 
+// 适配器和候选清单共用 GB/T 2260 的前两位，避免同一省份因别名不同而分组。
+export type MainlandProvinceCode
+  = | '11' | '12' | '13' | '14' | '15' | '21' | '22' | '23'
+    | '31' | '32' | '33' | '34' | '35' | '36' | '37'
+    | '41' | '42' | '43' | '44' | '45' | '46'
+    | '50' | '51' | '52' | '53' | '54' | '61' | '62' | '63' | '64' | '65'
+
+export type SpeedTestCarrier = 'telecom' | 'unicom' | 'mobile' | 'cernet' | 'cbn-mobile' | 'cbn-fixed'
+
+export interface EgressHint {
+  readonly province: MainlandProvinceCode | null
+  readonly carrier: SpeedTestCarrier | null
+}
+
+export type SpeedTestTrafficProfile = 'wifi' | 'conservative'
+
+export interface SpeedTestCandidateProfile {
+  readonly methodId: string
+  readonly channel: SpeedTestChannel
+}
+
+export interface SpeedTestCandidate {
+  readonly nodeId: string
+  readonly label: string
+  readonly province: MainlandProvinceCode | null
+  readonly carrier: SpeedTestCarrier | null
+  readonly profiles: Readonly<Partial<Record<SpeedTestTrafficProfile, SpeedTestCandidateProfile>>>
+}
+
 export interface SpeedTestDependencies {
   readonly clock: SpeedTestClock
-  // 同一 ID 用于服务请求和历史成绩，由装配层保证跨会话唯一并符合 HTTP v1 的 rid 格式。
+  // 业务上报使用同一轮次 ID 去重，装配层负责提供跨会话唯一的标识。
   readonly createRoundId: () => string
-  // 在开始时捕获当轮配置，后续配置变化留待下一轮。
-  readonly openChannel: () => SpeedTestChannel | null
+  readonly readCandidates: () => readonly SpeedTestCandidate[]
+  readonly lookupEgress?: (context: SpeedTestRequestContext) => SpeedTestRequest<EgressHint>
   readonly readConnection: () => Promise<ConnectionType>
   // 由平台层识别连接变化。同一网络类型的切换也会中止本轮，初始快照通过 readConnection 提供。
   readonly subscribeConnection: (onChange: (type: ConnectionType) => void) => () => void
-  readonly onSuccess?: (result: SpeedTestResult) => void | Promise<void>
+  readonly onSuccess?: (result: SpeedTestMeasuredResult) => void | Promise<void>
 }
 
 export interface SpeedTestMetrics {
@@ -59,14 +88,24 @@ export interface SpeedTestMetrics {
 
 export interface SpeedTestResult extends SpeedTestMetrics {
   readonly id: string
-  // 改变测量口径后由通道配置提供新 ID，排行用它筛选可比成绩。
+  // 旧历史仍按通道标识读取，新成绩按节点和测量口径识别。
   readonly channelId: string
+  readonly nodeId?: string
+  readonly nodeLabel?: string
+  readonly methodId?: string
   readonly completedAt: number
   readonly networkType: SpeedTestNetworkType
 }
 
+export interface SpeedTestMeasuredResult extends SpeedTestResult {
+  readonly nodeId: string
+  readonly nodeLabel: string
+  readonly methodId: string
+}
+
 export type SpeedTestStopReason
   = | SpeedTestChannelFailureKind
+    | 'no-node'
     | 'cancelled'
     | 'offline'
     | 'network-changed'
@@ -86,7 +125,7 @@ export interface SpeedTestRunningState {
 export interface SpeedTestSucceeded {
   readonly status: 'succeeded'
   readonly roundId: string
-  readonly result: SpeedTestResult
+  readonly result: SpeedTestMeasuredResult
 }
 
 export interface SpeedTestStopped {

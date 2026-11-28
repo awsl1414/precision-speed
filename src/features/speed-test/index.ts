@@ -1,5 +1,10 @@
 export type {
   ConnectionType,
+  EgressHint,
+  MainlandProvinceCode,
+  SpeedTestCandidate,
+  SpeedTestCandidateProfile,
+  SpeedTestCarrier,
   SpeedTestChannel,
   SpeedTestChannelFailure,
   SpeedTestChannelFailureKind,
@@ -7,6 +12,7 @@ export type {
   SpeedTestDependencies,
   SpeedTestLatencySample,
   SpeedTestListener,
+  SpeedTestMeasuredResult,
   SpeedTestMetrics,
   SpeedTestNetworkType,
   SpeedTestOutcome,
@@ -21,6 +27,7 @@ export type {
   SpeedTestStopReason,
   SpeedTestSucceeded,
   SpeedTestThroughputSample,
+  SpeedTestTrafficProfile,
 } from './contracts.ts'
 export { getSpeedTestTrafficLimits } from './measurement.ts'
 export { createSpeedTest } from './session.ts'

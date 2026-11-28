@@ -35,6 +35,7 @@ const stoppedMessages: Record<SpeedTestStopReason, string> = {
   'http': '测速服务响应异常，请稍后重试。',
   'protocol': '未获得有效的测速读数，请重试。',
   'unconfigured': '测速服务暂不可用，请稍后重试。',
+  'no-node': '当前无可用测速节点，请稍后重试。',
   'timing': '本次测量计时异常，请重试。',
 }
 
@@ -54,6 +55,9 @@ const activePhase = computed(() => {
 
   return props.connectingStage ? 'connecting' : undefined
 })
+const activeConnectingStage = computed(() => props.state.status === 'running' && props.state.phase === 'connecting'
+  ? 'searching'
+  : props.connectingStage)
 const activeReading = computed(() => props.state.status === 'running' ? props.state.reading : null)
 const isStopped = computed(() => props.state.status === 'stopped')
 const result = computed(() => props.state.status === 'succeeded' && !activePhase.value ? props.state.result : undefined)
@@ -109,7 +113,7 @@ const resultMetadata = computed(() => {
   }
 
   const date = new Date(result.value.completedAt)
-  return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${formatClock(date)} · ${networkLabels[result.value.networkType]}`
+  return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${formatClock(date)} · ${networkLabels[result.value.networkType]} · ${result.value.nodeLabel}`
 })
 
 const comparisonDetails = computed(() => {
@@ -161,7 +165,7 @@ function startOrRetest() {
           :phase="activePhase"
           :reading="activeReading"
           :unit="unit"
-          :connecting-stage="connectingStage"
+          :connecting-stage="activeConnectingStage"
         />
         <button class="speed-card__button speed-card__cancel" @tap="emit('cancel')">取消测速</button>
         <view class="speed-card__divider" />
