@@ -1,0 +1,389 @@
+import type {
+  CommunityDraftImage,
+  CommunityImageSelectionFailure,
+  CommunityImageSource,
+  CommunityMediaContext,
+  CommunityMediaDependencies,
+  CommunityMediaDraft,
+  CommunityMediaRequest,
+  CommunityMediaSelection,
+  CommunityMediaSnapshot,
+  CommunityMediaUploadFailure,
+  CommunityMediaUploadResult,
+} from './contracts.ts'
+import type { LocalImage } from './selection.ts'
+import { COMMUNITY_MAX_IMAGES, prepareCommunityImage } from './selection.ts'
+
+export type {
+  CommunityDraftImage,
+  CommunityImageInspection,
+  CommunityImageLease,
+  CommunityImageMime,
+  CommunityImageReservation,
+  CommunityImageSelectionFailure,
+  CommunityImageSource,
+  CommunityMediaContext,
+  CommunityMediaDependencies,
+  CommunityMediaDraft,
+  CommunityMediaPick,
+  CommunityMediaRequest,
+  CommunityMediaSelection,
+  CommunityMediaSnapshot,
+  CommunityMediaSource,
+  CommunityMediaStorage,
+  CommunityMediaUploadFailure,
+  CommunityMediaUploadResult,
+} from './contracts.ts'
+export { COMMUNITY_MAX_IMAGE_BYTES, COMMUNITY_MAX_IMAGES } from './selection.ts'
+
+interface DraftEntry {
+  readonly localImageId: string
+  readonly image: LocalImage
+  failure?: CommunityMediaUploadFailure
+  asset?: {
+    readonly sessionToken: string
+    readonly imageId: string
+    readonly expiresAtMs: number
+  }
+}
+
+interface UploadRun {
+  readonly context: CommunityMediaContext
+  readonly outcome: Promise<CommunityMediaUploadResult>
+  readonly resolve: (result: CommunityMediaUploadResult) => void
+  readonly stopped: Promise<void>
+  readonly stop: () => void
+  current?: DraftEntry
+  request?: CommunityMediaRequest<unknown>
+  handingOff?: boolean
+}
+
+const cancelled = 'cancelled'
+const authRequired = 'auth-required'
+
+function abort(request?: CommunityMediaRequest<unknown>): void {
+  try {
+    request?.abort()
+  }
+  catch {
+    // 宿主中止失败时，轮次隔离仍须生效，避免迟到回执触发发帖。
+  }
+}
+
+export function createCommunityMediaDraft(deps: CommunityMediaDependencies): CommunityMediaDraft {
+  const entries: DraftEntry[] = []
+  const allocatedIds = new Set<string>()
+  const listeners = new Set<(snapshot: CommunityMediaSnapshot) => void>()
+  let active: UploadRun | undefined
+  let selecting = false
+  let snapshotVersion = 0
+
+  function fresh(expiresAtMs: number): boolean {
+    return Number.isSafeInteger(expiresAtMs) && expiresAtMs > deps.now()
+  }
+
+  function currentToken(): string | undefined {
+    const credential = deps.currentCredential()
+    return credential && fresh(credential.expiresAtMs) ? credential.sessionToken : undefined
+  }
+
+  function readyAsset(entry: DraftEntry, token: string | undefined) {
+    const asset = entry.asset
+    return asset && asset.sessionToken === token && fresh(asset.expiresAtMs) ? asset : undefined
+  }
+
+  function getSnapshot(): CommunityMediaSnapshot {
+    const token = currentToken()
+    const images = entries.map((entry): CommunityDraftImage => {
+      const image = { localImageId: entry.localImageId, ...entry.image }
+      if (active?.current === entry) {
+        return { ...image, status: 'uploading' }
+      }
+      if (readyAsset(entry, token)) {
+        return { ...image, status: 'uploaded' }
+      }
+      return entry.failure ? { ...image, status: 'failed', reason: entry.failure } : { ...image, status: 'local' }
+    })
+    return {
+      images,
+      remaining: COMMUNITY_MAX_IMAGES - images.length,
+      uploadedCount: images.filter(image => image.status === 'uploaded').length,
+      status: active ? 'uploading' : selecting ? 'selecting' : 'idle',
+    }
+  }
+
+  function publish(): void {
+    if (listeners.size === 0) {
+      return
+    }
+    const version = ++snapshotVersion
+    const snapshot = getSnapshot()
+    for (const listener of [...listeners]) {
+      if (version !== snapshotVersion) {
+        break
+      }
+      try {
+        if (listeners.has(listener)) {
+          listener(snapshot)
+        }
+      }
+      catch {
+        // 视图回调属于外部，单个回调异常不能中断上传或其他订阅者的状态更新。
+      }
+    }
+  }
+
+  async function select(source: CommunityImageSource): Promise<CommunityMediaSelection> {
+    if (active || selecting) {
+      return { status: 'busy' }
+    }
+    const count = COMMUNITY_MAX_IMAGES - entries.length
+    if (count === 0) {
+      return { status: 'limit' }
+    }
+    selecting = true
+    publish()
+    const issues: { index: number, reason: CommunityImageSelectionFailure }[] = []
+    let addedCount = 0
+    try {
+      const pick = await deps.media.choose(source, count)
+      if (pick.status !== 'selected') {
+        return pick
+      }
+      for (const [index, path] of pick.paths.entries()) {
+        if (addedCount === count) {
+          break
+        }
+        const image = await prepareCommunityImage(deps.media, path)
+        if (typeof image === 'string') {
+          issues.push({ index, reason: image })
+          continue
+        }
+        const localImageId = deps.createLocalImageId()
+        if (!localImageId.trim() || allocatedIds.has(localImageId)) {
+          issues.push({ index, reason: 'processing-failed' })
+          continue
+        }
+        allocatedIds.add(localImageId)
+        entries.push({ localImageId, image })
+        addedCount++
+      }
+      return { status: 'added', addedCount, issues }
+    }
+    catch {
+      return { status: 'selection-failed' }
+    }
+    finally {
+      selecting = false
+      publish()
+    }
+  }
+
+  function editableIndex(localImageId: string): number {
+    return active || selecting ? -1 : entries.findIndex(entry => entry.localImageId === localImageId)
+  }
+
+  function checkActive(run: UploadRun): void {
+    if (active !== run) {
+      throw cancelled
+    }
+    const token = currentToken()
+    if (active !== run) {
+      throw cancelled
+    }
+    if (token !== run.context.sessionToken) {
+      throw authRequired
+    }
+  }
+
+  async function waitFor<T>(run: UploadRun, open: () => CommunityMediaRequest<T>): Promise<T> {
+    checkActive(run)
+    const request = open()
+    const pending = Promise.race([
+      request.promise,
+      run.stopped.then(() => { throw cancelled }),
+    ])
+    if (active === run) {
+      run.request = request
+    }
+    else {
+      // 宿主可能在创建任务时同步触发取消，此时取消入口还拿不到任务句柄。
+      abort(request)
+    }
+    try {
+      const value = await pending
+      checkActive(run)
+      return value
+    }
+    finally {
+      run.request = undefined
+    }
+  }
+
+  async function uploadImage(run: UploadRun, entry: DraftEntry): Promise<void> {
+    run.current = entry
+    entry.failure = undefined
+    publish()
+
+    const { context } = run
+    const { localImageId, image: { path, sizeBytes, mime } } = entry
+    let stage: CommunityMediaUploadFailure = 'reserve'
+    try {
+      const slot = await waitFor(run, () => deps.storage.reserve(context, { localImageId, sizeBytes, mime }))
+      checkActive(run)
+      if (slot.localImageId !== localImageId || !slot.imageId || !fresh(slot.expiresAtMs)) {
+        entry.failure = 'reserve'
+        return
+      }
+      let expiresAtMs = slot.expiresAtMs
+      if (!slot.uploaded) {
+        stage = 'upload'
+        await waitFor(run, () => deps.storage.upload(slot, path))
+        stage = 'complete'
+        const receipt = await waitFor(run, () => deps.storage.complete(context, slot.imageId))
+        checkActive(run)
+        if (receipt.state !== 'ready' || receipt.imageId !== slot.imageId || !fresh(receipt.expiresAtMs)) {
+          entry.failure = 'complete'
+          return
+        }
+        expiresAtMs = receipt.expiresAtMs
+      }
+      entry.asset = { sessionToken: context.sessionToken, imageId: slot.imageId, expiresAtMs }
+    }
+    catch {
+      checkActive(run)
+      entry.failure = stage
+    }
+    finally {
+      run.current = undefined
+      if (active === run) {
+        publish()
+      }
+    }
+  }
+
+  function finish(run: UploadRun, result: CommunityMediaUploadResult): void {
+    if (active !== run) {
+      return
+    }
+    active = undefined
+    if (result.status === cancelled) {
+      run.stop()
+      abort(run.request)
+    }
+    run.resolve(result)
+    publish()
+  }
+
+  async function upload(run: UploadRun, onReady?: (imageIds: readonly string[]) => void): Promise<void> {
+    const { sessionToken } = run.context
+    try {
+      // 零图和全部复用时也先返回在途结果，同步重复确认才能共享同一轮。
+      await Promise.resolve()
+      for (const entry of entries) {
+        checkActive(run)
+        if (!readyAsset(entry, sessionToken)) {
+          await uploadImage(run, entry)
+        }
+      }
+      checkActive(run)
+      const imageIds: string[] = []
+      const localImageIds: string[] = []
+      for (const entry of entries) {
+        const asset = readyAsset(entry, sessionToken)
+        if (asset) {
+          imageIds.push(asset.imageId)
+        }
+        else {
+          entry.failure ??= 'expired'
+          localImageIds.push(entry.localImageId)
+        }
+      }
+      if (localImageIds.length > 0) {
+        finish(run, { status: 'failed', localImageIds })
+        return
+      }
+      run.handingOff = true
+      try {
+        onReady?.([...imageIds])
+        finish(run, { status: 'ready', imageIds })
+      }
+      catch (error) {
+        finish(run, { status: 'handoff-failed', error })
+      }
+    }
+    catch (error) {
+      if (error === authRequired || error === cancelled) {
+        finish(run, { status: error })
+      }
+      else {
+        finish(run, { status: 'failed', localImageIds: entries.map(entry => entry.localImageId) })
+      }
+    }
+  }
+
+  return {
+    getSnapshot,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    select,
+    moveToCover(localImageId) {
+      const index = editableIndex(localImageId)
+      if (index <= 0) {
+        return index === 0
+      }
+      const [cover] = entries.splice(index, 1)
+      entries.unshift(cover)
+      publish()
+      return true
+    },
+    remove(localImageId) {
+      const index = editableIndex(localImageId)
+      if (index < 0) {
+        return false
+      }
+      entries.splice(index, 1)
+      publish()
+      return true
+    },
+    confirmUpload(confirmation, onReady) {
+      if (confirmation.status !== 'ready') {
+        return Promise.resolve({ status: 'confirmation-required' })
+      }
+      const { sessionToken, expiresAtMs } = confirmation.credential
+      if (!sessionToken || !fresh(expiresAtMs) || currentToken() !== sessionToken) {
+        return Promise.resolve({ status: authRequired })
+      }
+      if (active) {
+        return active.context.sessionToken === sessionToken ? active.outcome : Promise.resolve({ status: 'busy' })
+      }
+      if (selecting) {
+        return Promise.resolve({ status: 'busy' })
+      }
+      let resolve!: UploadRun['resolve']
+      let stop!: UploadRun['stop']
+      const outcome = new Promise<CommunityMediaUploadResult>((settle) => {
+        resolve = settle
+      })
+      const stopped = new Promise<void>((settle) => {
+        stop = settle
+      })
+      const run = { context: { draftId: deps.draftId, sessionToken }, outcome, resolve, stopped, stop }
+      active = run
+      publish()
+      void upload(run, onReady)
+      return outcome
+    },
+    cancelUpload() {
+      if (!active || active.handingOff) {
+        return false
+      }
+      finish(active, { status: cancelled })
+      return true
+    },
+  }
+}
