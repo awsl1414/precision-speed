@@ -15,6 +15,7 @@ export interface BusinessHandlerOptions {
   readWechatContext: () => unknown
   identity: IdentityPort
   community?: CommunityPort
+  communityForRequest?: (openId: string | null) => CommunityPort
   now?: () => number
 }
 
@@ -24,7 +25,7 @@ type BusinessResponse = IdentityResponseV1 | CommunityResponseV1
 type BusinessRequest = IdentityRequestV1 | CommunityRequestV1
 type BusinessDataByOperation = IdentityDataByOperation & CommunityDataByOperation
 
-interface BusinessHandlerWithCommunity {
+export interface BusinessHandlerWithCommunity {
   <Request extends BusinessRequest>(event: Request): Promise<CloudResponseV1<BusinessDataByOperation[Request['op']]>>
   (event: unknown): Promise<BusinessResponse>
 }
@@ -40,7 +41,7 @@ type IdentityRoutes = {
   [Op in IdentityOperation]: (context: TrustedIdentityContext, sessionToken?: string) => Promise<IdentityResult<IdentityDataByOperation[Op]>>
 }
 
-export function createBusinessHandler(options: BusinessHandlerOptions & { community?: undefined }): BusinessHandler
+export function createBusinessHandler(options: BusinessHandlerOptions & { community?: undefined, communityForRequest?: undefined }): BusinessHandler
 export function createBusinessHandler(options: BusinessHandlerOptions): BusinessHandlerWithCommunity
 export function createBusinessHandler({
   appId,
@@ -49,6 +50,7 @@ export function createBusinessHandler({
   readWechatContext,
   identity,
   community,
+  communityForRequest,
   now = Date.now,
 }: BusinessHandlerOptions): (event: unknown) => Promise<BusinessResponse> {
   if (!appId || appId.trim() !== appId || !environmentId || environmentId.trim() !== environmentId) {
@@ -124,7 +126,8 @@ export function createBusinessHandler({
         return failure(decoded.code, decoded.issue)
       }
       if (isCommunityRequest(decoded.request)) {
-        const result = await handleCommunityRequest(decoded.request, context, identity, community)
+        const requestCommunity = communityForRequest?.(context.openId) ?? community
+        const result = await handleCommunityRequest(decoded.request, context, identity, requestCommunity)
         return { ...result, requestId, serverTimeMs }
       }
       const { op, input, sessionToken } = decoded.request

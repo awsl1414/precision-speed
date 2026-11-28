@@ -98,3 +98,26 @@ node24 --test tests/cloud-identity/*.test.ts tests/identity-client/*.test.ts
 ```
 
 将 `node24` 换成本机 Node.js 24.11.1 的可执行路径。发布前重跑锁文件审计，并由获授权人员在目标 V1 环境完成上文验收，重点核对平台注入的临时凭证、实际文档读写以及冲突后的事务回滚。后续仅在上游稳定 SDK 的锁定依赖已通过同样的审计、包装和身份验收后移除覆盖。
+
+## 纯文字社区 V1
+
+同一 `precision_business` 事件入口提供公开帖子列表、详情和回复列表，以及登录后的发帖、发回复和本人删除。继续使用上文的 AppID、云环境、身份密钥和微信直达权限。 [业务交付 ADR](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md)
+
+在同一文档型数据库创建下列集合。各集合使用 `_id` 的内置唯一主键，对小程序客户端设置 `{ "read": false, "write": false }`。使用事件函数的环境运行身份完成读取和事务写入，公开页面也通过该函数读取。 [数据库安全规则](https://docs.cloudbase.net/database/security-rules) · [索引管理](https://docs.cloudbase.net/database/data-index)
+
+- `posts` 的 `_id` 为确定性帖子 ID。字段为 `ownerId`、`nickname`、`category`、`title`、`body`、`submittedAtMs`、`state`、`revision` 和 `replyCount`，按状态附 `publishedAtMs`、`deletedAtMs` 或 `reviewFailure`。创建普通组合索引 `(state ASC, publishedAtMs DESC, _id DESC)` 和 `(state ASC, category ASC, publishedAtMs DESC, _id DESC)`。
+- `replies` 的 `_id` 为确定性回复 ID。字段为 `postId`、`ownerId`、`nickname`、`body`、`publishedAtMs`、`state`，删除时附 `deletedAtMs`。创建普通组合索引 `(postId ASC, state ASC, publishedAtMs ASC, _id ASC)`。
+- `mutation_receipts` 的 `_id` 为用户、操作和请求号的摘要。字段为 `payloadDigest`、`purgeAtMs` 和 `result`，结果记录目标 ID 或规范化审核失败。创建普通组合索引 `(purgeAtMs ASC, _id ASC)` 供后续按期限清理。业务入口保留 30 天回执所需的清理时间为 Unix 整毫秒，物理清理由维护入口接续。
+
+发布环境在函数服务端注入 `CURSOR_SIGNING_KEY` 和 `WX_APP_SECRET`。`CURSOR_SIGNING_KEY` 使用稳定的 32 个随机字节并编码为无填充 base64url，同一环境的各函数实例使用相同值。缺失或格式无效时，函数会从 `IDENTITY_HASH_KEY` 按 AppID 和环境分域派生备用游标密钥，供公开浏览使用。切换密钥会使旧游标失效，用户从第一页恢复。
+
+待开通审核时可省略 `WX_APP_SECRET`，保持公开浏览可用。新的文本提交返回可重试的 `REVIEW_UNAVAILABLE`，领域服务照常保存私有审核状态或回执，已确认的请求可按幂等契约重放，作者仍可删除。启用发布时由密钥持有人注入 `WX_APP_SECRET`，并给函数配置固定公网出口，将出口 IP 登记到微信接口白名单。HTTPS 稳定凭据在函数实例内按返回期限缓存。每次 HTTPS 请求的超时为 2.5 秒，凭据失效时重新取证并重试一次。运维诊断仅保留脱敏信息，关闭日志中的审核请求体、URL 查询参数和凭据。 [微信稳定凭据](https://developers.weixin.qq.com/miniprogram/dev/server/API/mp-access-token/api_getstableaccesstoken.html) · [微信文本审核 V2](https://developers.weixin.qq.com/miniprogram/dev/server/API/sec-center/sec-check/api_msgseccheck.html)
+
+```sh
+node --test tests/cloud-identity/*.test.ts tests/identity-client/*.test.ts tests/community-text/*.test.ts tests/cloud-community-route/*.test.ts
+node server/adapters/cloudbase/business/build.mjs
+unzip -tq server/adapters/cloudbase/dist/precision_business.zip
+node --permission --allow-fs-read='*' tests/cloud-community-route/package-smoke.mjs
+```
+
+以上验收使用 SDK 或请求替身。实际环境待授权人员验证集合权限和组合索引命中、缺失键并发创建与回滚、分页时的删除可见性、微信账号近期访问要求以及固定出口下的稳定凭据刷新和审核额度。

@@ -1,8 +1,13 @@
 import type { IdentitySessionRecord, IdentityStore, IdentityTransaction } from '../../../modules/identity/index.ts'
-import type { BusinessHandler } from './index.ts'
+import type { CommunityCloudbaseDatabase } from './community-store.ts'
+import type { BusinessHandler, BusinessHandlerWithCommunity } from './index.ts'
 import { Buffer } from 'node:buffer'
+import { createHmac } from 'node:crypto'
 import { setTimeout } from 'node:timers/promises'
+import { createCommunityService } from '../../../modules/community/index.ts'
 import { createIdentityService } from '../../../modules/identity/index.ts'
+import { createWechatTextReviewer } from './community-review.ts'
+import { cloudbaseCommunityTransaction, createCloudbaseCommunityStore } from './community-store.ts'
 import { createBusinessHandler } from './index.ts'
 
 type IdentityCollection = 'users' | 'nickname_claims' | 'sessions' | 'maintainers'
@@ -17,15 +22,28 @@ export interface CloudbaseCollections {
   }
 }
 
-export interface CloudbaseDatabase extends CloudbaseCollections {
-  runTransaction: <Result>(work: (transaction: CloudbaseCollections) => Promise<Result>, retries: number) => Promise<Result>
+interface TransactionalDatabase<Collections> {
+  runTransaction: <Result>(work: (transaction: Collections) => Promise<Result>, retries: number) => Promise<Result>
 }
+
+export interface CloudbaseDatabase extends CloudbaseCollections, TransactionalDatabase<CloudbaseCollections> {}
 
 export interface WechatCloud {
   readonly DYNAMIC_CURRENT_ENV: symbol | undefined
   init: (options: { env: symbol }) => void
   database: (options: { throwOnNotFound: false }) => CloudbaseDatabase
   getWXContext: () => unknown
+}
+
+type BusinessDatabase = CloudbaseDatabase & CommunityCloudbaseDatabase
+
+export interface WechatBusinessCloud extends WechatCloud {
+  database: (options: { throwOnNotFound: false }) => BusinessDatabase
+}
+
+interface CloudbaseBusinessOptions {
+  fetch?: typeof globalThis.fetch
+  now?: () => number
 }
 
 function requiredEnv(environment: NodeJS.ProcessEnv, name: string): string {
@@ -36,10 +54,16 @@ function requiredEnv(environment: NodeJS.ProcessEnv, name: string): string {
   return value
 }
 
-function readIdentityKey(environment: NodeJS.ProcessEnv): Buffer {
-  const encoded = requiredEnv(environment, 'IDENTITY_HASH_KEY')
+function readKey(encoded: string): Buffer | undefined {
   const key = Buffer.from(encoded, 'base64url')
-  if (key.length !== 32 || key.toString('base64url') !== encoded || !key.some(byte => byte !== 0)) {
+  if (key.length === 32 && key.toString('base64url') === encoded && key.some(byte => byte !== 0)) {
+    return key
+  }
+}
+
+function readIdentityKey(environment: NodeJS.ProcessEnv): Buffer {
+  const key = readKey(requiredEnv(environment, 'IDENTITY_HASH_KEY'))
+  if (!key) {
     throw new Error('IDENTITY_HASH_KEY 需要 32 个随机字节的无填充 base64url 编码')
   }
   return key
@@ -128,39 +152,49 @@ const transactionRetries = 3
 const initialRetryDelayMs = 25
 const conflictCodes = new Set(['DATABASE_TRANSACTION_CONFLICT', 'DATABASE_DUPLICATE_WRITE'])
 
-export function createCloudbaseIdentityStore(getDatabase: () => CloudbaseDatabase): IdentityStore {
-  return {
-    ...identityReader(getDatabase),
-    async transaction(work) {
-      const database = getDatabase()
-      for (let attempt = 0; ; attempt++) {
-        let documentErrorCanBeConflict = false
+async function runCloudbaseTransaction<Collections, Result>(
+  database: TransactionalDatabase<Collections>,
+  work: (transaction: Collections) => Promise<Result>,
+): Promise<Result> {
+  for (let attempt = 0; ; attempt++) {
+    let documentErrorCanBeConflict = false
+    try {
+      return await database.runTransaction(async (transaction) => {
         try {
-          return await database.runTransaction(async (transaction) => {
-            try {
-              return await work(identityTransaction(transaction))
-            }
-            catch (error) {
-              // wx-server-sdk 4.0.2 把文档操作的部分冲突码归入 -501001。回调失败时由 SDK 尝试回滚后才重试，避免重放结果未知的提交。
-              documentErrorCanBeConflict = typeof error === 'object' && error !== null && 'errCode' in error && error.errCode === -501001
-              throw error
-            }
-          }, 0)
+          return await work(transaction)
         }
         catch (error) {
-          const conflict = typeof error === 'object' && error !== null && 'code' in error
-            && typeof error.code === 'string' && conflictCodes.has(error.code)
-          if (attempt === transactionRetries || !(conflict || documentErrorCanBeConflict)) {
-            throw error
-          }
-          await setTimeout(initialRetryDelayMs * 2 ** attempt)
+          // wx-server-sdk 4.0.2 把文档操作的部分冲突码归入 -501001。回调失败时由 SDK 尝试回滚后才重试，避免重放结果未知的提交。
+          documentErrorCanBeConflict = typeof error === 'object' && error !== null && 'errCode' in error && error.errCode === -501001
+          throw error
         }
+      }, 0)
+    }
+    catch (error) {
+      const conflict = typeof error === 'object' && error !== null && 'code' in error
+        && typeof error.code === 'string' && conflictCodes.has(error.code)
+      if (attempt === transactionRetries || !(conflict || documentErrorCanBeConflict)) {
+        throw error
       }
-    },
+      await setTimeout(initialRetryDelayMs * 2 ** attempt)
+    }
   }
 }
 
-export function createCloudbaseBusinessHandler(cloud: WechatCloud, environment: NodeJS.ProcessEnv): BusinessHandler {
+export function createCloudbaseIdentityStore(getDatabase: () => CloudbaseDatabase): IdentityStore {
+  return {
+    ...identityReader(getDatabase),
+    transaction: async work => runCloudbaseTransaction(getDatabase(), transaction => work(identityTransaction(transaction))),
+  }
+}
+
+export function createCloudbaseBusinessHandler(cloud: WechatBusinessCloud, environment: NodeJS.ProcessEnv, options?: CloudbaseBusinessOptions): BusinessHandlerWithCommunity
+export function createCloudbaseBusinessHandler(cloud: WechatCloud, environment: NodeJS.ProcessEnv): BusinessHandler
+export function createCloudbaseBusinessHandler(
+  cloud: WechatCloud,
+  environment: NodeJS.ProcessEnv,
+  { fetch, now = Date.now }: CloudbaseBusinessOptions = {},
+): BusinessHandlerWithCommunity {
   const appId = requiredEnv(environment, 'PRECISION_WX_APPID')
   const environmentId = requiredEnv(environment, 'CLOUDBASE_ENV')
   const devTools = environment.ALLOW_WX_DEVTOOLS ?? 'false'
@@ -169,7 +203,7 @@ export function createCloudbaseBusinessHandler(cloud: WechatCloud, environment: 
   }
 
   let database: CloudbaseDatabase | undefined
-  const store = createCloudbaseIdentityStore(() => {
+  function getDatabase() {
     if (!database) {
       const env = cloud.DYNAMIC_CURRENT_ENV
       if (env === undefined) {
@@ -179,13 +213,38 @@ export function createCloudbaseBusinessHandler(cloud: WechatCloud, environment: 
       database = cloud.database({ throwOnNotFound: false })
     }
     return database
-  })
+  }
+
+  function getCommunityDatabase(): CommunityCloudbaseDatabase {
+    const database = getDatabase()
+    if (!('command' in database)) {
+      throw new Error('微信 SDK 未提供社区数据库查询接口')
+    }
+    return database as BusinessDatabase
+  }
+
+  const identityHashKey = readIdentityKey(environment)
+  const cursorScope = JSON.stringify(['precision.community.cursor.v1', appId, environmentId])
+  const cursorSigningKey = readKey(environment.CURSOR_SIGNING_KEY ?? '') ?? createHmac('sha256', identityHashKey).update(cursorScope).digest()
+  const reviewText = createWechatTextReviewer({ appId, appSecret: environment.WX_APP_SECRET, fetch, now })
+  const communityStore = createCloudbaseCommunityStore(getCommunityDatabase)
 
   return createBusinessHandler({
     appId,
     environmentId,
     allowDevTools: devTools === 'true',
     readWechatContext: () => cloud.getWXContext(),
-    identity: createIdentityService({ store, identityHashKey: readIdentityKey(environment) }),
+    identity: createIdentityService({ store: createCloudbaseIdentityStore(getDatabase), identityHashKey, now }),
+    communityForRequest: openId => createCommunityService({
+      store: communityStore,
+      runTransaction: work => runCloudbaseTransaction(
+        getCommunityDatabase(),
+        transaction => work(cloudbaseCommunityTransaction(transaction)),
+      ),
+      now,
+      cursorSigningKey,
+      reviewText: (_actor, input) => reviewText(openId, input),
+    }),
+    now,
   })
 }
