@@ -38,6 +38,7 @@ definePageJson({ navigationBarTitleText: '发布帖子', disableScroll: true })
 
 const categories = Object.keys(categoryLabels) as CommunityCategory[]
 const layout = ref(readWindowLayout())
+const sheetTopInset = computed(() => layout.value.statusBarHeight + layout.value.navigationBarHeight)
 const { identity } = cloudRuntime
 const current = ref(createAuthorDraft(undefined, createComposeImages))
 const draft = computed(() => current.value.text)
@@ -792,6 +793,7 @@ async function back() {
       :read-failed="scoreReadFailed"
       :selected-id="selectedScore?.id"
       :bottom-inset="layout.bottomInset"
+      :top-inset="sheetTopInset"
       @close="closeScoreOverlay"
       @retry="refreshScores"
       @select="selectScore"
@@ -802,6 +804,7 @@ async function back() {
       kind="sheet"
       title="测速附件"
       :bottom-inset="layout.bottomInset"
+      :top-inset="sheetTopInset"
       close-label="返回草稿"
       confirm-label="更换记录"
       @close="closeScoreOverlay"
@@ -817,6 +820,7 @@ async function back() {
       :initial-query="pickerQuery"
       :focus-search="pickerFromBody"
       :bottom-inset="layout.bottomInset"
+      :top-inset="sheetTopInset"
       @close="closeTopicPicker('cancel')"
       @select="selectTopic"
     />
@@ -825,6 +829,7 @@ async function back() {
       kind="sheet"
       :title="managingTopicTitle"
       :bottom-inset="layout.bottomInset"
+      :top-inset="sheetTopInset"
       @close="closeTopicActions"
     >
       <button v-if="canSetPrimary" class="community-primary compose-topics__manage" @tap="editTopic('primary')">
@@ -840,6 +845,7 @@ async function back() {
       kind="sheet"
       title="添加图片"
       :bottom-inset="layout.bottomInset"
+      :top-inset="sheetTopInset"
       close-label="取消"
       @close="closeImageOverlay"
     >
@@ -887,6 +893,7 @@ async function back() {
       :busy="busy"
       :covered="!!prompt"
       :bottom-inset="layout.bottomInset"
+      :top-inset="sheetTopInset"
       :close-on-backdrop="false"
       close-label="返回草稿"
       :confirm-label="busy ? '处理中…' : recovering ? '查询提交状态' : '确认发布'"

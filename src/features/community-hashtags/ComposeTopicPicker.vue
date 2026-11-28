@@ -11,6 +11,7 @@ const props = defineProps<{
   initialQuery: string
   focusSearch: boolean
   bottomInset: number
+  topInset: number
 }>()
 const emit = defineEmits<{
   close: []
@@ -86,7 +87,14 @@ function createTopic() {
 </script>
 
 <template>
-  <ActionOverlay open kind="sheet" title="关联话题" :bottom-inset="bottomInset" @close="emit('close')">
+  <ActionOverlay
+    open
+    kind="sheet"
+    title="关联话题"
+    :bottom-inset="bottomInset"
+    :top-inset="topInset"
+    @close="emit('close')"
+  >
     <view class="topic-search">
       <text class="topic-search__hash">#</text>
       <input

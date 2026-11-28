@@ -9,6 +9,7 @@ const props = defineProps<{
   readFailed: boolean
   selectedId?: string
   bottomInset: number
+  topInset: number
 }>()
 
 const emit = defineEmits<{
@@ -37,6 +38,7 @@ function takeAction() {
     title="选择测速记录"
     :description="records.length ? '附上一次自己的成功测速。延迟为请求延迟。' : ''"
     :bottom-inset="bottomInset"
+    :top-inset="topInset"
     :close-label="actionLabel ? '返回草稿' : undefined"
     :confirm-label="actionLabel"
     @close="emit('close')"

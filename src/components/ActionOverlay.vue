@@ -8,6 +8,7 @@ const props = withDefaults(defineProps<{
   description?: string
   busy?: boolean
   bottomInset?: number
+  topInset?: number
   layer?: number
   covered?: boolean
   closeOnBackdrop?: boolean
@@ -18,6 +19,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   busy: false,
   bottomInset: 0,
+  topInset: 0,
   layer: 0,
   covered: false,
   closeOnBackdrop: true,
@@ -32,6 +34,9 @@ const emit = defineEmits<{
 
 const locked = computed(() => !props.open || props.busy || props.covered)
 const overlayZIndex = computed(() => 100 + props.layer)
+const sheetMaxHeight = computed(() =>
+  props.kind === 'sheet' && props.topInset > 20 ? `calc(100% - ${props.topInset}px)` : undefined,
+)
 const panelPaddingBottom = computed(() =>
   props.kind === 'sheet' ? `calc(10px + ${Math.max(0, props.bottomInset)}px)` : '12px',
 )
@@ -74,6 +79,8 @@ function stopPropagation() {}
       />
       <scroll-view
         class="action-overlay__panel"
+        :class="{ 'action-overlay__panel--bounded': sheetMaxHeight }"
+        :style="{ maxHeight: sheetMaxHeight }"
         aria-role="dialog"
         :aria-label="title"
         :aria-modal="!covered"
@@ -180,6 +187,12 @@ function stopPropagation() {}
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 20px;
+}
+
+.action-overlay__panel--bounded {
+  /* 只有 max-height 时，微信 WebView 的内部滚动容器仍按内容撑高，超出面板的列表无法滚到。 */
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .action-overlay__inner {
