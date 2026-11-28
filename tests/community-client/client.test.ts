@@ -5,6 +5,7 @@ import { createCommunityAuthorClient } from '../../src/features/community-author
 import { createCommunityTopicClient } from '../../src/features/community-hashtags/public-client.ts'
 import { openCommunityTopic } from '../../src/features/community-hashtags/public-runtime.ts'
 import { createCommunityClient, isMissingPost } from '../../src/features/community/index.ts'
+import { presentPublicScoreAttachment, scoreAttachmentReadingsNote } from '../../src/features/community/score-attachment.ts'
 import { createModerationClient } from '../../src/features/moderation/client.ts'
 import { createWechatCloudRuntime } from '../../src/platform/wechat/cloud-runtime.ts'
 import { goBack, openPage } from '../../src/platform/wechat/navigation.ts'
@@ -219,6 +220,54 @@ test('严格校验社区 DTO、时间锚点、分类及详情 ID', async () => {
   await assert.rejects(client.replies({ postId: 'post-1' }), invalid)
   response = page([{ ...reply, mine: true }])
   assert.deepEqual(await client.replies({ postId: 'post-1' }), response)
+})
+
+test('公开详情按查看者的单位呈现用户分享附件，并兼容无附件的投影', async () => {
+  let response: unknown = postDetail
+  const cloud = cloudHost(() => success(response))
+  const client = createCommunityClient(createWechatCloudRuntime('test', cloud.host).call)
+  const input = { postId: postDetail.postId }
+  const readings = {
+    nodeLabel: '华东测速节点',
+    source: 'userShared',
+    downloadBps: 80_000_000,
+    uploadBps: 4_000_000,
+    latencyMs: 0,
+  }
+  const networks = [
+    ['wifi', 'Wi-Fi'],
+    ['2g', '2G'],
+    ['3g', '3G'],
+    ['4g', '4G'],
+    ['5g', '5G'],
+    ['unknown', '未知'],
+  ]
+
+  assert.equal((await client.post(input)).attachment, undefined)
+  for (const [networkType, network] of networks) {
+    response = { ...postDetail, attachment: { ...readings, networkType } }
+    const { attachment } = await client.post(input)
+    assert.ok(attachment)
+    assert.deepEqual(presentPublicScoreAttachment(attachment, 'MB/s'), {
+      nodeLabel: readings.nodeLabel,
+      source: '用户分享',
+      network,
+      metrics: {
+        download: { value: '10 MB/s', ariaLabel: '下载 10 MB/s' },
+        upload: { value: '0.5 MB/s', ariaLabel: '上传 0.5 MB/s' },
+        latency: { value: '0 ms', ariaLabel: '请求延迟 0 ms' },
+      },
+    })
+    const { metrics } = presentPublicScoreAttachment(attachment, 'Mbps')
+    assert.equal(metrics.download.value, '80 Mbps')
+    assert.equal(metrics.upload.value, '4 Mbps')
+  }
+  assert.equal(scoreAttachmentReadingsNote, '延迟为请求延迟。设备读数未经测速服务独立验证。')
+
+  response = { ...postDetail, attachment: { ...readings, source: 'verified', networkType: 'wifi' } }
+  await assert.rejects(client.post(input), { reason: 'invalid-response' })
+  response = { ...postDetail, attachment: { ...readings, networkType: 'wifi', finishedAtMs: 500 } }
+  await assert.rejects(client.post(input), { reason: 'invalid-response' })
 })
 
 test('公共列表、话题、详情、作者及举报读取接受带图投影并保留顺序和权限边界', async () => {

@@ -15,13 +15,13 @@ import CommunityStatus from '../../features/community/CommunityStatus.vue'
 import { categoryLabels, describeReadError, formatCommunityTime, isMissingPost } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
+import PublicScoreAttachment from '../../features/community/PublicScoreAttachment.vue'
 import { removePublicPost, useRemovedPublicPosts } from '../../features/community/remove-public-post'
 import { community, createCommunityConfirmation } from '../../features/community/runtime'
 import { textLimits, validateReplyDraft } from '../../features/community/text-draft'
 import { communityCommand } from '../../features/community/write'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
 import ReportPrompt from '../../features/moderation/ReportPrompt.vue'
-import { formatLatency, formatSpeed } from '../../features/speed-units/index'
 import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
 import { goBack, selectTab, syncTabBar, tabPaths } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
@@ -448,12 +448,7 @@ async function openTopic(topicId: string) {
           <text class="community-detail__body">{{ post.body }}</text>
           <CommunityTopicTags :topics="post.topics" @select="openTopic" />
           <CommunityPostImages v-if="tiles.length" :tiles="tiles" @open="images.open" @render-error="images.failedToRender" />
-          <view v-if="post.attachment" class="community-detail__attachment">
-            <text>{{ post.attachment.nodeLabel }}</text>
-            <text class="community-detail__meta">
-              下载 {{ formatSpeed(post.attachment.downloadBps / 1000000) }} · 上传 {{ formatSpeed(post.attachment.uploadBps / 1000000) }} · 延迟 {{ formatLatency(post.attachment.latencyMs) }}
-            </text>
-          </view>
+          <PublicScoreAttachment v-if="post.attachment" :attachment="post.attachment" />
 
           <text class="community-detail__reply-count">回复 · {{ post.replyCount }}</text>
           <CommunityStatus
@@ -599,17 +594,6 @@ async function openTopic(topicId: string) {
   font-size: 14px;
   line-height: 24px;
   white-space: pre-wrap;
-}
-
-.community-detail__attachment {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px;
-  margin: 12px 0;
-  font-size: 14px;
-  background: var(--ps-color-panel);
-  border-radius: 12px;
 }
 
 .community-detail__reply-count {

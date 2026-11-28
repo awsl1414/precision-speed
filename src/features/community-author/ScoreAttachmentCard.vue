@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ScoreAttachmentView } from './score-attachment'
 import SpeedMetrics from '../../components/SpeedMetrics.vue'
+import { scoreAttachmentReadingsNote } from '../community/score-attachment'
 
 defineProps<{
   record: ScoreAttachmentView
@@ -22,7 +23,7 @@ defineProps<{
     />
     <view v-if="preview">
       <text class="score-attachment__detail">网络类型 · {{ record.network }}</text>
-      <text class="score-attachment__detail score-attachment__note">延迟为请求延迟。设备读数未经测速服务独立验证。</text>
+      <text class="score-attachment__detail score-attachment__note">{{ scoreAttachmentReadingsNote }}</text>
     </view>
   </view>
 </template>
