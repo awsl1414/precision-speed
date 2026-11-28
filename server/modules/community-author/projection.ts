@@ -41,7 +41,7 @@ function finiteRange(value: unknown, min: number, max: number): value is number 
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
 }
 
-function scoreAttachment(value: unknown): AuthorScoreAttachment | undefined {
+export function scoreAttachment(value: unknown): AuthorScoreAttachment | undefined {
   const { nodeLabel, source, downloadBps, uploadBps, latencyMs, networkType } = record(value)
   const network = networkTypes.find(type => type === networkType)
   if (source === 'userShared' && isString(nodeLabel) && network

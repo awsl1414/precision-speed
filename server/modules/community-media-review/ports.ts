@@ -98,6 +98,7 @@ export interface ImageReviewTransaction extends ImageReviewSubmissionTransaction
     readonly postId: string
     readonly revision: number
     readonly publishedAtMs: number
+    readonly images: readonly (ReviewProof & { readonly imageId: string })[]
   }) => Promise<void>
 }
 

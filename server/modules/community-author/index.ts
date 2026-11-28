@@ -8,6 +8,7 @@ import { createAuthorCursor } from './cursor.ts'
 import { detailPost, draftPost, publicContentCandidates, summarizePost } from './projection.ts'
 
 export type { AuthorPostRecord, AuthorPostScan, AuthorSortTuple, CommunityAuthorDependencies, CommunityAuthorStore, VerifiedPublicContent } from './ports.ts'
+export { scoreAttachment } from './projection.ts'
 
 type Author = Pick<CommunityActor, 'userId'>
 

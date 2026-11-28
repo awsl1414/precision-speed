@@ -44,32 +44,34 @@ function finishedWork(work: ImageReviewWork, outcome: Finished['outcome'], nowMs
   return { ...workIdentity(work), state: 'done', outcome, purgeAtMs: nowMs + reviewRetentionMs, ...(proof ? { proof } : {}) }
 }
 
-async function verifiedPass(tx: ImageReviewTransaction, appId: string, post: ImageReviewPost, work: Finished): Promise<boolean> {
+async function verifiedPass(tx: ImageReviewTransaction, appId: string, post: ImageReviewPost, work: Finished) {
   const { proof } = work
   if (!proof) {
-    return false
+    return null
   }
   const trace = await tx.getTrace(proof.traceKey)
   const inbox = await tx.getInbox(proof.traceKey)
-  return !!trace && !!inbox && matchesTrace(work, trace, proof) && inbox.state === 'processed'
+  return trace && inbox && matchesTrace(work, trace, proof) && inbox.state === 'processed'
     && inboxOutcome(appId, work, trace, inbox) === 'passed'
     && (await currentFullImage(tx, post, work))?.contentDigest === proof.contentHash
+    ? { imageId: work.imageId, ...proof }
+    : null
 }
 
 async function syncPost(tx: ImageReviewTransaction, appId: string, post: ImageReviewPost, nowMs: number): Promise<void> {
   const works = await Promise.all(post.imageIds.map(imageId => tx.getWork(imageReviewWorkId({ postId: post.postId, revision: post.revision, imageId }))))
   if (post.state === 'pending' && works.length > 0 && works.every((work): work is Finished => work?.state === 'done' && work.outcome === 'passed')) {
     const passes = await Promise.all(works.map(work => verifiedPass(tx, appId, post, work)))
+    if (passes.every(pass => pass !== null)) {
+      await tx.publishPost({ postId: post.postId, revision: post.revision, publishedAtMs: nowMs, images: passes })
+      return
+    }
     for (const [index, work] of works.entries()) {
       if (!passes[index]) {
         const failed = finishedWork(work, 'unavailable', nowMs, work.proof)
         await tx.putWork(failed)
         works[index] = failed
       }
-    }
-    if (works.every(work => work.outcome === 'passed')) {
-      await tx.publishPost({ postId: post.postId, revision: post.revision, publishedAtMs: nowMs })
-      return
     }
   }
 

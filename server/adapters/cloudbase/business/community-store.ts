@@ -10,6 +10,7 @@ import type {
   ReviewFailure,
 } from '../../../modules/community/index.ts'
 import { isDeepStrictEqual } from 'node:util'
+import { readReviewPublication, readTopicApproval } from './community-review-records.ts'
 
 type CollectionName = 'posts' | 'replies' | 'mutation_receipts'
 type PublicationCollection = Exclude<CollectionName, 'mutation_receipts'>
@@ -76,7 +77,7 @@ function list(value: unknown): readonly unknown[] {
   return Array.isArray(value) ? value : invalidRecord()
 }
 
-function readFailure(value: unknown): ReviewFailure {
+export function readCloudbaseReviewFailure(value: unknown): ReviewFailure {
   const { code, issues } = record(value)
   return {
     code: oneOf(code, 'CONTENT_REJECTED', 'REVIEW_UNAVAILABLE'),
@@ -87,7 +88,7 @@ function readFailure(value: unknown): ReviewFailure {
   }
 }
 
-function readPost(id: string, data: Document): PostRecord {
+export function readCloudbasePost(id: string, data: Document): PostRecord {
   const state = oneOf(data.state, 'pending', 'published', 'rejected', 'reviewUnavailable', 'takenDown', 'deleted')
   return {
     postId: id,
@@ -102,7 +103,10 @@ function readPost(id: string, data: Document): PostRecord {
     state,
     ...(state === 'published' || data.publishedAtMs !== undefined ? { publishedAtMs: integer(data.publishedAtMs) } : {}),
     ...(data.deletedAtMs === undefined ? {} : { deletedAtMs: integer(data.deletedAtMs) }),
-    ...(data.reviewFailure === undefined ? {} : { reviewFailure: readFailure(data.reviewFailure) }),
+    ...(data.reviewFailure === undefined ? {} : { reviewFailure: readCloudbaseReviewFailure(data.reviewFailure) }),
+    ...(data.reviewSubmissionDigest === undefined ? {} : { reviewSubmissionDigest: text(data.reviewSubmissionDigest) }),
+    ...(data.reviewTopicApproval === undefined ? {} : { reviewTopicApproval: readTopicApproval(data.reviewTopicApproval) }),
+    ...(data.reviewPublication === undefined ? {} : { reviewPublication: readReviewPublication(data.reviewPublication) }),
     ...(data.imageIds === undefined ? {} : { imageIds: list(data.imageIds) }),
     ...(data.topics === undefined ? {} : { topics: list(data.topics) }),
     ...(data.topicSubmissionDigest === undefined ? {} : { topicSubmissionDigest: text(data.topicSubmissionDigest) }),
@@ -130,7 +134,7 @@ function readReceipt(data: Document): MutationReceipt {
     purgeAtMs: integer(data.purgeAtMs),
     result: Object.hasOwn(result, 'targetId')
       ? { targetId: text(result.targetId) }
-      : { reviewFailure: readFailure(result.reviewFailure) },
+      : { reviewFailure: readCloudbaseReviewFailure(result.reviewFailure) },
   }
 }
 
@@ -150,7 +154,7 @@ function pointReader(read: (collection: CollectionName, id: string) => Promise<D
   return {
     async getPost(id: string) {
       const data = await read('posts', id)
-      return data && readPost(id, data)
+      return data && readCloudbasePost(id, data)
     },
     async getReply(id: string) {
       const data = await read('replies', id)
@@ -225,21 +229,29 @@ export function createCloudbaseCommunityStore(getDatabase: () => CommunityCloudb
 }
 
 export function cloudbaseCommunityTransaction(transaction: CommunityCloudbaseCollections): CommunityTransaction {
-  const observed = new Map<string, boolean>()
+  const observed = new Map<string, Document | null>()
 
   async function read(name: CollectionName, id: string) {
+    const key = `${name}/${id}`
+    const previous = observed.get(key)
+    if (previous !== undefined) {
+      return previous
+    }
     const data = await documentData(transaction.collection(name).doc(id), id)
-    observed.set(`${name}/${id}`, data !== null)
+    observed.set(key, data)
     return data
   }
 
   async function put(name: CollectionName, id: string, data: Document) {
-    const key = `${name}/${id}`
-    const exists = observed.get(key) ?? ((await read(name, id)) !== null)
+    const current = await read(name, id)
+    const next = { ...data, _id: id }
+    if (isDeepStrictEqual(current, next)) {
+      return
+    }
     const collection = transaction.collection(name)
-    if (!exists) {
+    if (current === null) {
       // 利用主键唯一约束，使两个都读到空键的事务无法同时成功创建记录。
-      const { _id } = await collection.add({ data: { ...data, _id: id } })
+      const { _id } = await collection.add({ data: next })
       if (_id !== id) {
         invalidRecord()
       }
@@ -247,12 +259,11 @@ export function cloudbaseCommunityTransaction(transaction: CommunityCloudbaseCol
     else {
       // 整文档替换会移除已失效的可选字段，例如重审通过后的 reviewFailure。
       const { _id, stats } = await collection.doc(id).set({ data })
-      const replaced = stats.updated === 1 || (stats.updated === 0 && isDeepStrictEqual(await read(name, id), { ...data, _id: id }))
-      if (_id !== id || !replaced) {
+      if (_id !== id || stats.updated !== 1) {
         invalidRecord()
       }
     }
-    observed.set(key, true)
+    observed.set(`${name}/${id}`, next)
   }
 
   return {

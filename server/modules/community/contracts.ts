@@ -1,5 +1,5 @@
 import type { TopicReference } from '../../../shared/cloud/topics.ts'
-import type { TopicReviewDependencies, TopicTransaction } from '../community-topics/index.ts'
+import type { TopicApproval, TopicReviewDependencies, TopicTransaction } from '../community-topics/index.ts'
 
 export type CommunityCategory = 'networkExperience' | 'broadbandPlan'
 
@@ -42,6 +42,12 @@ export interface ReviewFailure {
   issues: readonly CommunityIssue[]
 }
 
+export interface ImageReviewPublication {
+  readonly revision: number
+  readonly images: readonly { readonly imageId: string, readonly contentDigest: string }[]
+  readonly attachment: boolean
+}
+
 export interface PostRecord {
   postId: string
   ownerId: string
@@ -56,6 +62,9 @@ export interface PostRecord {
   revision: number
   state: 'pending' | 'published' | 'rejected' | 'reviewUnavailable' | 'takenDown' | 'deleted'
   reviewFailure?: ReviewFailure
+  reviewSubmissionDigest?: string
+  reviewTopicApproval?: TopicApproval
+  reviewPublication?: ImageReviewPublication
   imageIds?: readonly unknown[]
   topics?: readonly unknown[]
   topicSubmissionDigest?: string

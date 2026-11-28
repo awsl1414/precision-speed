@@ -32,10 +32,10 @@ export interface MediaCloudbaseQueries {
 
 export type MediaCloudbaseRunner = <T>(work: (transaction: MediaCloudbaseCollections) => Promise<T>) => Promise<T>
 
-export function cloudbaseMediaRunner<Collections>(
+export function cloudbaseMediaRunner<Collections, Adapted>(
   getDatabase: () => { runTransaction: <T>(work: (transaction: Collections) => Promise<T>, retries: number) => Promise<T> },
-  adapt: (transaction: Collections) => MediaCloudbaseCollections,
-): MediaCloudbaseRunner {
+  adapt: (transaction: Collections) => Adapted,
+): <T>(work: (transaction: Adapted) => Promise<T>) => Promise<T> {
   return async (work) => {
     for (let attempt = 0; ; attempt++) {
       let documentConflict = false
@@ -73,7 +73,7 @@ interface NodeCloudbaseCollections {
   }
 }
 
-function nodeResult<T extends object>(result: T): T {
+export function nodeResult<T extends object>(result: T): T {
   if ('code' in result && result.code) {
     throw result
   }

@@ -43,4 +43,4 @@ OpenID 只在等待处理或持有处理租约的活动工作项暂存，进入�
 
 ## 本地验证
 
-在 Node.js 24.11.1 执行 `node --test tests/community-media-review/*.test.ts`。确定时钟和内存事务替身覆盖封存源派生、真实收件格式、乱序回调、版本及 attempt 隔离、租约恢复、失败和并发发布回滚。CloudBase 事务实现、函数调度、真实审核传输和 COS 净化装配由各适配层完成。
+在 Node.js 24.11.1 执行 `node --test tests/community-media-review/*.test.ts`。确定时钟和内存事务替身覆盖封存源派生、真实收件格式、乱序回调、版本及 attempt 隔离、租约恢复、失败和并发发布回滚。CloudBase 的事务、扫描、回收及接线说明见适配文档。 [CloudBase 审核事务](../../adapters/cloudbase/media-maintenance/README.md)
