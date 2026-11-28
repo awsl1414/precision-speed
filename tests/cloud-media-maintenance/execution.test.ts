@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 // eslint-disable-next-line test/no-import-node-test -- 维护原生依赖及子进程使用 Node 24.11.1 的独立验收运行器。
 import { test as it } from 'node:test'
 import { createMaintenanceProcessor } from '../../server/adapters/cloudbase/media-maintenance/processing.ts'
+import { createMaintenanceRunner } from '../../server/adapters/cloudbase/media-maintenance/runner.ts'
 import { mediaLimits } from '../../server/modules/community-media/index.ts'
 import { latch, reviewWindowMs } from '../community-media-review/fixture.ts'
 import { context, cosBucket, functionTimeoutMs, nowMs, png, reserveMs, sealedKey, setup } from './fixture.ts'
@@ -313,4 +314,51 @@ it('仅使用调用 context 的角色凭据，数据库端口收紧截止并接�
   assert.equal(stopAtMs, nowMs + 20)
   assert.deepEqual(report.review.diagnostics, ['maintenanceFailed'])
   assert.equal(t.requests.cos.length, 0)
+})
+
+it('页内预算耗尽保留检查点，重放时已观察的对象仍可安全越过', async () => {
+  let now = nowMs
+  let expireAfterFirst = true
+  const run = createMaintenanceRunner(() => now)
+  const observed = new Set<string>()
+  const keys = [sealedKey('observed-before-deadline'), sealedKey('pending-after-deadline')]
+  const terminal = { kind: 'sealed', version: 'fixture-version', marker: null }
+  const execute = () => run(now + 1000, async ({ stopAtMs }) => ({
+    review: async () => ({ handled: 0, diagnostics: [] }),
+    purgeExpired: async () => 0,
+    media: {
+      cleanupMedia: async () => ({ cleaned: 0, skipped: 0, retry: 0, paused: 0 }),
+      async observeUnregisteredObject(key) {
+        const found = !observed.has(key)
+        observed.add(key)
+        if (expireAfterFirst) {
+          now = stopAtMs
+        }
+        return found
+      },
+    },
+    inspection: {
+      kinds: ['sealed'],
+      cursors: {
+        read: async () => ({ version: terminal.version, marker: sealedKey('checkpoint') }),
+        async advance(input) {
+          assert.deepEqual([...observed], keys)
+          assert.deepEqual(input, terminal)
+          return true
+        },
+      },
+      async listObjects(input) {
+        assert.equal(input.marker, sealedKey('checkpoint'))
+        return { keys, nextMarker: null }
+      },
+    },
+  }))
+  const exhausted = await execute()
+  assert.equal(exhausted.status, 'budgetExhausted')
+  assert.deepEqual(exhausted.inspection, { pages: 0, observed: 1 })
+  assert.deepEqual([...observed], keys.slice(0, 1))
+  expireAfterFirst = false
+  const replayed = await execute()
+  assert.equal(replayed.status, 'completed')
+  assert.deepEqual(replayed.inspection, { pages: 1, observed: 1 })
 })

@@ -13,7 +13,13 @@ SCF V1 定时入口 `index.main` 为每个进程保留一个 `createScfMediaMain
 | `purgeExpired`      | 按 `(purgeAtMs,_id)` 检索并处理本作用域最多 50 个已到期候选，删除前事务复核。工作只回收 `done/cancelled`，收件只回收 `processed/archived`，trace 按各自保留截止回收。返回已提交的删除数。下一次从仍然到期的候选继续。 |
 | `inspectionCursors` | 由环境、AppID、桶和前缀隔离。`read` 返回不透明版本与原样 COS marker，缺失返回 `null`。`advance` 在版本仍匹配时原子替换记录并产生新版本，翻到末页时写入 `marker: null`，下一批从首屏开始。失败或预算耗尽可重读整页。   |
 
-已注入持久游标后，才可对本作用域独占的媒体前缀配置 `inspectionKinds`。每个已配置前缀每批至多扫一页，页面全部观察后才提交游标。生产入口先启用审核、索引清理和留存回收。COS 巡检待确认前缀归属及提供持久游标适配后启用。新发现的对象沿用现有孤儿登记和 24 小时宽限。各阶段可独立完成。实例内同时执行最多两个审核工作，重叠触发返回 `busy`。计数及脱敏诊断从定时调用日志查看。
+每个已配置前缀每批至多扫一页。页面全部观察后才提交游标。观察失败或预算用尽时，下一次从已持久化的游标继续。新发现的对象沿用现有孤儿登记和 24 小时宽限，由独立的清理阶段按对象租约复核后删除。各阶段可独立完成。实例内同时执行最多两个审核工作，重叠触发返回 `busy`。定时调用日志记录计数和脱敏诊断。
+
+### 巡检游标集合
+
+`media_inspection_cursors` 使用内置唯一 `_id`。运行入口按 `appId`、`environmentId`、完整桶名 `bucket` 和规范媒体 `prefix` 生成确定键，点读限 1 条并核对记录范围。首次推进插入该键，已有游标以匹配完整范围及旧 `version` 的单文档条件更新推进。每次成功写入新版本，即使是终页的 `marker: null`。终页记录持续保留，下一批从首屏开始。并发冲突留给下一批复读。请求发出后若取消或回执丢失，服务端可能已应用写入。下一次触发按持久状态决定是否重放该页。
+
+启用前在目标环境创建集合并配置小程序客户端规则 `{"read":false,"write":false}`。使用 `precision_maintenance` 当次 SCF 运行角色，授予本环境该集合的点读、插入、条件更新权限。集合管理、删除权限和跨环境访问留在角色授权之外。保持内置唯一索引，无需额外索引。只有点读成功且结果为空才从首屏起步。授权、集合或记录异常产生 `inspectionFailed`。日志和验收记录只保留操作结果及计数，游标值、对象键、原图、角色凭据和其他环境记录由对应受限存储管理。 [CloudBase CAM 授权粒度](https://cloud.tencent.com/document/product/598/98174) · [客户端规则](https://docs.cloudbase.net/database/security-rules)
 
 ## 净化和审核传输
 
@@ -27,9 +33,22 @@ SCF 运行角色凭据仅从当次 `context` 的三个 `TENCENTCLOUD_*` 字段�
 
 环境变量使用 `WX_APPID`、`CLOUDBASE_ENV`、`COS_BUCKET`、`COS_REGION`、`MEDIA_ORIGIN` 和 `MEDIA_REVIEW_ROLE_ARN`。单独注入 `WX_APP_SECRET`。上述 60 秒示例对应 `MEDIA_FUNCTION_TIMEOUT_MS=60000`、`MEDIA_FUNCTION_RESERVE_MS=3000`、`MEDIA_REVIEW_LEASE_MS=60000`、`MEDIA_OBJECT_LEASE_MS=60000`。运行角色按本环境的数据库和私有 COS 操作授权，并只允许对审核专用角色执行 AssumeRole。微信使用已登记的固定出口 IP。目标环境需验收 SCF 的上下文字段、STS 信任关系和实际凭据时效、目标 Linux 上的原生加载、两图并发峰值及数据库事务取消。 [运行角色权限](../media-cos/README.md#桶与权限) · [云资源交付](../../../../openspec/changes/add-mini-program-experience/cloud-delivery.md#部署和管理员手动清单)
 
+### 管理员启用 COS 巡检
+
+巡检默认关闭。审核、索引清理及留存回收可以继续使用原有配置。巡检配置要求两个环境变量同时有效。
+
+| 变量 | 配置要求 |
+| --- | --- |
+| `MEDIA_INSPECTION_EXCLUSIVE_BUCKET` | 管理员确认归属于该 AppID 和环境的私有桶完整名，必须与 `COS_BUCKET` 完全一致。 |
+| `MEDIA_INSPECTION_EXCLUSIVE_PREFIXES` | 管理员确认独占的完整前缀。仅接受 `community-media/staging/`、`community-media/sealed/`、`community-media/derived/` 中的一项或多项，以英文逗号分隔，每项保留末尾斜线。空值、空项、额外空白、重复项或未知前缀都会关闭本次装配的巡检。 |
+
+1. 核对目标 AppID、CloudBase 环境、完整桶名、地域和所有已登记的写入方。对照 COS 桶策略、各环境部署配置、迁移任务与历史对象清单，确认申请前缀由该作用域独占，里面的对象均受同一环境媒体登记保护。发现生产、测试、其他 App 或历史迁移仍共用前缀时，保持巡检关闭，先隔离资源并核清已有对象。列举成功只验证访问权限，归属由管理员核对。
+2. 仅向定时函数运行角色授予指定私有桶上 HTTPS 的 `name/cos:GetBucket`（List Objects）。在桶级授权使用 `string_equal` 条件 `cos:prefix`，仅允许拟启用前缀的 URL 编码精确值，分别为 `community-media%2Fstaging%2F`、`community-media%2Fsealed%2F`、`community-media%2Fderived%2F`。仅配置所需值，检查所有有效角色和桶策略的合并结果。验证指定前缀可列举，无前缀、父前缀、未选同级前缀及其他桶均被拒绝。审核专用角色的列桶请求也应被拒绝。 [GET Bucket（List Objects）](https://cloud.tencent.com/document/product/436/7734) · [COS 条件键及示例](https://cloud.tencent.com/document/practice/436/71307)
+3. 在获授权的隔离环境用合成媒体键验收。确认客户端及非维护角色无法读取或写入游标。用两次并发推进同一旧版本验证仅一个成功，验证终页回首屏、回执丢失后按持久状态恢复，以及页中途超时后重放。确认孤儿登记与删除分离，宽限至少 24 小时且删除前重新核验。检查定时日志只出现计数与脱敏诊断。验收通过并核定正式环境归属和权限后，由管理员写入上述两个环境变量。清空前缀配置即可停扫并保留已有游标。
+
 ## 本地验收与打包
 
-用 Node.js `24.11.1` 运行命令。测试覆盖真实 Sharp、本地事务、COS、STS、微信替身和 CloudBase SDK 环回 HTTP 取消。构建命令安装 Linux x64 glibc 所需的锁定依赖，生成 `precision_maintenance.zip`。包内含 `index.js`、维护模块、独立 `sanitize.mjs` 子进程及 Node SDK、COS SDK、Sharp 和原生 libvips。
+用 Node.js `24.11.1` 运行命令。测试覆盖真实 Sharp、本地事务、COS、STS、微信替身和 CloudBase SDK 环回 HTTP 取消，游标用例还验证并发写入、终页、未知结果、重放和预算。构建命令安装 Linux x64 glibc 所需的锁定依赖，生成 `precision_maintenance.zip`。包内含 `index.js`、维护模块、独立 `sanitize.mjs` 子进程及 Node SDK、COS SDK、Sharp 和原生 libvips。
 
 ```sh
 npm ci --prefix server/adapters/cloudbase/media-cos --ignore-scripts
@@ -39,7 +58,7 @@ node --test tests/cloud-media-maintenance/*.test.ts
 node server/adapters/cloudbase/media-maintenance/build.mjs /path/to/local-output
 ```
 
-将 ZIP 解压到临时目录，使用其中的锁文件安装当前主机依赖，再运行包入口和净化子进程冒烟。Linux x64 glibc 目标主机可直接使用包内依赖。将目录用于后续 CLI 接线时，保持 ZIP 根中的各文件和 `node_modules` 结构。
+将 ZIP 解压到临时目录，使用其中的锁文件安装当前主机依赖，再运行包入口和净化子进程冒烟。包入口使用本地替身验证未配置、无效配置和有效配置下的巡检行为。Linux x64 glibc 目标主机可直接使用包内依赖。将目录用于后续 CLI 接线时，保持 ZIP 根中的各文件和 `node_modules` 结构。
 
 ```sh
 node --permission --allow-fs-read='*' --allow-child-process --allow-addons tests/cloud-media-maintenance/package-smoke.mjs /path/to/unpacked-runtime

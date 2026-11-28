@@ -2,6 +2,7 @@ import type { ClientRequest, IncomingMessage } from 'node:http'
 import type { MediaCloudbaseQueries } from '../../business/media-database.ts'
 import type { CloudbaseMediaScope } from '../../business/media-records.ts'
 import type { CloudbaseImageReviewDatabase } from '../index.ts'
+import type { CloudbaseInspectionDatabase, MediaInspectionConfig } from '../inspection-cursors.ts'
 import type { MaintenanceBudget } from '../runner.ts'
 import type { ScfMaintenanceInvocation, ScfMaintenancePersistence } from './scf.mts'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -11,6 +12,7 @@ import { cloudbaseMediaRunner, nodeCloudbaseMediaCollections } from '../../busin
 import { createCloudbaseMediaStore } from '../../business/media-store.ts'
 import { unavailable } from '../../media-cos/client.ts'
 import { createCloudbaseImageReviewStore } from '../index.ts'
+import { createCloudbaseInspectionCursors } from '../inspection-cursors.ts'
 
 type Request = (
   options: { readonly timeout?: number },
@@ -58,9 +60,10 @@ function installBoundedSdkTransport() {
   transportInstalled = true
 }
 
-export function createCloudbaseMaintenancePersistence({ scope, region, initialize = cloudbase.init }: {
+export function createCloudbaseMaintenancePersistence({ scope, region, inspection, initialize = cloudbase.init }: {
   readonly scope: CloudbaseMediaScope
   readonly region: string
+  readonly inspection?: MediaInspectionConfig
   readonly initialize?: typeof cloudbase.init
 }) {
   installBoundedSdkTransport()
@@ -77,7 +80,7 @@ export function createCloudbaseMaintenancePersistence({ scope, region, initializ
       keepalive: false,
       retries: 0,
       debug: false,
-    }).database() as unknown as CloudbaseImageReviewDatabase & MediaCloudbaseQueries
+    }).database() as unknown as CloudbaseImageReviewDatabase & MediaCloudbaseQueries & CloudbaseInspectionDatabase
 
     function getDatabase() {
       const budget = requestScope.getStore()
@@ -90,6 +93,7 @@ export function createCloudbaseMaintenancePersistence({ scope, region, initializ
 
     const review = createCloudbaseImageReviewStore({ scope, getDatabase })
     const media = createCloudbaseMediaStore({ scope, getDatabase, runTransaction: cloudbaseMediaRunner(getDatabase, nodeCloudbaseMediaCollections) })
+    const cursors = inspection && createCloudbaseInspectionCursors(scope, inspection, getDatabase)
     async function bounded<T>(budget: { stopAtMs: number, signal?: AbortSignal } | undefined, work: () => Promise<T>) {
       const stopAtMs = Math.min(budget?.stopAtMs ?? invocation.stopAtMs, invocation.stopAtMs)
       const remainingMs = stopAtMs - Date.now()
@@ -116,6 +120,10 @@ export function createCloudbaseMaintenancePersistence({ scope, region, initializ
         scanCleanup: (query, budget) => bounded(budget, () => media.scanCleanup(query)),
       },
       purgeExpired: query => bounded(query, async () => (await review.purgeExpired(query)).removed),
+      ...(cursors && { inspectionCursors: {
+        read: (kind, budget) => bounded(budget, () => cursors.read(kind)),
+        advance: (input, budget) => bounded(budget, () => cursors.advance(input)),
+      } }),
     }
   }
 }
