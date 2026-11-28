@@ -1,9 +1,9 @@
 import type { AuthorDraftPost, AuthorPostDetail } from '../../../shared/cloud/community-author.ts'
-import type { CommunityInputByOperation } from '../../../shared/cloud/community.ts'
 import type { CloudIssueV1 } from '../../../shared/cloud/index.ts'
 import type { DraftTopic, DraftTopics, TopicSubmission } from '../community-hashtags/draft-topics.ts'
+import type { CommunityMediaDraft } from '../community-media/index.ts'
 import type { TextPostDraft } from '../community/text-draft.ts'
-import type { createCommunityWriter } from '../community/write.ts'
+import type { createCommunityWriter, PostSubmissionInput } from '../community/write.ts'
 import type { createIdentityClient } from '../identity/index.ts'
 import type { createCommunityAuthorClient } from './client.ts'
 import { toTopicSubmissions } from '../community-hashtags/draft-topics.ts'
@@ -12,7 +12,7 @@ import { communityCommand, newCommunityId } from '../community/write.ts'
 import { describeAuthorReadError } from './client.ts'
 import { authorStateLabels, isReviewFailure } from './contracts.ts'
 
-type Input = CommunityInputByOperation['community.submitPost']
+type Input = PostSubmissionInput
 type Command = ReturnType<typeof communityCommand<'community.submitPost'>>
 
 interface DraftAttempt {
@@ -31,6 +31,8 @@ export interface AuthorDraft {
   readonly text: TextPostDraft
   topics?: DraftTopics
   topicIssues?: readonly DraftTopicIssue[]
+  images?: CommunityMediaDraft
+  scoreReport?: Input['scoreReport']
   owner?: string
   post?: AuthorDraftPost
   attempt?: DraftAttempt
@@ -67,8 +69,8 @@ const unknownMessage = '暂时无法确认提交结果。草稿已保留，请�
 const expiredMessage = '原请求已过期，已查询草稿状态。请返回草稿并重新确认。'
 const retryWindowMs = 7 * 24 * 60 * 60 * 1000
 
-export function createAuthorDraft(draftId = newCommunityId()): AuthorDraft {
-  return { draftId, text: { category: '', title: '', body: '' } }
+export function createAuthorDraft(draftId = newCommunityId(), createImages?: (draftId: string) => CommunityMediaDraft): AuthorDraft {
+  return { draftId, text: { category: '', title: '', body: '' }, ...(createImages ? { images: createImages(draftId) } : {}) }
 }
 
 export function authorAccount(identity: Identity): string | undefined {
@@ -112,8 +114,12 @@ export function prepareAuthorDraft(draft: AuthorDraft): { input: Input } | { err
   if ('error' in validation) {
     return validation
   }
-  const { post, rejectedInput } = draft
-  const input = { ...validation.input, topics: toTopicSubmissions(draft.topics ?? []) }
+  const { post, rejectedInput, scoreReport } = draft
+  const input = {
+    ...validation.input,
+    topics: toTopicSubmissions(draft.topics ?? []),
+    ...(scoreReport ? { scoreReport: Object.freeze({ ...scoreReport }) } : {}),
+  }
   if (post && !isReviewFailure(post)) {
     return { error: `帖子${authorStateLabels[post.state]}。` }
   }
@@ -124,6 +130,14 @@ export function prepareAuthorDraft(draft: AuthorDraft): { input: Input } | { err
     }
   }
   return { input: post ? { ...input, postId: post.postId, expectedRevision: post.revision } : input }
+}
+
+function postCommand(input: Input, imageIds = input.imageIds): Command {
+  return communityCommand('community.submitPost', Object.freeze({
+    ...input,
+    topics: Object.freeze((input.topics ?? []).map(topic => Object.freeze({ ...topic }))),
+    imageIds: Object.freeze([...imageIds]),
+  }))
 }
 
 function reviewMessage(state: AuthorDraftPost['state']): string {
@@ -168,15 +182,19 @@ export function createAuthorDraftSubmission({
         return { message: accountMessage }
       }
       if (post && (postId === undefined || post.postId === postId) && post.revision > expectedRevision) {
-        if (isReviewFailure(post) && command.input.topics?.length && attempt.issues === undefined) {
+        const verifyPublishedImages = post.state === 'published' && command.input.imageIds.length > 0
+        const needIssues = isReviewFailure(post) && (command.input.topics?.length || command.input.imageIds.length) && attempt.issues === undefined
+        if (verifyPublishedImages || needIssues) {
           const detail = await author.myPost(post.postId, token)
           if (identity.currentCredential()?.sessionToken !== token || authorAccount(identity) !== draft.owner) {
             return { message: accountMessage }
           }
-          if (detail.revision !== post.revision || !('issues' in detail) || detail.state !== post.state) {
+          if (detail.revision !== post.revision || detail.state !== post.state || !('imageIds' in detail)
+            || (verifyPublishedImages && (detail.imageIds.length !== command.input.imageIds.length
+              || detail.imageIds.some((id, index) => id !== command.input.imageIds[index])))) {
             return { message: unknownMessage }
           }
-          return { message: record(draft, command, post, detail.issues, detail.topics) }
+          return { message: record(draft, command, post, 'issues' in detail ? detail.issues : [], detail.topics) }
         }
         return { message: record(draft, command, post, attempt.issues) }
       }
@@ -230,19 +248,47 @@ export function createAuthorDraftSubmission({
         }
       }
 
-      const command = attempt?.command ?? communityCommand('community.submitPost', prepared.input)
+      const media = draft.images
+      const hasImages = !!media?.getSnapshot().images.length
+      let command = attempt?.command ?? (hasImages ? undefined : postCommand(prepared.input))
       let writeToken: string | undefined
-      const result = await confirmation.confirm(command, (token) => {
+      function checkAccount(token: string) {
         const owner = authorAccount(identity)
         if (!owner || (draft.owner !== undefined && owner !== draft.owner) || (verifiedToken && verifiedToken !== token)) {
           return accountMessage
         }
+      }
+      const result = await confirmation.confirm(command ?? {
+        op: 'community.submitPost',
+        async prepare(access) {
+          const denied = checkAccount(access.credential.sessionToken)
+          if (denied) {
+            return { message: denied }
+          }
+          const uploaded = await media!.confirmUpload(access)
+          if (uploaded.status === 'ready' && uploaded.imageIds.length > 0) {
+            command = postCommand(prepared.input, uploaded.imageIds)
+            return command
+          }
+          if (uploaded.status === 'cancelled') {
+            return { message: '' }
+          }
+          if (uploaded.status === 'auth-required') {
+            return { message: '登录已失效，草稿已保留。请再次确认并重新登录。' }
+          }
+          return { message: '图片未全部上传。请重试失败的图片，或移除后重新确认。' }
+        },
+      }, (token) => {
+        const denied = checkAccount(token)
+        if (denied || !command) {
+          return denied || unknownMessage
+        }
         writeToken = token
-        draft.owner = owner
+        draft.owner = authorAccount(identity)
         draft.attempt = { command, outcome: 'uncertain' }
         retain(draft)
       })
-      if (!writeToken || !command.attempt) {
+      if (!writeToken || !command?.attempt) {
         return result.status === 'failed' ? result.message : ''
       }
       if (identity.currentCredential()?.sessionToken !== writeToken) {
@@ -262,6 +308,11 @@ export function createAuthorDraftSubmission({
 
       const code = result.error?.code
       const issues = result.error?.issues ?? []
+      if (command.input.imageIds.length && code === 'BAD_REQUEST'
+        && issues.some(issue => issue.field === 'imageIds' && issue.reason === 'unsupported')) {
+        draft.attempt = undefined
+        return result.message
+      }
       const reviewFailed = code === 'CONTENT_REJECTED' || code === 'REVIEW_UNAVAILABLE'
       if (reviewFailed || code === 'CONFLICT' || code === 'NOT_FOUND' || code === 'REQUEST_EXPIRED') {
         const outcome = reviewFailed ? 'reviewFailure' : code === 'REQUEST_EXPIRED' ? 'expired' : 'conflict'

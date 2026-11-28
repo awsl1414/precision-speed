@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { TextareaEvent } from '../../features/community-hashtags/compose-body'
 import type { BodyTopicTrigger, DraftTopicSelection } from '../../features/community-hashtags/index'
+import type { CommunityImageSelectionFailure, CommunityImageSource, CommunityMediaSnapshot } from '../../features/community-media/index'
 import type { CommunityCategory } from '../../features/community/index'
 import type { IdentityPrompt } from '../../features/identity/index'
 import { computed, nextTick, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
@@ -15,6 +16,9 @@ import ComposeTopicPicker from '../../features/community-hashtags/ComposeTopicPi
 import { addDraftTopic, maxDraftTopics, prefillDraftTopic, removeDraftTopic, setPrimaryDraftTopic } from '../../features/community-hashtags/index'
 import { resolveTopicComposePrefill } from '../../features/community-hashtags/public-runtime'
 import { topicIdFromRoute } from '../../features/community-hashtags/topic-routing'
+import { createComposeImages } from '../../features/community-media/compose-runtime'
+import ComposeImagePreview from '../../features/community-media/ComposeImagePreview.vue'
+import ComposeImages from '../../features/community-media/ComposeImages.vue'
 import { categoryLabels } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityConfirmation } from '../../features/community/runtime'
@@ -29,7 +33,7 @@ definePageJson({ navigationBarTitleText: '发布帖子', disableScroll: true })
 const categories = Object.keys(categoryLabels) as CommunityCategory[]
 const layout = ref(readWindowLayout())
 const { identity } = cloudRuntime
-const current = ref(createAuthorDraft())
+const current = ref(createAuthorDraft(undefined, createComposeImages))
 const draft = computed(() => current.value.text)
 const confirmationOpen = ref(false)
 const busy = ref(false)
@@ -38,6 +42,25 @@ const error = ref('')
 const navigating = ref(false)
 const account = ref<string>()
 const continuation = ref<'none' | 'loading' | 'ready' | 'missing'>('none')
+const imageSnapshot = ref<CommunityMediaSnapshot>()
+const imageSourceOpen = ref(false)
+const imagePermission = ref<CommunityImageSource>()
+const imagePreviewIndex = ref(-1)
+const stopUploadOpen = ref(false)
+const imageSelectionMessages = ref<string[]>([])
+const imageScrollTarget = ref('')
+const uploading = computed(() => imageSnapshot.value?.status === 'uploading')
+const selectingImages = computed(() => imageSnapshot.value?.status === 'selecting')
+const failedImages = computed(() => imageSnapshot.value?.images.some(image => image.status === 'failed'))
+const imageOverlay = computed(() => imageSourceOpen.value || !!imagePermission.value || imagePreviewIndex.value >= 0)
+const progressLabel = computed(() => `正在上传 ${imageSnapshot.value?.uploadedCount ?? 0} / ${imageSnapshot.value?.images.length ?? 0}`)
+const alternateSource = computed(() => imagePermission.value === 'album' ? 'camera' : 'album')
+const selectionErrors: Record<CommunityImageSelectionFailure, string> = {
+  'too-large': '超过 20 MB，请重新选择。',
+  'unsupported-format': '格式不支持，请选择 JPEG、PNG 或静态 WebP。',
+  'damaged': '无法读取，请更换这张图片。',
+  'processing-failed': '处理失败，请重新选择或更换图片。',
+}
 const recovering = computed(() => !!current.value.attempt)
 const otherAccount = computed(() => !!account.value && !!current.value.owner && current.value.owner !== account.value)
 const readOnly = computed(() => otherAccount.value || (continuation.value !== 'none'
@@ -67,10 +90,12 @@ const prefillState = ref<'idle' | 'loading' | 'error'>('idle')
 const prefillPending = computed(() => prefillState.value === 'loading')
 const prefillFailed = computed(() => prefillState.value === 'error')
 const editLocked = computed(() => recovering.value || busy.value || confirmationOpen.value || readOnly.value || !!result.value)
-const formLocked = computed(() => editLocked.value || pickerOpen.value || managingTopicOpen.value)
+const formLocked = computed(() => editLocked.value || pickerOpen.value || managingTopicOpen.value || imageOverlay.value || selectingImages.value)
 const topicsLocked = computed(() => formLocked.value || prefillPending.value)
-const publishDisabled = computed(() => busy.value || pickerOpen.value || managingTopicOpen.value || prefillPending.value)
-const bodyEventsAllowed = computed(() => !editLocked.value && !managingTopicOpen.value && (!pickerOpen.value || pickerFromBody.value))
+const publishDisabled = computed(() => busy.value || confirmationOpen.value || imageOverlay.value || selectingImages.value
+  || pickerOpen.value || managingTopicOpen.value || prefillPending.value)
+const bodyEventsAllowed = computed(() => !editLocked.value && !managingTopicOpen.value && !imageOverlay.value
+  && !selectingImages.value && (!pickerOpen.value || pickerFromBody.value))
 const bodyFocused = ref(false)
 const bodyCursor = ref(-1)
 const bodyInput = createComposeBodyInput()
@@ -79,8 +104,10 @@ let requested: { postId: string, revision: number } | undefined
 let prefillTopicId: string | undefined
 let mayResume = true
 let unloaded = false
+let unsubscribeImages: (() => void) | undefined
 const viewer = bindCommunityOwnership(identity, (token) => {
   account.value = token ? authorAccount(identity) : undefined
+  imageSnapshot.value = current.value.images?.getSnapshot()
 })
 
 const confirmation = createCommunityConfirmation((state) => {
@@ -89,8 +116,30 @@ const confirmation = createCommunityConfirmation((state) => {
 })
 const submission = createAuthorDraftSubmission({ identity, author: communityAuthor, confirmation, retain: authorDrafts.retain })
 
+function bindImages() {
+  unsubscribeImages?.()
+  const media = current.value.images
+  imageSnapshot.value = media?.getSnapshot()
+  imageSelectionMessages.value = []
+  unsubscribeImages = media?.subscribe((snapshot) => {
+    imageSnapshot.value = snapshot
+    if (snapshot.status === 'uploading' && confirmationOpen.value) {
+      confirmationOpen.value = false
+      imageScrollTarget.value = 'compose-image-section'
+      syncTabBar()
+    }
+    if (snapshot.status !== 'uploading') {
+      stopUploadOpen.value = false
+    }
+  })
+}
+
+bindImages()
+
 function restoreDraft(saved: typeof current.value) {
+  current.value.images?.discard()
   current.value = saved
+  bindImages()
   bodyInput.reset(saved.text.body)
 }
 
@@ -166,6 +215,13 @@ onResize(() => {
 onUnload(() => {
   unloaded = true
   confirmation.dispose()
+  unsubscribeImages?.()
+  if (current.value.attempt || current.value.post) {
+    current.value.images?.cancelUpload()
+  }
+  else {
+    current.value.images?.discard()
+  }
   viewer.dispose()
 })
 
@@ -304,6 +360,83 @@ function editTopic(action: 'primary' | 'remove') {
   closeTopicActions()
 }
 
+function openImageSources() {
+  if (formLocked.value || !imageSnapshot.value?.remaining) {
+    return
+  }
+  mayResume = false
+  bodyFocused.value = false
+  imageSourceOpen.value = true
+  syncTabBar(true)
+}
+
+function closeImageOverlay() {
+  imageSourceOpen.value = false
+  imagePermission.value = undefined
+  imagePreviewIndex.value = -1
+  syncTabBar()
+}
+
+async function selectImages(source: CommunityImageSource) {
+  const media = current.value.images
+  if (!media || editLocked.value || selectingImages.value || (!imageSourceOpen.value && !imagePermission.value)) {
+    return
+  }
+  closeImageOverlay()
+  const selection = await media.select(source)
+  if (unloaded) {
+    return
+  }
+  if (selection.status === 'permission-denied') {
+    imagePermission.value = source
+    syncTabBar(true)
+  }
+  else if (selection.status === 'added') {
+    imageSelectionMessages.value = selection.issues.map(({ index, reason }) => `第 ${index + 1} 张未添加，${selectionErrors[reason]}`)
+    error.value = ''
+  }
+  else if (selection.status === 'selection-failed') {
+    imageSelectionMessages.value = ['暂时无法选择图片，请重试或换一种方式。']
+  }
+}
+
+function changeImagePreview(index: number) {
+  if (imagePreviewIndex.value >= 0 && index >= 0 && index < (imageSnapshot.value?.images.length ?? 0)) {
+    imagePreviewIndex.value = index
+  }
+}
+
+function previewImage(localImageId: string) {
+  if (formLocked.value) {
+    return
+  }
+  const index = imageSnapshot.value?.images.findIndex(image => image.localImageId === localImageId) ?? -1
+  if (index >= 0) {
+    bodyFocused.value = false
+    imagePreviewIndex.value = index
+    syncTabBar(true)
+  }
+}
+
+function editImage(action: 'cover' | 'remove') {
+  const media = current.value.images
+  const image = imageSnapshot.value?.images[imagePreviewIndex.value]
+  if (editLocked.value || !media || !image) {
+    return
+  }
+  const changed = action === 'cover' ? media.moveToCover(image.localImageId) : media.remove(image.localImageId)
+  if (changed) {
+    error.value = ''
+    closeImageOverlay()
+  }
+}
+
+function confirmStopUpload() {
+  stopUploadOpen.value = false
+  current.value.images?.cancelUpload()
+  syncTabBar()
+}
+
 function prepare() {
   if (publishDisabled.value || confirmationOpen.value || result.value || readOnly.value) {
     return
@@ -317,6 +450,7 @@ function prepare() {
   if (!recovering.value) {
     error.value = ''
   }
+  imageScrollTarget.value = ''
   confirmationOpen.value = true
   syncTabBar(true)
 }
@@ -386,6 +520,18 @@ async function back() {
     closeTopicActions()
     return
   }
+  if (stopUploadOpen.value) {
+    stopUploadOpen.value = false
+    return
+  }
+  if (uploading.value) {
+    stopUploadOpen.value = true
+    return
+  }
+  if (imageOverlay.value) {
+    closeImageOverlay()
+    return
+  }
   if (!busy.value) {
     try {
       await goBack('community')
@@ -407,7 +553,7 @@ async function back() {
       </template>
     </AppHeader>
 
-    <scroll-view class="community-page__scroll" scroll-y>
+    <scroll-view class="community-page__scroll" :scroll-into-view="imageScrollTarget" scroll-y>
       <view v-if="result" class="community-page__content compose-form">
         <text>{{ authorStateLabels[result.state] }}</text>
       </view>
@@ -496,6 +642,15 @@ async function back() {
           </view>
         </view>
 
+        <view v-if="imageSnapshot" id="compose-image-section">
+          <ComposeImages
+            :snapshot="imageSnapshot"
+            :disabled="formLocked"
+            :selection-messages="imageSelectionMessages"
+            @add="openImageSources"
+            @preview="previewImage"
+          />
+        </view>
         <text v-if="error && !confirmationOpen" class="compose-form__error" role="alert">{{ error }}</text>
       </view>
     </scroll-view>
@@ -504,8 +659,12 @@ async function back() {
       <button v-if="result" class="community-primary compose-action" :disabled="navigating" @tap="openResult">
         查看帖子
       </button>
+      <view v-else-if="uploading" class="compose-upload-actions">
+        <button class="community-primary compose-action" disabled>{{ progressLabel }}</button>
+        <button class="community-more compose-stop" @tap="stopUploadOpen = true">停止上传</button>
+      </view>
       <button v-else class="community-primary compose-action" :disabled="publishDisabled" @tap="prepare">
-        {{ recovering ? '确认提交状态' : current.post ? '重新提交' : '发布帖子' }}
+        {{ busy && !confirmationOpen ? '正在提交…' : recovering ? '确认提交状态' : failedImages ? '重试上传' : current.post ? '重新提交' : '发布帖子' }}
       </button>
     </BottomActionBar>
 
@@ -533,6 +692,50 @@ async function back() {
     </ActionOverlay>
 
     <ActionOverlay
+      :open="imageSourceOpen"
+      kind="sheet"
+      title="添加图片"
+      :bottom-inset="layout.bottomInset"
+      close-label="取消"
+      @close="closeImageOverlay"
+    >
+      <view class="compose-image-sources">
+        <button class="community-primary" @tap="selectImages('album')">从相册选择</button>
+        <button class="community-more" @tap="selectImages('camera')">拍照</button>
+      </view>
+    </ActionOverlay>
+    <ActionOverlay
+      :open="!!imagePermission"
+      kind="dialog"
+      :title="imagePermission === 'album' ? '无法访问相册' : '无法访问相机'"
+      :description="imagePermission === 'album' ? '可以使用相机拍照，已填内容会保留。' : '可以从相册选择，已填内容会保留。'"
+      :confirm-label="imagePermission === 'album' ? '使用相机' : '从相册选择'"
+      close-label="返回草稿"
+      @close="closeImageOverlay"
+      @confirm="selectImages(alternateSource)"
+    />
+    <ComposeImagePreview
+      v-if="imageSnapshot && imagePreviewIndex >= 0"
+      :images="imageSnapshot.images"
+      :index="imagePreviewIndex"
+      :layout="layout"
+      @close="closeImageOverlay"
+      @change="changeImagePreview"
+      @cover="editImage('cover')"
+      @remove="editImage('remove')"
+    />
+    <ActionOverlay
+      :open="stopUploadOpen"
+      kind="dialog"
+      title="停止上传？"
+      description="停止后会保留图片和已填写的内容。"
+      close-label="继续上传"
+      confirm-label="停止，返回草稿"
+      confirm-tone="danger"
+      @close="stopUploadOpen = false"
+      @confirm="confirmStopUpload"
+    />
+    <ActionOverlay
       :open="confirmationOpen && !readOnly"
       kind="sheet"
       :title="recovering ? '确认提交状态' : '确认发布'"
@@ -556,6 +759,9 @@ async function back() {
             <text v-if="topic.issue" class="compose-topics__issue" role="alert">{{ topic.issue }}</text>
           </view>
         </view>
+        <text v-if="imageSnapshot && imageSnapshot.images.length" class="compose-form__hint">
+          {{ imageSnapshot.images.length }} 张图片
+        </text>
       </view>
       <text v-if="error" class="compose-form__error" role="alert">{{ error }}</text>
     </ActionOverlay>
@@ -778,6 +984,17 @@ async function back() {
 .compose-action {
   width: 100%;
   min-height: 49px;
+}
+
+.compose-image-sources,
+.compose-upload-actions {
+  display: grid;
+  gap: 8px;
+}
+
+.compose-image-sources button,
+.compose-stop {
+  width: 100%;
 }
 
 .compose-mine {

@@ -15,7 +15,7 @@ type PendingLease = Extract<CommunityImageLease, { uploaded: false }>
 const origin = 'https://only-configured.invalid'
 const context = { draftId: 'fixture-draft', sessionToken: 'fixture-session' }
 const reservation = { localImageId: 'local-a', sizeBytes: 70, mime: 'image/png' } as const
-const fields = { 'key': 'staging/random-asset', 'policy': 'fixed-policy', 'q-signature': 'fixed-signature', 'success_action_status': '204' }
+const fields = { 'key': 'staging/random-asset', 'acl': 'default', 'policy': 'fixed-policy', 'q-signature': 'fixed-signature', 'success_action_status': '204' }
 const offered = {
   localImageId: reservation.localImageId,
   imageId: 'image-a',
@@ -203,6 +203,7 @@ test('拒绝越界上传地址、重定向表单及过期预留，复用已封�
   for (const formFields of [
     { ...fields, success_action_redirect: 'https://outside.invalid/' },
     { ...fields, success_action_status: '200' },
+    { ...fields, acl: 'public-read' },
     { ...fields, 'x-cos-acl': 'public-read' },
     { ...fields, file: 'override' },
     { ...fields, Key: 'override' },
@@ -293,19 +294,25 @@ test('草稿取消后保持本机图片，重试直到确认完成才交接图�
   uploads[0].options.success({ statusCode: 204 })
   assert.deepEqual(await first, { status: 'cancelled' })
   assert.equal(draft.getSnapshot().images[0].status, 'local')
-  assert.equal(requests.length, 1)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].payload.op, 'community.cancelImages')
+  assert.deepEqual(requests[1].payload.input, { draftId: context.draftId, imageIds: [offered.imageId] })
   assert.deepEqual(handoff, [])
 
   const retry = draft.confirmUpload(login, ids => handoff.push(ids))
   await setImmediate()
-  requests[1].respond({ slots: [offered] })
+  assert.equal(requests.length, 2)
+  requests[1].respond({ cancelledImageIds: [offered.imageId] })
+  await setImmediate()
+  const replacement = { ...offered, imageId: 'image-replacement' }
+  requests[2].respond({ slots: [replacement] })
   await setImmediate()
   uploads[1].options.success({ statusCode: 204 })
   await setImmediate()
   assert.equal(draft.getSnapshot().uploadedCount, 0)
   assert.deepEqual(handoff, [])
-  requests[2].respond({ imageId: offered.imageId, state: 'ready', expiresAtMs: 2000 })
-  assert.deepEqual(await retry, { status: 'ready', imageIds: [offered.imageId] })
+  requests[3].respond({ imageId: replacement.imageId, state: 'ready', expiresAtMs: 2000 })
+  assert.deepEqual(await retry, { status: 'ready', imageIds: [replacement.imageId] })
   assert.equal(draft.getSnapshot().uploadedCount, 1)
-  assert.deepEqual(handoff, [[offered.imageId]])
+  assert.deepEqual(handoff, [[replacement.imageId]])
 })

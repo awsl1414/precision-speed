@@ -40,6 +40,7 @@ interface DraftEntry {
   readonly localImageId: string
   readonly image: LocalImage
   failure?: CommunityMediaUploadFailure
+  reservation?: { readonly sessionToken: string, readonly imageId: string }
   asset?: {
     readonly sessionToken: string
     readonly imageId: string
@@ -76,6 +77,8 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
   const listeners = new Set<(snapshot: CommunityMediaSnapshot) => void>()
   let active: UploadRun | undefined
   let selecting = false
+  let discarded = false
+  let cleanup: Promise<void> | undefined
   let snapshotVersion = 0
 
   function fresh(expiresAtMs: number): boolean {
@@ -90,6 +93,32 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
   function readyAsset(entry: DraftEntry, token: string | undefined) {
     const asset = entry.asset
     return asset && asset.sessionToken === token && fresh(asset.expiresAtMs) ? asset : undefined
+  }
+
+  function release(removed: readonly DraftEntry[]): void {
+    const sessionToken = currentToken()
+    const cancel = deps.storage.cancel
+    if (!sessionToken || !cancel) {
+      return
+    }
+    const imageIds = new Set<string>()
+    for (const entry of removed) {
+      if (entry.reservation?.sessionToken === sessionToken) {
+        imageIds.add(entry.reservation.imageId)
+        entry.reservation = undefined
+      }
+    }
+    if (!imageIds.size) {
+      return
+    }
+    // 新一轮预留同一本地图时，先等撤销已有槽位，避免撤销重试刚复用的槽位。
+    cleanup = (cleanup ?? Promise.resolve()).then(async () => {
+      if (currentToken() === sessionToken) {
+        await cancel({ draftId: deps.draftId, sessionToken }, [...imageIds]).promise
+      }
+    }).catch(() => {
+      // 请求未到达时由服务端租约回收剩余对象。
+    })
   }
 
   function getSnapshot(): CommunityMediaSnapshot {
@@ -134,7 +163,7 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
   }
 
   async function select(source: CommunityImageSource): Promise<CommunityMediaSelection> {
-    if (active || selecting) {
+    if (active || selecting || discarded) {
       return { status: 'busy' }
     }
     const count = COMMUNITY_MAX_IMAGES - entries.length
@@ -147,6 +176,9 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
     let addedCount = 0
     try {
       const pick = await deps.media.choose(source, count)
+      if (discarded) {
+        return { status: 'cancelled' }
+      }
       if (pick.status !== 'selected') {
         return pick
       }
@@ -155,6 +187,9 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
           break
         }
         const image = await prepareCommunityImage(deps.media, path)
+        if (discarded) {
+          return { status: 'cancelled' }
+        }
         if (typeof image === 'string') {
           issues.push({ index, reason: image })
           continue
@@ -180,7 +215,7 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
   }
 
   function editableIndex(localImageId: string): number {
-    return active || selecting ? -1 : entries.findIndex(entry => entry.localImageId === localImageId)
+    return active || selecting || discarded ? -1 : entries.findIndex(entry => entry.localImageId === localImageId)
   }
 
   function checkActive(run: UploadRun): void {
@@ -235,6 +270,7 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
         entry.failure = 'reserve'
         return
       }
+      entry.reservation = { sessionToken: context.sessionToken, imageId: slot.imageId }
       let expiresAtMs = slot.expiresAtMs
       if (!slot.uploaded) {
         stage = 'upload'
@@ -270,6 +306,9 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
     if (result.status === cancelled) {
       run.stop()
       abort(run.request)
+      if (!discarded) {
+        release(entries.filter(entry => !readyAsset(entry, run.context.sessionToken)))
+      }
     }
     run.resolve(result)
     publish()
@@ -279,7 +318,7 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
     const { sessionToken } = run.context
     try {
       // 零图和全部复用时也先返回在途结果，同步重复确认才能共享同一轮。
-      await Promise.resolve()
+      await (cleanup ? Promise.race([cleanup, run.stopped]) : Promise.resolve())
       for (const entry of entries) {
         checkActive(run)
         if (!readyAsset(entry, sessionToken)) {
@@ -346,7 +385,7 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
       if (index < 0) {
         return false
       }
-      entries.splice(index, 1)
+      release(entries.splice(index, 1))
       publish()
       return true
     },
@@ -361,7 +400,7 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
       if (active) {
         return active.context.sessionToken === sessionToken ? active.outcome : Promise.resolve({ status: 'busy' })
       }
-      if (selecting) {
+      if (selecting || discarded) {
         return Promise.resolve({ status: 'busy' })
       }
       let resolve!: UploadRun['resolve']
@@ -384,6 +423,17 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
       }
       finish(active, { status: cancelled })
       return true
+    },
+    discard() {
+      if (active?.handingOff) {
+        return
+      }
+      discarded = true
+      if (active) {
+        finish(active, { status: cancelled })
+      }
+      release(entries.splice(0))
+      publish()
     },
   }
 }

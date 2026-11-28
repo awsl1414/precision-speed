@@ -1,19 +1,35 @@
+import type { ScoreReportV1 } from '../../../server/modules/ranking/model.ts'
 import type { CommunityDataByOperation, CommunityInputByOperation, CommunityMutationOperation } from '../../../shared/cloud/community.ts'
 import type { CloudFailureV1, CloudMutationV1, CloudRequestV1 } from '../../../shared/cloud/index.ts'
 import type { createWechatCloud } from '../../platform/wechat/cloud.ts'
-import type { createIdentityClient, IdentityAction, IdentityPrompt } from '../identity/index.ts'
+import type { createIdentityClient, EnsureSessionResult, IdentityAction, IdentityPrompt } from '../identity/index.ts'
 import { WechatCloudError } from '../../platform/wechat/cloud.ts'
 import { hasFields, isInteger, isReply, isText, isTimestamp } from './index.ts'
 
 type Operation = CommunityMutationOperation
-type Data<Op extends Operation> = CommunityDataByOperation[Op]
+type TextSubmission = CommunityInputByOperation['community.submitPost']
+export type PostSubmissionInput = Omit<TextSubmission, 'imageIds' | 'postId' | 'expectedRevision'> & {
+  readonly imageIds: readonly string[]
+  readonly scoreReport?: ScoreReportV1
+} & ({ postId?: never, expectedRevision?: never } | { postId: string, expectedRevision: number })
+type WriteInputs = Omit<CommunityInputByOperation, 'community.submitPost'> & { 'community.submitPost': PostSubmissionInput }
+type TextSubmissionReceipt = CommunityDataByOperation['community.submitPost']
+type WriteData = Omit<CommunityDataByOperation, 'community.submitPost'> & {
+  'community.submitPost': TextSubmissionReceipt | (Omit<TextSubmissionReceipt, 'state' | 'publishedAtMs'> & { state: 'pending' })
+}
+type Data<Op extends Operation> = WriteData[Op]
 type Identity = ReturnType<typeof createIdentityClient>
 type WriteFailure = CloudFailureV1['error']
 
 interface WriteCommand<Op extends Operation> {
   readonly op: Op
-  readonly input: CommunityInputByOperation[Op]
+  readonly input: WriteInputs[Op]
   attempt?: { mutation: CloudMutationV1, nickname: string, uncertain: boolean }
+}
+
+interface WritePreparation<Op extends Operation> {
+  readonly op: Op
+  readonly prepare: (access: Extract<EnsureSessionResult, { status: 'ready' }>) => Promise<WriteCommand<Op> | { message: string }>
 }
 
 type Outcome<Op extends Operation>
@@ -32,12 +48,16 @@ function isRemoved(value: unknown): value is { removed: true } {
   return hasFields(value, ['removed']) && value.removed === true
 }
 
-const validators: { [Op in Operation]: (value: unknown) => value is Data<Op> } = {
-  'community.submitPost': (value): value is Data<'community.submitPost'> =>
-    hasFields(value, ['postId', 'revision', 'state', 'submittedAtMs', 'publishedAtMs'])
-    && isText(value.postId) && isInteger(value.revision) && value.revision > 0
-    && value.state === 'published' && isTimestamp(value.submittedAtMs) && isTimestamp(value.publishedAtMs)
-    && value.publishedAtMs >= value.submittedAtMs,
+function isPostReceipt(value: unknown, input: PostSubmissionInput): value is Data<'community.submitPost'> {
+  return hasFields(value, ['postId', 'revision', 'state', 'submittedAtMs'], ['publishedAtMs'])
+    && isText(value.postId) && isInteger(value.revision) && value.revision > 0 && isTimestamp(value.submittedAtMs)
+    && (input.imageIds.length
+      ? value.state === 'pending' && !('publishedAtMs' in value)
+      : value.state === 'published' && isTimestamp(value.publishedAtMs) && value.publishedAtMs >= value.submittedAtMs)
+}
+
+const validators: { [Op in Operation]: (value: unknown, input: WriteInputs[Op]) => value is Data<Op> } = {
+  'community.submitPost': isPostReceipt,
   'community.createReply': (value): value is Data<'community.createReply'> =>
     hasFields(value, ['reply', 'replyCount']) && isReply(value.reply) && value.reply.mine === true
     && isInteger(value.replyCount) && value.replyCount > 0,
@@ -52,13 +72,13 @@ export function newCommunityId() {
   return `community-${idPrefix}-${++sequence}`
 }
 
-export function communityCommand<Op extends Operation>(op: Op, input: CommunityInputByOperation[Op]): WriteCommand<Op> {
+export function communityCommand<Op extends Operation>(op: Op, input: WriteInputs[Op]): WriteCommand<Op> {
   return { op, input }
 }
 
 export function describeWriteError(error: WriteFailure, op: Operation): string {
   const body = op === 'community.createReply' ? '回复正文' : '正文'
-  const labels: Record<string, string> = { category: '分类', title: '标题', body, topics: '话题' }
+  const labels: Record<string, string> = { category: '分类', title: '标题', body, topics: '话题', imageIds: '图片', scoreReport: '测速附件' }
   const fields = (error.issues ?? [])
     .map(issue => labels[issue.field])
     .filter(field => typeof field === 'string')
@@ -66,6 +86,9 @@ export function describeWriteError(error: WriteFailure, op: Operation): string {
 
   switch (error.code) {
     case 'BAD_REQUEST':
+      if (op === 'community.submitPost' && error.issues?.some(issue => issue.field === 'imageIds' && issue.reason === 'unsupported')) {
+        return '当前服务暂未开放带图发布。草稿已保留，可稍后重试或移除图片后重新确认。'
+      }
       if (op === 'community.submitPost' && error.issues?.some(issue => issue.field === 'topics' && issue.reason === 'unsupported')) {
         return '当前服务暂未开放话题发布。可以保留草稿稍后再试，或移除话题后发布。'
       }
@@ -78,6 +101,8 @@ export function describeWriteError(error: WriteFailure, op: Operation): string {
     case 'CONFLICT': return '内容状态已变化。请查看最新状态后重新确认。'
     case 'REQUEST_EXPIRED': return '本次请求已过期。请先在社区查看是否已发布或删除。'
     case 'RATE_LIMITED': return '操作过于频繁，请稍后重试。'
+    case 'UPLOAD_EXPIRED': return '图片上传已过期，请重新确认后上传。'
+    case 'MEDIA_INVALID': return '图片不可用，请检查配图后重新确认。'
     default: return '暂时无法完成操作，请稍后重试。'
   }
 }
@@ -120,7 +145,7 @@ export function createCommunityWriter(
     })
 
     async function confirm<Op extends Operation>(
-      command: WriteCommand<Op>,
+      source: WriteCommand<Op> | WritePreparation<Op>,
       authorize?: (sessionToken: string) => string | undefined,
     ): Promise<Outcome<Op>> {
       if (disposed || current) {
@@ -137,7 +162,7 @@ export function createCommunityWriter(
       onChange({ busy: true, prompt: null })
 
       try {
-        const access = await identity.ensureSession(actions[command.op])
+        const access = await identity.ensureSession(actions[source.op])
         checkingIdentity = false
         if (!relevant()) {
           return { status: 'ignored' }
@@ -153,6 +178,16 @@ export function createCommunityWriter(
         }
 
         const { sessionToken } = access.credential
+        if ('prepare' in source && (identity.currentSession().status !== 'valid' || identity.currentCredential()?.sessionToken !== sessionToken)) {
+          return { status: 'failed', message: '登录已失效。请再次确认并重新登录。' }
+        }
+        const command = 'prepare' in source ? await source.prepare(access) : source
+        if (!relevant()) {
+          return { status: 'ignored' }
+        }
+        if ('message' in command) {
+          return command.message ? { status: 'failed', message: command.message } : { status: 'cancelled' }
+        }
         const session = identity.currentSession()
         if (session.status !== 'valid' || identity.currentCredential()?.sessionToken !== sessionToken) {
           return { status: 'failed', message: '登录已失效。请再次确认并重新登录。' }
@@ -173,10 +208,10 @@ export function createCommunityWriter(
         }
         const wasUncertain = attempt.uncertain
         attempt.uncertain = true
-        const request = { v: 1, op: command.op, input: command.input, sessionToken, mutation: attempt.mutation } satisfies CloudRequestV1<Op, CommunityInputByOperation[Op]>
+        const request = { v: 1, op: command.op, input: command.input, sessionToken, mutation: attempt.mutation } satisfies CloudRequestV1<Op, WriteInputs[Op]>
 
         try {
-          const response = await call<Data<Op>>(request, validators[command.op])
+          const response = await call<Data<Op>>(request, (value): value is Data<Op> => validators[command.op](value, command.input))
           const credentialChanged = identity.currentCredential()?.sessionToken !== sessionToken
           if (!response.ok && response.error.code === 'AUTH_REQUIRED') {
             attempt.uncertain = wasUncertain

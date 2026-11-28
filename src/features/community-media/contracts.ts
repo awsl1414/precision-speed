@@ -57,6 +57,7 @@ export interface CommunityMediaStorage {
     readonly state: 'ready'
     readonly expiresAtMs: number
   }>
+  readonly cancel?: (context: CommunityMediaContext, imageIds: readonly string[]) => CommunityMediaRequest<void>
 }
 
 export type CommunityImageSelectionFailure = 'too-large' | 'unsupported-format' | 'damaged' | 'processing-failed'
@@ -104,4 +105,5 @@ export interface CommunityMediaDraft {
   // 发帖接入可在交接回调内同步发起当次提交。提交标识和已发出请求的状态查证由发帖流程持有。
   readonly confirmUpload: (confirmation: EnsureSessionResult, onReady?: (imageIds: readonly string[]) => void) => Promise<CommunityMediaUploadResult>
   readonly cancelUpload: () => boolean
+  readonly discard: () => void
 }

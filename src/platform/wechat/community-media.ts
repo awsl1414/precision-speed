@@ -1,7 +1,7 @@
 import type { CloudMutationV1 } from '../../../shared/cloud/index.ts'
 import type { CommunityImageLease, CommunityMediaContext, CommunityMediaRequest, CommunityMediaStorage } from '../../features/community-media/contracts.ts'
 import type { CommunityMediaCloudRequest, CommunityMediaCloudRoute, CommunityMediaUploadProgress } from '../../features/community-media/platform.ts'
-import { COMMUNITY_MAX_IMAGE_BYTES } from '../../features/community-media/selection.ts'
+import { COMMUNITY_MAX_IMAGE_BYTES, COMMUNITY_MAX_IMAGES } from '../../features/community-media/selection.ts'
 import { isWechatLocalMediaPath } from './community-media-source.ts'
 
 export { createWechatCommunityMediaSource } from './community-media-source.ts'
@@ -141,9 +141,12 @@ function readFormFields(value: unknown): Readonly<Record<string, string>> | unde
   const names = new Set<string>()
   for (const [key, field] of Object.entries(value)) {
     const name = key.toLowerCase()
+    // COS 的签名表单通过 acl=default 继承已配置私有桶的权限，改写字段会使签名失效。
+    const unsafeAcl = (name === 'acl' || name === 'x-cos-acl')
+      && field !== 'private' && !(name === 'acl' && field === 'default')
     if (!/^[a-z][\w-]*$/i.test(key) || key.trim() !== key || typeof field !== 'string' || names.has(name)
       || ['file', 'success_action_redirect', 'constructor', 'prototype'].includes(name)
-      || name.startsWith('x-cos-grant-') || ((name === 'acl' || name === 'x-cos-acl') && field !== 'private')) {
+      || name.startsWith('x-cos-grant-') || unsafeAcl) {
       return
     }
     names.add(name)
@@ -350,6 +353,32 @@ export function createWechatCommunityMediaStorage(
             receipts.delete(imageId)
           }
           return image
+        })
+      })
+    },
+    cancel(context, imageIds) {
+      return openRequest<void>((pending) => {
+        if (!request || !origin || !createMutation) {
+          throw new WechatCommunityMediaError('not-configured')
+        }
+        const ids = new Set(imageIds)
+        if (!ids.size || ids.size > COMMUNITY_MAX_IMAGES || ids.size !== imageIds.length
+          || !Array.from(ids).every(id => /^[\w-]{1,128}$/.test(id))) {
+          throw new WechatCommunityMediaError('invalid-request')
+        }
+        return call(pending, {
+          ...mutation(context),
+          op: 'community.cancelImages',
+          input: { draftId: context.draftId, imageIds: [...ids] },
+        }, (value) => {
+          const cancelled = isRecord(value) && value.cancelledImageIds
+          if (!Array.isArray(cancelled) || new Set(cancelled).size !== cancelled.length
+            || !Array.from(cancelled).every(id => ids.has(id))) {
+            throw new WechatCommunityMediaError('invalid-response')
+          }
+          for (const id of cancelled) {
+            receipts.delete(id)
+          }
         })
       })
     },

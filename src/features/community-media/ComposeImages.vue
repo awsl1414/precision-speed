@@ -1,0 +1,205 @@
+<script setup lang="ts">
+import type { CommunityMediaSnapshot } from './contracts.ts'
+import { computed } from 'wevu'
+import { COMMUNITY_MAX_IMAGES } from './selection.ts'
+
+const props = defineProps<{
+  snapshot: CommunityMediaSnapshot
+  disabled: boolean
+  selectionMessages: readonly string[]
+}>()
+const emit = defineEmits<{ add: [], preview: [localImageId: string] }>()
+const rows = computed(() => props.snapshot.images.map((image, index) => ({
+  ...image,
+  cover: index === 0,
+  position: index + 1,
+  label: image.status === 'failed' ? '上传失败' : image.status === 'uploading' ? '上传中' : image.status === 'uploaded' ? '已上传' : '',
+})))
+const failed = computed(() => rows.value.filter(image => image.status === 'failed'))
+</script>
+
+<template>
+  <view class="compose-images">
+    <view class="compose-images__header">
+      <text class="compose-images__label">图片</text>
+      <text class="compose-images__hint">{{ rows.length }} / {{ COMMUNITY_MAX_IMAGES }}</text>
+    </view>
+    <view v-if="rows.length" class="compose-images__grid">
+      <button
+        v-for="row in rows"
+        :key="row.localImageId"
+        class="compose-images__tile"
+        :aria-label="`预览第 ${row.position} 张图片 ${row.cover ? '首图' : ''} ${row.label}`"
+        :disabled="disabled"
+        @tap="emit('preview', row.localImageId)"
+      >
+        <image class="compose-images__thumbnail" :src="row.path" mode="aspectFill" />
+        <view class="compose-images__badges">
+          <text v-if="row.cover" class="compose-images__badge">首图</text>
+          <text
+            v-if="row.label"
+            class="compose-images__badge"
+            :class="{ 'compose-images__badge--failed': row.status === 'failed', 'compose-images__badge--uploaded': row.status === 'uploaded' }"
+          >
+            {{ row.label }}
+          </text>
+        </view>
+      </button>
+    </view>
+    <view v-if="snapshot.status === 'uploading'" class="compose-images__progress" aria-role="status">
+      <text class="compose-images__label">已上传 {{ snapshot.uploadedCount }} / {{ rows.length }} 张</text>
+      <progress :percent="snapshot.uploadedCount * 100 / rows.length" activeColor="#087185" stroke-width="5" border-radius="3" />
+      <text class="compose-images__hint">上传完成后会提交图片审核。</text>
+    </view>
+    <view v-else>
+      <view v-if="failed.length" class="compose-images__notice" role="alert">
+        <text v-for="row in failed" :key="row.localImageId" class="compose-images__notice-line">
+          第 {{ row.position }} 张图片上传失败。
+        </text>
+        <text class="compose-images__notice-line">可以重试失败的图片，或在预览中移除。</text>
+      </view>
+      <button v-if="snapshot.remaining" class="compose-images__add" :disabled="disabled" @tap="emit('add')">
+        <text class="compose-images__plus" aria-hidden="true">＋</text>
+        {{ snapshot.status === 'selecting' ? '正在检查图片…' : rows.length ? '继续添加' : '添加图片' }}
+      </button>
+      <text v-else class="compose-images__hint">已选满 9 张，移除后可以继续添加。</text>
+      <view v-if="selectionMessages.length" class="compose-images__notice" role="alert">
+        <text v-for="message in selectionMessages" :key="message" class="compose-images__notice-line">{{ message }}</text>
+      </view>
+      <text v-if="snapshot.remaining" class="compose-images__hint">发图前请遮盖账号、手机号等个人信息。</text>
+    </view>
+  </view>
+</template>
+
+<style scoped>
+.compose-images {
+  margin-top: 20px;
+}
+
+.compose-images__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.compose-images__label {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
+}
+
+.compose-images__hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ps-color-muted);
+}
+
+.compose-images__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.compose-images__tile {
+  position: relative;
+  width: 100%;
+  height: 0;
+  min-height: 44px;
+  padding: 0 0 92%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--ps-color-panel);
+  border-radius: 10px;
+}
+
+.compose-images__thumbnail {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.compose-images__badges {
+  position: absolute;
+  right: 4px;
+  bottom: 5px;
+  left: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.compose-images__badge {
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  color: var(--ps-color-accent);
+  background: var(--ps-color-surface);
+  border-radius: 6px;
+}
+
+.compose-images__badge--failed {
+  color: var(--ps-color-alert);
+  background: var(--ps-color-alert-soft);
+}
+
+.compose-images__badge--uploaded {
+  color: var(--ps-color-positive);
+  background: var(--ps-color-positive-soft);
+}
+
+.compose-images__add {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-height: 54px;
+  padding: 6px 12px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ps-color-accent);
+  background: var(--ps-color-surface);
+  border: 1px dashed var(--ps-color-outline);
+  border-radius: 10px;
+}
+
+.compose-images__tile::after,
+.compose-images__add::after {
+  border: 0;
+}
+
+.compose-images__plus {
+  min-width: 32px;
+  font-size: 20px;
+  line-height: 32px;
+  text-align: center;
+  background: var(--ps-color-accent-soft);
+  border-radius: 8px;
+}
+
+.compose-images__notice,
+.compose-images__progress {
+  padding: 8px 12px;
+  margin: 8px 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ps-color-alert);
+  background: var(--ps-color-alert-soft);
+  border-radius: 8px;
+}
+
+.compose-images__notice-line {
+  display: block;
+}
+
+.compose-images__progress {
+  color: var(--ps-color-accent);
+  background: var(--ps-color-panel);
+}
+</style>
