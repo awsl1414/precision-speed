@@ -6,8 +6,6 @@ import { hasEvidence, isApprovedOrigin, isRecord, LIGHT_RESPONSE_LIMIT_BYTES } f
 import { carrierHint, isKnownProxyOrHosting, regionHint } from './network-metadata.ts'
 import { publicIp } from './public-ip.ts'
 
-const UAPI_ORIGIN = 'https://uapis.cn'
-const UAPI_SELF_LOOKUP = `${UAPI_ORIGIN}/api/v1/network/myip`
 const UNKNOWN_HINT = Object.freeze({ province: null, carrier: null })
 const UNKNOWN_EGRESS = Object.freeze({ ip: null, ...UNKNOWN_HINT })
 const HEX_DIGITS = '0123456789abcdef'
@@ -54,20 +52,27 @@ function readUapiResponse(buffer: ArrayBuffer): Egress {
   return { ip, province, carrier: carrierHint(value.isp, value.asn) }
 }
 
+function readApprovedOrigin(config: unknown): string | undefined {
+  if (!isRecord(config) || config.enabled !== true || !Array.isArray(config.requestOrigins)
+    || !hasEvidence(config.approval) || !hasEvidence(config.disclosure)) {
+    return
+  }
+  const origin = config.requestOrigins.find(value => typeof value === 'string' && value.endsWith('//uapis.cn'))
+  return isApprovedOrigin(origin, config.requestOrigins) ? origin : undefined
+}
+
 export function createUapiEgressAdapter(
   deps: HttpRequestDependencies,
   config: unknown = DEFAULT_UAPI_EGRESS_CONFIG,
 ): UapiEgressAdapter {
-  const enabled = isRecord(config) && config.enabled === true
-    && hasEvidence(config.approval) && hasEvidence(config.disclosure)
-    && isApprovedOrigin(UAPI_ORIGIN, config.requestOrigins)
+  const origin = readApprovedOrigin(config)
 
   function lookup<T>(context: SpeedTestRequestContext, select: (result: Egress) => T): SpeedTestRequest<T> {
-    if (!enabled) {
+    if (!origin) {
       return { promise: Promise.resolve(select(UNKNOWN_EGRESS)), abort() {} }
     }
     const request = requestBinary(deps, {
-      url: UAPI_SELF_LOOKUP,
+      url: `${origin}/api/v1/network/myip`,
       method: 'GET',
       timeoutMs: Math.min(1_200, context.timeoutMs),
       policy: {

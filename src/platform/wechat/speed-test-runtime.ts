@@ -1,6 +1,8 @@
+import type { SpeedTestClock } from '../../features/speed-test/index'
 import { speedHistory } from '../../features/history/runtime'
 import { createSpeedTestHome } from '../../features/speed-test/home/session'
 import { createSpeedTest } from '../../features/speed-test/index'
+import { createHttpSpeedTestTransport, createUapiEgressAdapter } from '../speed-test/index'
 import { readConnection, subscribeConnection } from './network'
 
 const idPrefix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
@@ -57,17 +59,38 @@ function createRoundId(): string {
 
 prefetchRoundId()
 
-export const speedTestHome = createSpeedTestHome(createSpeedTest({
-  clock: {
-    now: Date.now,
-    calendarNow: Date.now,
-    schedule(delayMs, callback) {
-      const timer = setTimeout(callback, delayMs)
-      return () => clearTimeout(timer)
-    },
+function readReleaseJson(raw: string | undefined): unknown {
+  if (raw) {
+    try {
+      return JSON.parse(raw)
+    }
+    catch {}
+  }
+}
+
+const clock: SpeedTestClock = {
+  now: Date.now,
+  calendarNow: Date.now,
+  schedule(delayMs, callback) {
+    const timer = setTimeout(callback, delayMs)
+    return () => clearTimeout(timer)
   },
+}
+
+const { readCandidates } = createHttpSpeedTestTransport(
+  { clock },
+  readReleaseJson(import.meta.env.VITE_PRECISION_SPEED_TEST_MANIFEST),
+)
+const { lookupEgress } = createUapiEgressAdapter(
+  { clock },
+  readReleaseJson(import.meta.env.VITE_PRECISION_SPEED_TEST_EGRESS),
+)
+
+export const speedTestHome = createSpeedTestHome(createSpeedTest({
+  clock,
   createRoundId,
-  readCandidates: () => [],
+  readCandidates,
+  lookupEgress,
   readConnection,
   subscribeConnection,
 }), speedHistory)
