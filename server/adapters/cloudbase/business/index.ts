@@ -1,18 +1,21 @@
 import type { CommunityAuthorDataByOperation, CommunityAuthorRequestV1, CommunityAuthorResponseV1 } from '../../../../shared/cloud/community-author.ts'
 import type { CommunityDataByOperation, CommunityRequestV1, CommunityResponseV1 } from '../../../../shared/cloud/community.ts'
 import type { CloudErrorCode, CloudFailureV1, CloudIssueV1, CloudRequestV1, CloudResponseV1, IdentityDataByOperation, IdentityOperation, IdentityRequestV1, IdentityResponseV1 } from '../../../../shared/cloud/index.ts'
+import type { CommunityMediaDataByOperation, CommunityMediaRequestV1, CommunityMediaResponseV1 } from '../../../../shared/cloud/media.ts'
 import type { ModerationDataByOperation, ModerationRequestV1, ModerationResponseV1 } from '../../../../shared/cloud/moderation.ts'
 import type { TopicDataByOperation, TopicRequestV1, TopicResponseV1 } from '../../../../shared/cloud/topics.ts'
 import type { IdentityPort, IdentityResult, TrustedIdentityContext } from '../../../modules/identity/index.ts'
 import type { RankingService } from '../../../modules/ranking/index.ts'
 import type { CommunityAuthorPort } from './community-author.ts'
 import type { CommunityPort } from './community.ts'
+import type { MediaPort } from './media.ts'
 import type { ModerationPort } from './moderation.ts'
 import type { RankingRouteData, RankingRouteDataByOperation, RankingRouteOperation } from './ranking.ts'
 import type { TopicPort } from './topics.ts'
 import { randomUUID } from 'node:crypto'
 import { handleCommunityAuthorRequest, isCommunityAuthorRequest } from './community-author.ts'
 import { handleCommunityRequest, isCommunityRequest } from './community.ts'
+import { handleMediaRequest, isMediaRequest } from './media.ts'
 import { handleModerationRequest, isModerationRequest } from './moderation.ts'
 import { handleRankingRequest, isRankingRequest } from './ranking.ts'
 import { parseRequest } from './request.ts'
@@ -29,6 +32,7 @@ export interface BusinessHandlerOptions {
   community?: CommunityPort
   communityForRequest?: (openId: string | null) => CommunityPort
   communityAuthor?: CommunityAuthorPort
+  mediaForRequest?: (runtimeContext: unknown) => MediaPort | undefined
   topics?: TopicPort
   rankingForRequest?: () => RankingService | undefined
   moderation?: ModerationPort
@@ -37,21 +41,21 @@ export interface BusinessHandlerOptions {
 
 export type BusinessHandler = (event: unknown) => Promise<IdentityResponseV1>
 
-type BusinessResponse = IdentityResponseV1 | CommunityResponseV1 | ModerationResponseV1 | CommunityAuthorResponseV1 | TopicResponseV1
-type BusinessRequest = IdentityRequestV1 | CommunityRequestV1 | ModerationRequestV1 | CommunityAuthorRequestV1 | TopicRequestV1
-type BusinessDataByOperation = IdentityDataByOperation & CommunityDataByOperation & ModerationDataByOperation & CommunityAuthorDataByOperation & TopicDataByOperation
+type BusinessResponse = IdentityResponseV1 | CommunityResponseV1 | ModerationResponseV1 | CommunityAuthorResponseV1 | TopicResponseV1 | CommunityMediaResponseV1
+type BusinessRequest = IdentityRequestV1 | CommunityRequestV1 | ModerationRequestV1 | CommunityAuthorRequestV1 | TopicRequestV1 | CommunityMediaRequestV1
+type BusinessDataByOperation = IdentityDataByOperation & CommunityDataByOperation & ModerationDataByOperation & CommunityAuthorDataByOperation & TopicDataByOperation & CommunityMediaDataByOperation
 
 export interface BusinessHandlerWithCommunity {
-  <Request extends BusinessRequest>(event: Request): Promise<CloudResponseV1<BusinessDataByOperation[Request['op']]>>
-  (event: unknown): Promise<BusinessResponse>
+  <Request extends BusinessRequest>(event: Request, runtimeContext?: unknown): Promise<CloudResponseV1<BusinessDataByOperation[Request['op']]>>
+  (event: unknown, runtimeContext?: unknown): Promise<BusinessResponse>
 }
 
 type RankedBusinessResponse = BusinessResponse | CloudResponseV1<RankingRouteData>
 type RankedBusinessDataByOperation = BusinessDataByOperation & RankingRouteDataByOperation
 
 export interface BusinessHandlerWithRanking {
-  <Request extends BusinessRequest | CloudRequestV1<RankingRouteOperation>>(event: Request): Promise<CloudResponseV1<RankedBusinessDataByOperation[Request['op']]>>
-  (event: unknown): Promise<RankedBusinessResponse>
+  <Request extends BusinessRequest | CloudRequestV1<RankingRouteOperation>>(event: Request, runtimeContext?: unknown): Promise<CloudResponseV1<RankedBusinessDataByOperation[Request['op']]>>
+  (event: unknown, runtimeContext?: unknown): Promise<RankedBusinessResponse>
 }
 
 interface WechatContext {
@@ -65,7 +69,7 @@ type IdentityRoutes = {
   [Op in IdentityOperation]: (context: TrustedIdentityContext, sessionToken?: string) => Promise<IdentityResult<IdentityDataByOperation[Op]>>
 }
 
-export function createBusinessHandler(options: BusinessHandlerOptions & { community?: undefined, communityForRequest?: undefined, communityAuthor?: undefined, topics?: undefined, rankingForRequest?: undefined, moderation?: undefined }): BusinessHandler
+export function createBusinessHandler(options: BusinessHandlerOptions & { community?: undefined, communityForRequest?: undefined, communityAuthor?: undefined, mediaForRequest?: undefined, topics?: undefined, rankingForRequest?: undefined, moderation?: undefined }): BusinessHandler
 export function createBusinessHandler(options: BusinessHandlerOptions & { rankingForRequest?: undefined }): BusinessHandlerWithCommunity
 export function createBusinessHandler(options: BusinessHandlerOptions): BusinessHandlerWithRanking
 export function createBusinessHandler({
@@ -77,11 +81,12 @@ export function createBusinessHandler({
   community,
   communityForRequest,
   communityAuthor,
+  mediaForRequest,
   topics,
   rankingForRequest,
   moderation,
   now = Date.now,
-}: BusinessHandlerOptions): (event: unknown) => Promise<RankedBusinessResponse> {
+}: BusinessHandlerOptions): (event: unknown, runtimeContext?: unknown) => Promise<RankedBusinessResponse> {
   if (!appId || appId.trim() !== appId || !environmentId || environmentId.trim() !== environmentId) {
     throw new Error('业务入口需要配置应用和云环境')
   }
@@ -128,7 +133,7 @@ export function createBusinessHandler({
     return Object.hasOwn(routes, op)
   }
 
-  return async (event) => {
+  return async (event, runtimeContext) => {
     const requestId = randomUUID()
     let serverTimeMs: number | undefined
     function failure(code: CloudErrorCode, issue?: CloudIssueV1): CloudFailureV1 {
@@ -157,6 +162,10 @@ export function createBusinessHandler({
       if (isCommunityRequest(decoded.request)) {
         const requestCommunity = communityForRequest?.(context.openId) ?? community
         const result = await handleCommunityRequest(decoded.request, context, identity, requestCommunity)
+        return { ...result, requestId, serverTimeMs }
+      }
+      if (isMediaRequest(decoded.request)) {
+        const result = await handleMediaRequest(decoded.request, context, identity, serverTimeMs, () => mediaForRequest?.(runtimeContext))
         return { ...result, requestId, serverTimeMs }
       }
       if (rankingForRequest && isRankingRequest(decoded.request)) {

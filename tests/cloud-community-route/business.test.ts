@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 与身份和社区契约测试共用 Node 内置运行器，便于一起执行。
 import { test } from 'node:test'
 import { createBusinessHandler } from '../../server/adapters/cloudbase/business/index.ts'
+import { MediaError } from '../../server/modules/community-media/index.ts'
 import { CommunityError } from '../../server/modules/community/index.ts'
 import { createIdentityService } from '../../server/modules/identity/index.ts'
 import { createMemoryIdentityStore } from '../../server/modules/identity/memory.ts'
@@ -276,9 +277,84 @@ test('验证 V1 结构、各操作的业务字段及幂等时间，未装配服�
   await failure(unmounted.handler(list), unavailable)
   await failure(unmounted.handler(submit), unavailable)
   await data(unmounted.handler(open))
-  for (const op of ['community.draftStatus', 'community.mine', 'community.report', 'community.topicSearch', 'community.reserveImages', 'community.unknown']) {
+  await failure(unmounted.handler({ ...submit, op: 'community.reserveImages', input: { draftId: draft.draftId, images: [] } }), unavailable)
+  for (const op of ['community.draftStatus', 'community.mine', 'community.report', 'community.topicSearch', 'community.unknown']) {
     await failure(unmounted.handler({ ...list, op }), badRequest('op', 'unsupported_operation'))
   }
+})
+
+test('媒体端口响应仅投影契约字段并脱敏意外错误', async () => {
+  const { identity, mutation } = fixture()
+  const handler = createBusinessHandler({
+    appId,
+    environmentId,
+    readWechatContext: () => clientContext,
+    identity,
+    now: () => initialTime,
+    mediaForRequest: () => ({
+      async reserveImages() {
+        const slot = {
+          localImageId: 'photo',
+          imageId: 'image',
+          expiresAtMs: initialTime + 10,
+          uploaded: false as const,
+          uploadUrl: 'https://bucket.example.test/',
+          formFields: { policy: 'signed-policy', secretKey: 'private-cos-key' },
+          ownerId: 'private-owner',
+        }
+        return { slots: [slot] }
+      },
+      async completeImage() {
+        throw new MediaError('MEDIA_INVALID', [
+          { field: 'images', reason: 'invalid-size', index: 0 },
+          { field: 'images', reason: 'invalid-size', index: 9 },
+          { field: 'images', reason: 'private-cos-error', index: 0 },
+          { field: 'private-field', reason: 'unknown-field' },
+        ])
+      },
+      async cancelImages() {
+        throw Object.assign(new Error('private-sdk-error'), { code: 'MEDIA_INVALID' })
+      },
+      async issueImageGrant(sessionId) {
+        assert.equal(sessionId, undefined)
+        const image = { imageId: 'image', url: 'https://media.example.test/v1/community/image/image/full', key: 'private-object' }
+        return { token: 'test-token', expiresAtMs: initialTime + 90_000, images: [image] }
+      },
+    }),
+  })
+  const { sessionToken } = await data(handler(open))
+  const write = { v: 1, sessionToken, mutation: mutation('media') } as const
+  assert.deepEqual(await data(handler({
+    ...write,
+    op: 'community.reserveImages',
+    input: { draftId: 'draft', images: [{ localImageId: 'photo', sizeBytes: 256, mime: 'image/png' }] },
+  })), {
+    slots: [{
+      localImageId: 'photo',
+      imageId: 'image',
+      expiresAtMs: initialTime + 10,
+      uploaded: false,
+      uploadUrl: 'https://bucket.example.test/',
+      formFields: { policy: 'signed-policy' },
+    }],
+  })
+  await failure(handler({ ...write, op: 'community.completeImage', input: { draftId: 'draft', imageId: 'image' } }), {
+    code: 'MEDIA_INVALID',
+    retryable: false,
+    issues: [{ field: 'images', reason: 'invalid-size', index: 0 }],
+  })
+  await failure(handler({ ...write, op: 'community.cancelImages', input: { draftId: 'draft', imageIds: ['image'] } }), unavailable)
+  const grant = {
+    v: 1,
+    op: 'community.imageGrant',
+    input: { postId: 'post', imageIds: ['image'], view: 'public', variant: 'full' },
+  } as const
+  assert.deepEqual(await data(handler({ ...grant, sessionToken: 'expired-session' })), {
+    token: 'test-token',
+    expiresAtMs: initialTime + 90_000,
+    images: [{ imageId: 'image', url: 'https://media.example.test/v1/community/image/image/full' }],
+  })
+  await failure(handler({ ...grant, mutation: write.mutation }), badRequest('mutation', 'unexpected_mutation'))
 })
 
 test('只返回已定义的审核和存储问题，通过客户端 typed call 保留 retryable', async () => {

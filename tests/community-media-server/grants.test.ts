@@ -78,7 +78,7 @@ it('签发只存凭证摘要，动态核验同一帖与版本、图片和变体�
   await assert.rejects(f.media.issueImageGrant(undefined, { ...grantInput(imageId), imageIds: [imageId, 'fake'] }), { code: 'NOT_FOUND' })
   const grant = await f.media.issueImageGrant(undefined, { ...grantInput(imageId), imageIds: [imageId, second] })
   assert.equal(grant.expiresAtMs, f.now() + 90_000)
-  assert.deepEqual(grant.images, [imageId, second].map(id => ({ imageId: id, url: `https://media.example.test/read/full/${id}` })))
+  assert.deepEqual(grant.images, [imageId, second].map(id => ({ imageId: id, url: `https://media.example.test/v1/community/image/${id}/full` })))
   const digest = createHash('sha256').update(grant.token).digest('hex')
   assert.deepEqual([...f.memory.inspect().grants.keys()], [digest])
   assert.ok(!JSON.stringify(f.memory.inspect().grants.get(digest)).includes(grant.token))

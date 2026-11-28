@@ -181,7 +181,7 @@ export function fixture() {
     now: () => time,
     randomId: () => `media-id-${++nonce}`,
     bucket: 'private-media-test',
-    downloadBaseUrl: 'https://media.example.test/read/',
+    downloadBaseUrl: 'https://media.example.test/v1/community/image/',
     objectLeaseMs,
     uploadSafetyMs,
   })

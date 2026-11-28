@@ -3,14 +3,17 @@ import type { CommunityTransaction } from '../../../modules/community/index.ts'
 import type { IdentitySessionRecord, IdentityStore, IdentityTransaction } from '../../../modules/identity/index.ts'
 import type { ModerationDependencies } from '../../../modules/moderation/index.ts'
 import type { RankingService } from '../../../modules/ranking/index.ts'
+import type { CosOptions, CosUploadStorage } from '../media-cos/index.ts'
 import type { CommunityCloudbaseDatabase } from './community-store.ts'
 import type { BusinessHandler, BusinessHandlerWithCommunity, BusinessHandlerWithRanking } from './index.ts'
+import type { MediaCloudbaseCollections, MediaCloudbaseQueries } from './media-database.ts'
 import type { ModerationCloudbaseDatabase, ModerationCloudbaseTransaction, StageRelatedModerationEffects } from './moderation-store.ts'
 import type { RankingCloudbaseDatabase } from './ranking-store.ts'
 import type { TopicCloudbaseCollections, TopicCloudbaseDatabase } from './topic-store.ts'
 import { Buffer } from 'node:buffer'
 import { createHmac } from 'node:crypto'
 import { setTimeout } from 'node:timers/promises'
+import { createCommunityMedia, MediaError } from '../../../modules/community-media/index.ts'
 import { removePublicTopics } from '../../../modules/community-topics/index.ts'
 import { createCommunityService } from '../../../modules/community/index.ts'
 import { createIdentityService } from '../../../modules/identity/index.ts'
@@ -18,6 +21,7 @@ import { createCloudbaseCommunityAuthorService } from './community-author-store.
 import { createWechatTextReviewer } from './community-review.ts'
 import { createCloudbaseCommunityStore } from './community-store.ts'
 import { createBusinessHandler } from './index.ts'
+import { createCloudbaseMediaStore } from './media-store.ts'
 import { createCloudbaseModerationService } from './moderation-assembly.ts'
 import { cloudbaseCommunityTransactionWithModeration } from './moderation-store.ts'
 import { createCloudbaseRankingService } from './ranking-assembly.ts'
@@ -49,9 +53,9 @@ export interface WechatCloud {
   getWXContext: () => unknown
 }
 
-type BusinessWriteCollections = ModerationCloudbaseTransaction & TopicCloudbaseCollections
+type BusinessWriteCollections = ModerationCloudbaseTransaction & TopicCloudbaseCollections & MediaCloudbaseCollections
 type BusinessDatabase = TransactionalDatabase<BusinessWriteCollections>
-  & CloudbaseDatabase & CommunityCloudbaseDatabase & ModerationCloudbaseDatabase & TopicCloudbaseDatabase
+  & CloudbaseDatabase & CommunityCloudbaseDatabase & ModerationCloudbaseDatabase & TopicCloudbaseDatabase & MediaCloudbaseQueries
 
 export interface WechatBusinessCloud extends WechatCloud {
   database: (options: { throwOnNotFound: false }) => BusinessDatabase
@@ -64,10 +68,25 @@ export interface WechatRankingCloud extends WechatBusinessCloud {
 interface CloudbaseBusinessOptions {
   fetch?: typeof globalThis.fetch
   now?: () => number
+  mediaStorageForRequest?: (options: Pick<CosOptions, 'bucket' | 'region' | 'now' | 'fetch'>, runtimeContext: unknown) => CosUploadStorage
   verifyPublishedContent?: CommunityAuthorDependencies['verifyPublishedContent']
   moderation?: Pick<ModerationDependencies, 'readEvidenceImageIds'> & {
     stageRelatedEffects?: StageRelatedModerationEffects<ModerationCloudbaseTransaction>
   }
+}
+
+const uploadSafetyMs = 60 * 60_000
+const sealLeaseMs = 60_000
+
+function mediaConfiguration({ COS_BUCKET, COS_REGION, MEDIA_ORIGIN }: NodeJS.ProcessEnv) {
+  if (!COS_BUCKET || !COS_REGION || !MEDIA_ORIGIN || !/^https:\/\/[^/?#\\\s]+\/?$/.test(MEDIA_ORIGIN)) {
+    return undefined
+  }
+  const origin = URL.parse(MEDIA_ORIGIN)
+  if (!origin || origin.username || origin.password || MEDIA_ORIGIN.includes('@')) {
+    return undefined
+  }
+  return { bucket: COS_BUCKET, region: COS_REGION, downloadBaseUrl: `${origin.origin}/v1/community/image` }
 }
 
 function requiredEnv(environment: NodeJS.ProcessEnv, name: string): string {
@@ -218,7 +237,7 @@ export function createCloudbaseBusinessHandler(cloud: WechatCloud, environment: 
 export function createCloudbaseBusinessHandler(
   cloud: WechatCloud,
   environment: NodeJS.ProcessEnv,
-  { fetch, now = Date.now, verifyPublishedContent, moderation: moderationEffects }: CloudbaseBusinessOptions = {},
+  { fetch, now = Date.now, mediaStorageForRequest, verifyPublishedContent, moderation: moderationEffects }: CloudbaseBusinessOptions = {},
 ): BusinessHandlerWithRanking {
   const appId = requiredEnv(environment, 'PRECISION_WX_APPID')
   const environmentId = requiredEnv(environment, 'CLOUDBASE_ENV')
@@ -270,6 +289,32 @@ export function createCloudbaseBusinessHandler(
   const identityHashKey = readIdentityKey(environment)
   const identity = createIdentityService({ store: createCloudbaseIdentityStore(getDatabase), identityHashKey, now })
   const scope = { appId, environmentId }
+  const mediaConfig = mediaConfiguration(environment)
+  const mediaStore = createCloudbaseMediaStore({
+    scope,
+    getDatabase: getCommunityDatabase,
+    runTransaction: work => runCloudbaseTransaction(getCommunityDatabase(), work),
+  })
+  function mediaForRequest(runtimeContext: unknown) {
+    if (mediaConfig && mediaStorageForRequest) {
+      const { bucket, region, downloadBaseUrl } = mediaConfig
+      return createCommunityMedia({
+        bucket,
+        downloadBaseUrl,
+        store: mediaStore,
+        storage: {
+          ...mediaStorageForRequest({ bucket, region, now, fetch }, runtimeContext),
+          async deleteObject() {
+            // 物理删除由维护函数的独立运行角色执行。
+            throw new MediaError('UNAVAILABLE')
+          },
+        },
+        now,
+        uploadSafetyMs,
+        objectLeaseMs: sealLeaseMs,
+      })
+    }
+  }
   const cursorScope = JSON.stringify(['precision.community.cursor.v1', appId, environmentId])
   const cursorSigningKey = readKey(environment.CURSOR_SIGNING_KEY ?? '') ?? createHmac('sha256', identityHashKey).update(cursorScope).digest()
   const reviewText = createWechatTextReviewer({ appId, appSecret: environment.WX_APP_SECRET, fetch, now })
@@ -331,6 +376,7 @@ export function createCloudbaseBusinessHandler(
       topics: { store: topicStore, reviewTopicName: (_actor, text) => reviewText(openId, { kind: 'postTitle', text }) },
     }),
     communityAuthor,
+    mediaForRequest,
     topics,
     rankingForRequest,
     moderation,

@@ -21,7 +21,7 @@
 ## 读图入口
 
 - `issueImageGrant` 接收 `imageGrant` 输入和可信的业务会话记录键。会话键可使用现有会话摘要，避免另存原始会话令牌。签发和下载都核对当前帖子、图片绑定及访问范围。维护范围额外核对当前角色和仍可访问的举报目标。举报证据可在已移除帖子的当前版本保留。
-- `downloadBaseUrl` 指向业务 HTTPS 代理。客户端请求 `/<variant>/<imageId>`，使用 `Authorization: Bearer <token>`。每次请求都调用 `authorizeImageRead`。返回 `200` 时代理用内部 `objectKey` 读取净化对象并按 `mime` 返回字节。已失效或不可见用 `404`，暂时故障用 `503`。代理所有响应设置 `Cache-Control: private, no-store`。网关和业务日志须排除授权头、签名字段和私有键。单次签发可在 90 秒内分别下载凭证允许的图片；会话、可见状态或版本变化可即时使后续请求失败。
+- `downloadBaseUrl` 指向业务 HTTPS 代理的 `/v1/community/image`。客户端请求 `/v1/community/image/{imageId}/{variant}`，使用 `Authorization: Bearer <token>`。每次请求都调用 `authorizeImageRead`。返回 `200` 时代理用内部 `objectKey` 读取净化对象并按 `mime` 返回字节。已失效或不可见用 `404`，暂时故障用 `503`。代理所有响应设置 `Cache-Control: private, no-store`。网关和业务日志须排除授权头、签名字段和私有键。单次签发可在 90 秒内分别下载凭证允许的图片。会话、可见状态或版本变化可即时使后续请求失败。
 - 业务适配器将 `MediaError` 映射到共享错误码和字段提示，其他异常映射到可重试的 `UNAVAILABLE`。部署所需角色权限、净化处理、HTTP 代理、微信审核回调和真实环境验收按交付文档接入。
 
 本地运行 `node --test tests/community-media-server/*.test.ts`。测试使用内存事务、对象替身和可控时钟。

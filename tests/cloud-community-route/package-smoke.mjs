@@ -4,12 +4,15 @@ import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import process from 'node:process'
+import { moderationCaseId } from '../../server/modules/moderation/cases.ts'
 
+assert.equal(process.version, 'v24.11.1')
 const require = createRequire(process.argv[2]
   ? resolve(process.argv[2], 'index.js')
   : new URL('../../server/adapters/cloudbase/dist/precision_business/index.js', import.meta.url))
 const transport = require('@cloudbase/node-sdk/dist/utils/tcbapirequester.js')
 const { EJSON } = require('bson')
+assert.equal(require('cos-nodejs-sdk-v5/package.json').version, '3.0.0')
 
 const OPENID = 'fixture-trusted-openid'
 const APPID = 'wx-fixture-app'
@@ -18,6 +21,18 @@ const rankingRevision = process.env.SCORE_CATALOG_REVISION ?? 'precision-speed-e
 const identityKey = Buffer.alloc(32, 1).toString('base64url')
 const cursorKey = Buffer.alloc(32, 2).toString('base64url')
 const now = Date.now()
+const cosBucket = 'fixture-1250000000'
+const cosRegion = 'ap-shanghai'
+const uploadHost = `${cosBucket}.cos.${cosRegion}.myqcloud.com`
+const mediaOrigin = 'https://media.example.test'
+const role = {
+  TENCENTCLOUD_SECRETID: 'fixture-role-id',
+  TENCENTCLOUD_SECRETKEY: 'fixture-private-role-key',
+  TENCENTCLOUD_SESSIONTOKEN: 'fixture-role-token',
+}
+delete process.env.COS_BUCKET
+delete process.env.COS_REGION
+delete process.env.MEDIA_ORIGIN
 Object.assign(process.env, {
   PRECISION_WX_APPID: APPID,
   CLOUDBASE_ENV: ENV,
@@ -183,7 +198,7 @@ transport.request = async ({ params }) => {
     return { data: { insertedIds: [document._id] } }
   }
   if (action === 'database.removeDocument') {
-    assert.equal(collectionName, 'topic_links')
+    assert.ok(collectionName === 'topic_links' || collectionName === 'media_uploads')
     assert.equal(params.multi, false)
     return { data: { deleted: Number(working.delete(`${collectionName}/${filter._id}`)) } }
   }
@@ -222,10 +237,35 @@ transport.request = async ({ params }) => {
 
 let checks = 0
 let fetches = 0
+const cosObjects = new Map()
+let failCosCopy = false
 globalThis.fetch = async (target, init) => {
   const url = new URL(String(target))
-  assert.equal(url.origin, 'https://api.weixin.qq.com')
   assert.equal(active.size, 0)
+  if (url.origin === `https://${uploadHost}`) {
+    assert.equal(url.search, '')
+    assert.equal(init.redirect, 'error')
+    assert.equal(init.headers['x-cos-security-token'], role.TENCENTCLOUD_SESSIONTOKEN)
+    assert.match(init.headers.authorization, /q-ak=fixture-role-id&/)
+    if (init.method === 'HEAD') {
+      const size = cosObjects.get(url.pathname)
+      return size === undefined
+        ? new Response(null, { status: 404 })
+        : new Response(null, { headers: { 'content-length': String(size), 'etag': '"fixture-etag"' } })
+    }
+    assert.equal(init.method, 'PUT')
+    assert.match(url.pathname, /^\/community-media\/sealed\/[\w-]+$/)
+    assert.equal(init.headers['x-cos-copy-source-if-match'], '"fixture-etag"')
+    assert.equal(init.headers['x-cos-forbid-overwrite'], 'true')
+    if (failCosCopy) {
+      return new Response('<Error><Code>AccessDenied</Code><Message>fixture-private-cos-error</Message></Error>', { status: 403 })
+    }
+    const size = cosObjects.get(init.headers['x-cos-copy-source'].slice(uploadHost.length))
+    assert.ok(size)
+    cosObjects.set(url.pathname, size)
+    return new Response('<CopyObjectResult><ETag>"fixture-etag"</ETag></CopyObjectResult>')
+  }
+  assert.equal(url.origin, 'https://api.weixin.qq.com')
   const body = JSON.parse(init.body)
   if (url.pathname === '/cgi-bin/stable_token') {
     fetches++
@@ -256,16 +296,16 @@ function event(op, input, extras = {}) {
   return { v: 1, op, input, OPENID: 'forged-openid', ...extras }
 }
 
-async function call(op, input, extras = {}) {
-  const result = await main(event(op, input, extras))
+async function call(op, input, extras = {}, context) {
+  const result = await main(event(op, input, extras), context)
   assert.ok(result.ok, JSON.stringify(result))
   assert.match(result.requestId, /^[a-f0-9-]{36}$/)
   assert.equal(result.serverTimeMs, now)
   return result.data
 }
 
-async function fail(request, error) {
-  const result = await main(request)
+async function fail(request, error, context) {
+  const result = await main(request, context)
   assert.match(result.requestId, /^[a-f0-9-]{36}$/)
   assert.deepEqual(result, { ok: false, error, requestId: result.requestId, serverTimeMs: now })
 }
@@ -726,6 +766,208 @@ async function smokeTopicWrites(draft) {
   assert.equal(active.size, 0)
 }
 
+async function smokeMedia(draft) {
+  const { sessionToken } = await call('identity.open', {})
+  const mutation = requestId => ({ sessionToken, mutation: { requestId, startedAtMs: now } })
+  const reserve = 'community.reserveImages'
+  const complete = 'community.completeImage'
+  const cancel = 'community.cancelImages'
+  const grant = 'community.imageGrant'
+  const input = { draftId: 'media-draft', images: [{ localImageId: 'one', sizeBytes: 256, mime: 'image/png' }] }
+  const unavailable = { code: 'UNAVAILABLE', retryable: true }
+  const required = { code: 'AUTH_REQUIRED', retryable: false }
+  const missing = { code: 'NOT_FOUND', retryable: false }
+  const forbidden = { code: 'FORBIDDEN', retryable: false }
+  const reserveEvent = event(reserve, input, mutation('reserve'))
+  await fail(reserveEvent, unavailable)
+  Object.assign(process.env, { COS_BUCKET: cosBucket, MEDIA_ORIGIN: mediaOrigin })
+  main = loadEntrypoint()
+  await fail(reserveEvent, unavailable)
+  assert.ok((await call('identity.session', {}, { sessionToken })).nickname)
+  Object.assign(process.env, { COS_REGION: cosRegion, MEDIA_ORIGIN: `${mediaOrigin}/unexpected` })
+  main = loadEntrypoint()
+  await fail(reserveEvent, unavailable)
+  Object.assign(process.env, {
+    MEDIA_ORIGIN: mediaOrigin,
+    TENCENTCLOUD_SECRETID: 'old-role-id',
+    TENCENTCLOUD_SECRETKEY: 'old-private-role-key',
+    TENCENTCLOUD_SESSIONTOKEN: 'old-role-token',
+  })
+  main = loadEntrypoint()
+
+  process.env.TCB_SOURCE = 'wx_http'
+  await fail({ ...reserveEvent, SOURCE: 'wx_client' }, forbidden, role)
+  process.env.TCB_SOURCE = 'wx_client'
+  await fail(event(reserve, input, { sessionToken }), {
+    code: 'BAD_REQUEST',
+    retryable: false,
+    issues: [{ field: 'mutation', reason: 'required' }],
+  })
+  const expired = { ...reserveEvent, mutation: { ...reserveEvent.mutation, startedAtMs: now - 7 * 86_400_000 } }
+  await fail(expired, { code: 'REQUEST_EXPIRED', retryable: false })
+  await fail(event(reserve, { ...input, images: [{ ...input.images[0], key: 'forged-key' }] }, mutation('private-key')), {
+    code: 'BAD_REQUEST',
+    retryable: false,
+    issues: [{ field: 'images', reason: 'unknown-field', index: 0 }],
+  })
+  await fail(event(reserve, { ...input, images: [{ ...input.images[0], sizeBytes: 20_000_001 }] }, mutation('oversize')), {
+    code: 'MEDIA_INVALID',
+    retryable: false,
+    issues: [{ field: 'images', reason: 'invalid-size', index: 0 }],
+  })
+  process.env.WX_OPENID = 'fixture-other-media-user'
+  await fail({ ...reserveEvent, OPENID }, required, role)
+  const other = await call('identity.open', {})
+  process.env.WX_OPENID = OPENID
+  await fail(reserveEvent, unavailable, { TENCENTCLOUD_SECRETID: role.TENCENTCLOUD_SECRETID })
+  const { slots: [slot] } = await call(reserve, input, mutation('reserve'), role)
+  assert.equal(slot.uploaded, false)
+  assert.equal(slot.localImageId, 'one')
+  assert.equal(slot.expiresAtMs, now + 300_000)
+  assert.equal(slot.uploadUrl, `https://${uploadHost}/`)
+  const fields = slot.formFields
+  assert.deepEqual(Object.keys(fields).sort(), [
+    'Content-Type',
+    'acl',
+    'key',
+    'policy',
+    'q-ak',
+    'q-key-time',
+    'q-sign-algorithm',
+    'q-signature',
+    'success_action_status',
+    'x-cos-security-token',
+  ])
+  assert.match(fields.key, /^community-media\/staging\/[\w-]+$/)
+  assert.equal(fields['q-ak'], role.TENCENTCLOUD_SECRETID)
+  assert.equal(fields['x-cos-security-token'], role.TENCENTCLOUD_SESSIONTOKEN)
+  const policy = JSON.parse(Buffer.from(fields.policy, 'base64').toString('utf8'))
+  assert.ok(policy.conditions.some(condition => condition.key === fields.key))
+  assert.ok(policy.conditions.some(condition => JSON.stringify(condition) === '["content-length-range",1,20000000]'))
+  assert.ok(!JSON.stringify(slot).includes(role.TENCENTCLOUD_SECRETKEY))
+  const nextRole = { ...role, TENCENTCLOUD_SECRETID: 'fixture-role-next' }
+  const { slots: [replayed] } = await call(reserve, input, mutation('reserve'), { environment: JSON.stringify(nextRole) })
+  assert.equal(replayed.imageId, slot.imageId)
+  assert.equal(replayed.formFields['q-ak'], nextRole.TENCENTCLOUD_SECRETID)
+  Object.assign(process.env, role)
+  assert.deepEqual(await call(reserve, input, mutation('reserve')), { slots: [slot] })
+
+  const completeInput = { draftId: input.draftId, imageId: slot.imageId }
+  await fail(event(complete, { ...completeInput, objectKey: fields.key }, mutation('forged-key')), {
+    code: 'BAD_REQUEST',
+    retryable: false,
+    issues: [{ field: 'input', reason: 'unknown_field' }],
+  })
+  await fail(event(complete, completeInput, mutation('not-uploaded')), { code: 'MEDIA_INVALID', retryable: false }, role)
+  cosObjects.set(`/${fields.key}`, input.images[0].sizeBytes)
+  failCosCopy = true
+  await fail(event(complete, completeInput, mutation('complete')), unavailable, role)
+  failCosCopy = false
+  const ready = { imageId: slot.imageId, state: 'ready', expiresAtMs: now + 86_400_000 }
+  assert.deepEqual(await call(complete, completeInput, mutation('complete'), role), ready)
+  assert.deepEqual(await call(complete, completeInput, mutation('complete')), ready)
+  assert.deepEqual(await call(reserve, input, mutation('reserve')), {
+    slots: [{ localImageId: 'one', imageId: slot.imageId, uploaded: true, expiresAtMs: ready.expiresAtMs }],
+  })
+  const cancelInput = { draftId: input.draftId, imageIds: [slot.imageId] }
+  const reviewCount = checks
+  await fail(event('community.submitPost', { ...draft, ...cancelInput }, mutation('submit-image')), {
+    code: 'BAD_REQUEST',
+    retryable: false,
+    issues: [{ field: 'imageIds', reason: 'unsupported' }],
+  })
+  assert.equal(checks, reviewCount)
+  const cancelled = { cancelledImageIds: [slot.imageId] }
+  assert.deepEqual(await call(cancel, cancelInput, mutation('cancel')), cancelled)
+  assert.deepEqual(await call(cancel, cancelInput, mutation('cancel')), cancelled)
+  await fail(event(complete, completeInput, mutation('cancelled')), { code: 'UPLOAD_EXPIRED', retryable: false }, role)
+
+  const sessionId = token => createHash('sha256').update('precision.identity.session.v1\0').update(token).digest('hex')
+  const authorSessionId = sessionId(sessionToken)
+  const authorSession = documents.get(`sessions/${authorSessionId}`)
+  const { userId: ownerId } = authorSession
+  const postId = 'fixture-image-post'
+  const imageId = 'fixture-bound-image'
+  const reportId = 'fixture-image-report'
+  const setPost = state => documents.set(`posts/${postId}`, { _id: postId, ownerId, revision: 1, imageIds: [imageId], state })
+  documents.set(`media_assets/${imageId}`, {
+    _id: imageId,
+    ownerId,
+    draftId: 'fixture-bound-draft',
+    localImageId: 'one',
+    state: 'bound',
+    cleanupAtMs: null,
+    sealed: { key: 'community-media/sealed/fixture-private-source', etag: '"sealed"', sizeBytes: 256 },
+    binding: { postId, revision: 1 },
+  })
+  const publicInput = { postId, imageIds: [imageId], variant: 'thumb', view: 'public' }
+  const mineInput = { ...publicInput, variant: 'full', view: 'mine' }
+  const reportInput = { ...publicInput, view: 'report', reportId }
+  const auth = { sessionToken }
+  const assertGrant = (response, input, scope) => {
+    assert.match(response.token, /^[\w-]{43}$/)
+    assert.deepEqual(response, {
+      token: response.token,
+      expiresAtMs: now + 90_000,
+      images: [{ imageId, url: `${mediaOrigin}/v1/community/image/${imageId}/${input.variant}` }],
+    })
+    const digest = createHash('sha256').update(response.token).digest('hex')
+    assert.deepEqual(documents.get(`image_grants/${digest}`), {
+      _id: digest,
+      postId,
+      imageIds: [imageId],
+      revision: 1,
+      variant: input.variant,
+      view: input.view,
+      expiresAtMs: response.expiresAtMs,
+      ...scope,
+    })
+    assert.ok(!JSON.stringify([...documents]).includes(response.token))
+  }
+
+  setPost('pending')
+  await fail(event(grant, publicInput), missing)
+  await fail(event(grant, mineInput), required)
+  assertGrant(await call(grant, mineInput, auth), mineInput, { sessionId: authorSessionId, userId: ownerId })
+  process.env.WX_OPENID = 'fixture-other-media-user'
+  await fail(event(grant, mineInput, auth), required)
+  await fail(event(grant, mineInput, { sessionToken: other.sessionToken }), missing)
+  await fail(event(grant, reportInput, { sessionToken: other.sessionToken }), forbidden)
+  const otherSessionId = sessionId(other.sessionToken)
+  const { userId: maintainerId } = documents.get(`sessions/${otherSessionId}`)
+  documents.set(`maintainers/${maintainerId}`, { _id: maintainerId, enabled: true })
+  const proof = { targetType: 'post', targetId: postId }
+  documents.set(`reports/${reportId}`, { _id: reportId, ...proof, targetId: 'another-post' })
+  await fail(event(grant, reportInput, { sessionToken: other.sessionToken }), missing)
+  documents.set(`reports/${reportId}`, { _id: reportId, ...proof })
+  const caseId = moderationCaseId(proof)
+  documents.set(`report_cases/${caseId}`, { _id: caseId, ...proof, targetRevision: 1, state: 'pending' })
+  assertGrant(await call(grant, reportInput, { sessionToken: other.sessionToken }), reportInput, {
+    sessionId: otherSessionId,
+    userId: maintainerId,
+    reportId,
+  })
+  documents.set(`maintainers/${maintainerId}`, { _id: maintainerId, enabled: false })
+  await fail(event(grant, reportInput, { sessionToken: other.sessionToken }), forbidden)
+  setPost('published')
+  assertGrant(await call(grant, publicInput, auth), publicInput, {})
+  delete process.env.WX_OPENID
+  assertGrant(await call(grant, publicInput), publicInput, {})
+  await fail(event(grant, { ...publicInput, imageIds: ['../private-image'] }), { code: 'BAD_REQUEST', retryable: false })
+  process.env.WX_OPENID = OPENID
+  documents.set(`sessions/${authorSessionId}`, { ...authorSession, expiresAtMs: now })
+  await fail(event(grant, mineInput, auth), required)
+  await fail(reserveEvent, required, role)
+  documents.set(`sessions/${authorSessionId}`, authorSession)
+  await call('identity.close', {}, auth)
+  await fail(event(grant, mineInput, auth), required)
+  setPost('takenDown')
+  await fail(event(grant, publicInput), missing)
+  setPost('deleted')
+  await fail(event(grant, publicInput), missing)
+  assert.equal(active.size, 0)
+}
+
 async function smoke() {
   const { sessionToken } = await call('identity.open', {})
   const mutation = requestId => ({ sessionToken, mutation: { requestId, startedAtMs: now } })
@@ -763,6 +1005,7 @@ async function smoke() {
   await smokeModeration(first, second, reply.reply.replyId)
   await smokeTopicWrites(draft)
   await smokeTopicReads()
+  await smokeMedia(draft)
   assert.ok(!JSON.stringify([...documents]).includes(OPENID))
   process.stdout.write('precision_business package smoke passed\n')
 }

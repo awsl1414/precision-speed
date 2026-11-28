@@ -86,7 +86,7 @@ export function createGrants({ store, now, randomId, downloadBaseUrl }: UploadDe
     return {
       token,
       expiresAtMs,
-      images: imageIds.map(imageId => ({ imageId, url: `${downloadBaseUrl}/${variant}/${imageId}` })),
+      images: imageIds.map(imageId => ({ imageId, url: `${downloadBaseUrl}/${imageId}/${variant}` })),
     }
   }
 

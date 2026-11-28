@@ -25,7 +25,7 @@ async function buildPackage() {
         target: 'node24',
         minify: false,
         lib: { entry: join(runtime, 'main.mts'), formats: ['cjs'], fileName: () => 'index.js' },
-        rolldownOptions: { platform: 'node', external: id => isBuiltin(id) || id === 'wx-server-sdk' },
+        rolldownOptions: { platform: 'node', external: id => isBuiltin(id) || id === 'wx-server-sdk' || id === 'cos-nodejs-sdk-v5' },
       },
     })
 
