@@ -1,4 +1,4 @@
-import type { ModerationDependencies } from '../../../modules/moderation/index.ts'
+import type { ModerationDependencies, ModerationTransaction } from '../../../modules/moderation/index.ts'
 import type {
   ModerationCloudbaseDatabase,
   ModerationCloudbaseTransaction,
@@ -15,6 +15,7 @@ interface CloudbaseModerationOptions<Collections extends ModerationCloudbaseTran
   getDatabase: () => ModerationCloudbaseDatabase
   runTransaction: ModerationCloudbaseTransactionRunner<Collections>
   stageRelatedEffects?: StageRelatedModerationEffects<Collections>
+  withTransaction?: <T>(raw: Collections, work: (transaction: ModerationTransaction) => Promise<T>) => Promise<T>
 }
 
 export function createCloudbaseModerationService<Collections extends ModerationCloudbaseTransaction>({
@@ -25,6 +26,7 @@ export function createCloudbaseModerationService<Collections extends ModerationC
   now,
   cursorSigningKey,
   stageRelatedEffects,
+  withTransaction = (raw, work) => work(cloudbaseModerationTransaction(raw, stageRelatedEffects)),
   readEvidenceImageIds,
 }: CloudbaseModerationOptions<Collections>) {
   if (cursorSigningKey.byteLength < 32) {
@@ -38,7 +40,7 @@ export function createCloudbaseModerationService<Collections extends ModerationC
     now,
     cursorSigningKey: scopedKey,
     store: createCloudbaseModerationStore(getDatabase),
-    runTransaction: work => runTransaction(transaction => work(cloudbaseModerationTransaction(transaction, stageRelatedEffects))),
+    runTransaction: work => runTransaction(raw => withTransaction(raw, work)),
     readEvidenceImageIds,
   })
 }

@@ -1,5 +1,10 @@
+import type { AuthorScoreAttachment } from '../../../shared/cloud/community-author.ts'
+import type { CommunityDataByOperation } from '../../../shared/cloud/community.ts'
 import type { TopicReference } from '../../../shared/cloud/topics.ts'
+import type { StageImageReview } from '../community-media-review/index.ts'
+import type { createCommunityMedia } from '../community-media/index.ts'
 import type { TopicApproval, TopicReviewDependencies, TopicTransaction } from '../community-topics/index.ts'
+import type { ValidatedScoreReport } from '../ranking/index.ts'
 
 export type CommunityCategory = 'networkExperience' | 'broadbandPlan'
 
@@ -21,6 +26,7 @@ export interface CommunityIssue {
 
 type CommunityErrorCode = 'BAD_REQUEST' | 'AUTH_REQUIRED' | 'NOT_FOUND' | 'CONFLICT'
   | 'REQUEST_EXPIRED' | 'CURSOR_INVALID' | 'CONTENT_REJECTED' | 'REVIEW_UNAVAILABLE' | 'UNAVAILABLE'
+  | 'INVALID_SCORE' | 'MEDIA_INVALID' | 'UPLOAD_EXPIRED' | 'RATE_LIMITED'
 
 export class CommunityError extends Error {
   readonly code: CommunityErrorCode
@@ -69,6 +75,7 @@ export interface PostRecord {
   topics?: readonly unknown[]
   topicSubmissionDigest?: string
   attachment?: unknown
+  confirmedScoreDigest?: string
 }
 
 export interface ReplyRecord {
@@ -92,13 +99,15 @@ export interface PostSummary {
   replyCount: number
   topics: readonly TopicReference[]
   moreTopics: false | number
-  imageCount: 0
+  imageCount: number
+  coverImageId?: string
   mine?: true
 }
 
 export interface PostDetail extends PostSummary {
   body: string
-  imageIds: readonly []
+  imageIds: readonly string[]
+  attachment?: AuthorScoreAttachment
   revision: number
 }
 
@@ -115,13 +124,7 @@ export interface CreatedReply {
   replyCount: number
 }
 
-export interface PublishedSubmission {
-  postId: string
-  revision: number
-  state: 'published'
-  submittedAtMs: number
-  publishedAtMs: number
-}
+export type PostSubmission = CommunityDataByOperation['community.submitPost']
 
 export interface CommunityPage<T> {
   items: T[]
@@ -162,6 +165,12 @@ export interface CommunityStore extends CommunityReader {
 
 export interface CommunityTransaction extends CommunityReader {
   topics?: TopicTransaction
+  images?: {
+    bind: (input: Parameters<ReturnType<typeof createCommunityMedia>['bindPostImages']>[1]) => Promise<void>
+    stage: (input: Omit<StageImageReview, 'openId'>) => Promise<void>
+    cancel: (post: { postId: string, revision: number, imageIds: readonly string[] }, atMs: number) => Promise<void>
+  }
+  confirmScoreAttachment?: (score: ValidatedScoreReport, ownerId: string, acceptedAtMs: number, newAttachment: boolean) => Promise<void>
   getReceipt: (key: string) => Promise<MutationReceipt | null>
   putReceipt: (key: string, receipt: MutationReceipt) => Promise<void>
   putPost: (post: PostRecord) => Promise<void>
@@ -171,6 +180,9 @@ export interface CommunityTransaction extends CommunityReader {
 export interface CommunityDependencies {
   store: CommunityStore
   topics?: TopicReviewDependencies
+  imagesEnabled?: boolean
+  validateScoreAttachment?: (report: unknown, acceptedAtMs: number) => ValidatedScoreReport
+  readPublishedContent?: (post: PostRecord) => Promise<{ imageIds: readonly string[], attachment?: AuthorScoreAttachment } | null>
   // 点读（包括不存在的键）与写入须可串行化，冲突可有限重跑回调。帖子、回复和回执必须全部提交或全部回滚。
   runTransaction: <T>(work: (transaction: CommunityTransaction) => Promise<T>) => Promise<T>
   now: () => number

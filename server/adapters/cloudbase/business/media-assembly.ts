@@ -3,6 +3,7 @@ import type { CommunityTransaction } from '../../../modules/community/index.ts'
 import type { MediaCloudbaseCollections } from './media-database.ts'
 import type { CloudbaseMediaScope } from './media-records.ts'
 import type { ModerationCloudbaseTransaction, StageRelatedModerationEffects } from './moderation-store.ts'
+import { isMediaImageIdList } from '../../../modules/community-media/index.ts'
 import { cloudbaseMediaTransaction } from './media-store.ts'
 import { cloudbaseCommunityTransactionWithModeration, cloudbaseModerationTransaction } from './moderation-store.ts'
 
@@ -17,7 +18,7 @@ function withMediaRemoval<Transaction extends PostWriter>(
   return {
     ...transaction,
     async putPost(post) {
-      if (post.state === 'deleted' || post.state === 'takenDown') {
+      if ((post.state === 'deleted' || post.state === 'takenDown') && isMediaImageIdList(post.imageIds, 1)) {
         const previous = await media.getPost(post.postId)
         if (previous?.imageIds.length && previous.state !== 'deleted' && previous.state !== 'takenDown') {
           await removePostImages(media, { postId: post.postId, revision: post.revision - 1 })

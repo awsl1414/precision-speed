@@ -138,7 +138,7 @@ async function nameMatches(store: TopicReadStore, normalizedQuery: string, match
   return items
 }
 
-export function createCommunityTopicService({ store, now, cursorSigningKey }: TopicReadDependencies) {
+export function createCommunityTopicService({ store, now, cursorSigningKey, getPostImages }: TopicReadDependencies) {
   const cursorCodec = createTopicCursor(cursorSigningKey)
 
   async function topicSearch(input: unknown): Promise<TopicDataByOperation['community.topicSearch']> {
@@ -187,18 +187,18 @@ export function createCommunityTopicService({ store, now, cursorSigningKey }: To
       const items: TopicPostSummary[] = []
       let scanned = 0
       while (scanned < links.length && items.length < size) {
-        const batch = links.slice(scanned, scanned + size)
+        const batch = links.slice(scanned, scanned + size - items.length)
         const posts = await store.getPosts([...new Set(batch.map(link => link.postId))])
-        for (const link of batch) {
-          scanned += 1
+        const summaries = await Promise.all(batch.map(async (link) => {
           const post = posts.get(link.postId)
-          if (link.topicId === topicId && link.publishedAtMs <= asOfMs && visibleParent(post, link)) {
-            items.push(summarizeTopicPost(post, actor))
-            if (items.length === size) {
-              break
-            }
+          if (link.topicId !== topicId || link.publishedAtMs > asOfMs || !visibleParent(post, link)) {
+            return null
           }
-        }
+          const imageIds = getPostImages ? await getPostImages(post) : post.imageIds
+          return imageIds === null ? null : summarizeTopicPost({ ...post, imageIds }, actor)
+        }))
+        scanned += batch.length
+        items.push(...summaries.filter(summary => summary !== null))
       }
       const last = links[scanned - 1]
       const after: PublicationSortTuple | null = last && (hasMore || scanned < links.length) ? [last.publishedAtMs, last.postId] : null

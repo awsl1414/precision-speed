@@ -27,7 +27,7 @@ function positiveInteger(environment: NodeJS.ProcessEnv, key: string, max: numbe
   return parsed
 }
 
-function rateLimit(environment: NodeJS.ProcessEnv, prefix: string) {
+export function rateLimit(environment: NodeJS.ProcessEnv, prefix: string) {
   return {
     max: positiveInteger(environment, `${prefix}_LIMIT`, Number.MAX_SAFE_INTEGER),
     windowMs: positiveInteger(environment, `${prefix}_WINDOW_SECONDS`, 86_400) * 1000,

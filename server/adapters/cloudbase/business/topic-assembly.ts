@@ -1,4 +1,5 @@
 import type { TopicReadDependencies } from '../../../modules/community-topics/index.ts'
+import type { CommunityDependencies } from '../../../modules/community/index.ts'
 import type { CommunityCloudbaseCollections, CommunityCloudbaseDatabase } from './community-store.ts'
 import type { TopicCloudbaseCollections, TopicCloudbaseDatabase } from './topic-store.ts'
 import { createCommunityTopicService } from '../../../modules/community-topics/index.ts'
@@ -8,17 +9,15 @@ import { cloudbaseTopicTransaction, createCloudbaseTopicStore } from './topic-st
 interface CloudbaseTopicOptions extends Omit<TopicReadDependencies, 'store' | 'now'> {
   getDatabase: () => TopicCloudbaseDatabase & CommunityCloudbaseDatabase
   now?: () => number
+  readPublishedContent?: CommunityDependencies['readPublishedContent']
 }
 
-export function createCloudbaseTopicService({ getDatabase, now = Date.now, cursorSigningKey }: CloudbaseTopicOptions) {
-  const store = createCloudbaseTopicStore(getDatabase)
+export function createCloudbaseTopicService({ getDatabase, now = Date.now, cursorSigningKey, readPublishedContent }: CloudbaseTopicOptions) {
   return createCommunityTopicService({
-    store: {
-      ...store,
-      async getPosts(ids) {
-        const posts = await store.getPosts(ids)
-        return new Map([...posts].map(([id, post]) => [id, { ...post, imageIds: [] }]))
-      },
+    store: createCloudbaseTopicStore(getDatabase),
+    async getPostImages(post) {
+      const content = await readPublishedContent?.(post)
+      return content === null ? null : content?.imageIds ?? []
     },
     now,
     cursorSigningKey,

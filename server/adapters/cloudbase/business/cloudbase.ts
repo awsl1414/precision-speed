@@ -1,30 +1,35 @@
 import type { CommunityAuthorDependencies } from '../../../modules/community-author/index.ts'
-import type { CommunityTransaction } from '../../../modules/community/index.ts'
+import type { CommunityTransaction, PostRecord } from '../../../modules/community/index.ts'
 import type { IdentitySessionRecord, IdentityStore, IdentityTransaction } from '../../../modules/identity/index.ts'
 import type { ModerationDependencies } from '../../../modules/moderation/index.ts'
-import type { RankingService } from '../../../modules/ranking/index.ts'
+import type { RankingService, ScoreCatalog } from '../../../modules/ranking/index.ts'
 import type { CosOptions, CosUploadStorage } from '../media-cos/index.ts'
 import type { CommunityCloudbaseDatabase } from './community-store.ts'
 import type { BusinessHandler, BusinessHandlerWithCommunity, BusinessHandlerWithRanking } from './index.ts'
 import type { MediaCloudbaseCollections, MediaCloudbaseQueries } from './media-database.ts'
 import type { ModerationCloudbaseDatabase, ModerationCloudbaseTransaction, StageRelatedModerationEffects } from './moderation-store.ts'
-import type { RankingCloudbaseDatabase } from './ranking-store.ts'
+import type { RankingCloudbaseCollections, RankingCloudbaseDatabase } from './ranking-store.ts'
 import type { TopicCloudbaseCollections, TopicCloudbaseDatabase } from './topic-store.ts'
 import { Buffer } from 'node:buffer'
-import { createHmac } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { setTimeout } from 'node:timers/promises'
-import { createCommunityMedia, MediaError } from '../../../modules/community-media/index.ts'
+import { cancelPostImageReview, stagePostImageReview } from '../../../modules/community-media-review/index.ts'
+import { createBindings } from '../../../modules/community-media/bindings.ts'
+import { createCommunityMedia, isMediaImageIdList, MediaError } from '../../../modules/community-media/index.ts'
 import { removePublicTopics } from '../../../modules/community-topics/index.ts'
-import { createCommunityService } from '../../../modules/community/index.ts'
+import { CommunityError, createCommunityService } from '../../../modules/community/index.ts'
 import { createIdentityService } from '../../../modules/identity/index.ts'
+import { withCloudbaseImageReviewSubmissionTransaction } from '../media-maintenance/image-review-transaction.ts'
 import { createCloudbaseCommunityAuthorService } from './community-author-store.ts'
 import { createWechatTextReviewer } from './community-review.ts'
-import { createCloudbaseCommunityStore } from './community-store.ts'
+import { confirmCommunityScore, isCurrentPublication, readVerifiedAttachment, readVerifiedImages, validateCommunityScore } from './community-rich.ts'
+import { cloudbaseCommunityTransaction, createCloudbaseCommunityStore } from './community-store.ts'
 import { createBusinessHandler } from './index.ts'
-import { createCloudbaseMediaStore } from './media-store.ts'
+import { cloudbaseCommunityMediaTransactions } from './media-assembly.ts'
+import { cloudbaseMediaTransaction, createCloudbaseMediaStore } from './media-store.ts'
 import { createCloudbaseModerationService } from './moderation-assembly.ts'
-import { cloudbaseCommunityTransactionWithModeration } from './moderation-store.ts'
-import { createCloudbaseRankingService } from './ranking-assembly.ts'
+import { createCloudbaseRankingService, rateLimit } from './ranking-assembly.ts'
+import { selectRankingRelease } from './ranking-release.ts'
 import { createCloudbaseTopicService } from './topic-assembly.ts'
 import { cloudbaseTopicTransaction, createCloudbaseTopicStore } from './topic-store.ts'
 
@@ -53,7 +58,7 @@ export interface WechatCloud {
   getWXContext: () => unknown
 }
 
-type BusinessWriteCollections = ModerationCloudbaseTransaction & TopicCloudbaseCollections & MediaCloudbaseCollections
+type BusinessWriteCollections = ModerationCloudbaseTransaction & TopicCloudbaseCollections & MediaCloudbaseCollections & RankingCloudbaseCollections
 type BusinessDatabase = TransactionalDatabase<BusinessWriteCollections>
   & CloudbaseDatabase & CommunityCloudbaseDatabase & ModerationCloudbaseDatabase & TopicCloudbaseDatabase & MediaCloudbaseQueries
 
@@ -69,6 +74,7 @@ interface CloudbaseBusinessOptions {
   fetch?: typeof globalThis.fetch
   now?: () => number
   mediaStorageForRequest?: (options: Pick<CosOptions, 'bucket' | 'region' | 'now' | 'fetch'>, runtimeContext: unknown) => CosUploadStorage
+  scoreCatalog?: ScoreCatalog
   verifyPublishedContent?: CommunityAuthorDependencies['verifyPublishedContent']
   moderation?: Pick<ModerationDependencies, 'readEvidenceImageIds'> & {
     stageRelatedEffects?: StageRelatedModerationEffects<ModerationCloudbaseTransaction>
@@ -237,7 +243,7 @@ export function createCloudbaseBusinessHandler(cloud: WechatCloud, environment: 
 export function createCloudbaseBusinessHandler(
   cloud: WechatCloud,
   environment: NodeJS.ProcessEnv,
-  { fetch, now = Date.now, mediaStorageForRequest, verifyPublishedContent, moderation: moderationEffects }: CloudbaseBusinessOptions = {},
+  { fetch, now = Date.now, mediaStorageForRequest, scoreCatalog, verifyPublishedContent, moderation: moderationEffects }: CloudbaseBusinessOptions = {},
 ): BusinessHandlerWithRanking {
   const appId = requiredEnv(environment, 'PRECISION_WX_APPID')
   const environmentId = requiredEnv(environment, 'CLOUDBASE_ENV')
@@ -271,13 +277,6 @@ export function createCloudbaseBusinessHandler(
     return runCloudbaseTransaction(getCommunityDatabase(), work)
   }
 
-  function runCommunityTransaction<T>(work: (transaction: CommunityTransaction) => Promise<T>) {
-    return runBusinessTransaction(transaction => work({
-      ...cloudbaseCommunityTransactionWithModeration(transaction),
-      topics: cloudbaseTopicTransaction(transaction),
-    }))
-  }
-
   function getRankingDatabase(): RankingCloudbaseDatabase {
     const database = getDatabase()
     if (!('command' in database)) {
@@ -295,10 +294,117 @@ export function createCloudbaseBusinessHandler(
     getDatabase: getCommunityDatabase,
     runTransaction: work => runCloudbaseTransaction(getCommunityDatabase(), work),
   })
+  const mediaBindings = createBindings({ store: mediaStore, now, randomId: randomUUID, objectLeaseMs: sealLeaseMs })
+  const communityStore = createCloudbaseCommunityStore(getCommunityDatabase)
+  const imagesEnabled = Boolean(mediaConfig && mediaStorageForRequest)
+  const scoreEnabled = scoreCatalog !== undefined || environment.SCORE_CATALOG_REVISION !== undefined
+  let releaseCatalog: ScoreCatalog | undefined
+
+  function runCommunityTransaction<T>(openId: string | null, work: (transaction: CommunityTransaction) => Promise<T>) {
+    return runBusinessTransaction((raw) => {
+      const { media, community } = cloudbaseCommunityMediaTransactions(raw, scope, mediaBindings)
+      return withCloudbaseImageReviewSubmissionTransaction(raw, { scope, media, community }, review => work({
+        ...community,
+        topics: cloudbaseTopicTransaction(raw),
+        images: {
+          async bind(input) {
+            try {
+              await mediaBindings.bindPostImages(media, input)
+            }
+            catch (error) {
+              if (error instanceof MediaError) {
+                throw new CommunityError(error.code, error.issues)
+              }
+              throw error
+            }
+          },
+          stage: input => stagePostImageReview(review, { ...input, openId: openId ?? '' }),
+          cancel: (post, atMs) => cancelPostImageReview(review, post, atMs),
+        },
+        confirmScoreAttachment: (score, ownerId, acceptedAtMs, newAttachment) => confirmCommunityScore(
+          raw,
+          scope,
+          score,
+          ownerId,
+          acceptedAtMs,
+          newAttachment ? rateLimit(environment, 'RANKING_PUBLICATION') : undefined,
+        ),
+      }))
+    })
+  }
+
+  async function readPublishedContent(candidate: PostRecord) {
+    if (!candidate.reviewPublication) {
+      return { imageIds: [] }
+    }
+    const content = await runBusinessTransaction(async (raw) => {
+      const post = await cloudbaseCommunityTransaction(raw).getPost(candidate.postId)
+      if (!isCurrentPublication(post, candidate)) {
+        return null
+      }
+      const imageIds = await readVerifiedImages(cloudbaseMediaTransaction(raw, scope), post, post.revision)
+      return { imageIds, attachment: readVerifiedAttachment(post) }
+    })
+    return content && isCurrentPublication(await communityStore.getPost(candidate.postId), candidate) ? content : null
+  }
+
+  const verifyAuthorPublication: NonNullable<CommunityAuthorDependencies['verifyPublishedContent']> = candidate =>
+    runBusinessTransaction(async (raw) => {
+      const post = await cloudbaseCommunityTransaction(raw).getPost(candidate.postId)
+      if (!isCurrentPublication(post, candidate)) {
+        return {}
+      }
+      const topicStore = cloudbaseTopicTransaction(raw)
+      const links = await Promise.all(candidate.topicIds.map(id => topicStore.getTopicLink(id, post.postId)))
+      const topicIds = links.flatMap(link => link && link.publishedAtMs === post.publishedAtMs ? [link.topicId] : [])
+      const imageIds = await readVerifiedImages(cloudbaseMediaTransaction(raw, scope), post, post.revision, candidate.imageIds)
+      return { imageIds, topicIds, ...(candidate.hasAttachment && readVerifiedAttachment(post) ? { attachment: true } : {}) }
+    })
+
+  const readReportImages: NonNullable<ModerationDependencies['readEvidenceImageIds']> = (_context, evidence) =>
+    runBusinessTransaction(async (raw) => {
+      const media = cloudbaseMediaTransaction(raw, scope)
+      if ((await media.getReport(evidence.reportId, now()))?.targetId !== evidence.postId) {
+        return []
+      }
+      const post = await cloudbaseCommunityTransaction(raw).getPost(evidence.postId)
+      if (!post || (post.state !== 'published' && post.state !== 'takenDown' && post.state !== 'deleted')
+        || post.revision !== evidence.targetRevision + (post.state === 'published' ? 0 : 1)) {
+        return []
+      }
+      return readVerifiedImages(media, post, evidence.targetRevision, evidence.imageIds)
+    })
+
+  function grantStore(view: unknown, requested: unknown) {
+    return {
+      ...mediaStore,
+      transaction: <T>(work: Parameters<typeof mediaStore.transaction<T>>[0]) => runBusinessTransaction((raw) => {
+        const media = cloudbaseMediaTransaction(raw, scope)
+        const community = cloudbaseCommunityTransaction(raw)
+        return work({
+          ...media,
+          async getPost(id) {
+            const post = await media.getPost(id)
+            if (!post || (view !== 'report' && post.state !== 'published')) {
+              return post
+            }
+            const current = await community.getPost(id)
+            if (!current) {
+              return null
+            }
+            const proofRevision = post.revision - (view === 'report' && (post.state === 'takenDown' || post.state === 'deleted') ? 1 : 0)
+            const imageIds = await readVerifiedImages(media, current, proofRevision, isMediaImageIdList(requested) ? requested : [])
+            return { ...post, imageIds }
+          },
+        })
+      }),
+    }
+  }
+
   function mediaForRequest(runtimeContext: unknown) {
     if (mediaConfig && mediaStorageForRequest) {
       const { bucket, region, downloadBaseUrl } = mediaConfig
-      return createCommunityMedia({
+      const mediaOptions = {
         bucket,
         downloadBaseUrl,
         store: mediaStore,
@@ -312,25 +418,31 @@ export function createCloudbaseBusinessHandler(
         now,
         uploadSafetyMs,
         objectLeaseMs: sealLeaseMs,
-      })
+      }
+      return {
+        ...createCommunityMedia(mediaOptions),
+        issueImageGrant(sessionId: string | undefined, input: unknown) {
+          const { view, imageIds } = input as { view?: unknown, imageIds?: unknown }
+          return createCommunityMedia({ ...mediaOptions, store: grantStore(view, imageIds) }).issueImageGrant(sessionId, input)
+        },
+      }
     }
   }
   const cursorScope = JSON.stringify(['precision.community.cursor.v1', appId, environmentId])
   const cursorSigningKey = readKey(environment.CURSOR_SIGNING_KEY ?? '') ?? createHmac('sha256', identityHashKey).update(cursorScope).digest()
   const reviewText = createWechatTextReviewer({ appId, appSecret: environment.WX_APP_SECRET, fetch, now })
-  const communityStore = createCloudbaseCommunityStore(getCommunityDatabase)
   const topicStore = createCloudbaseTopicStore(getCommunityDatabase)
   const communityAuthor = createCloudbaseCommunityAuthorService({
     getDatabase: getCommunityDatabase,
     scope,
     cursorSigningKey,
     now,
-    verifyPublishedContent,
+    verifyPublishedContent: verifyPublishedContent ?? verifyAuthorPublication,
   })
   const topicCursorKey = createHmac('sha256', cursorSigningKey)
     .update(JSON.stringify(['precision.community.topic.cursor.v1', appId, environmentId]))
     .digest()
-  const topics = createCloudbaseTopicService({ getDatabase: getCommunityDatabase, now, cursorSigningKey: topicCursorKey })
+  const topics = createCloudbaseTopicService({ getDatabase: getCommunityDatabase, now, cursorSigningKey: topicCursorKey, readPublishedContent })
   const moderation = createCloudbaseModerationService({
     scope,
     getDatabase: getCommunityDatabase,
@@ -338,13 +450,24 @@ export function createCloudbaseBusinessHandler(
     identity,
     now,
     cursorSigningKey,
-    async stageRelatedEffects(transaction, removal, previousPost) {
-      if (previousPost?.topics?.length) {
-        await removePublicTopics(cloudbaseTopicTransaction(transaction), previousPost)
-      }
-      await moderationEffects?.stageRelatedEffects?.(transaction, removal)
+    withTransaction(raw, work) {
+      const { media, community, moderation } = cloudbaseCommunityMediaTransactions(raw, scope, mediaBindings, async (transaction, removal, previousPost) => {
+        if (previousPost?.topics?.length) {
+          await removePublicTopics(cloudbaseTopicTransaction(transaction), previousPost)
+        }
+        await moderationEffects?.stageRelatedEffects?.(transaction, removal)
+      })
+      return withCloudbaseImageReviewSubmissionTransaction(raw, { scope, media, community }, review => work({
+        ...moderation,
+        async putPost(post) {
+          if (post.state === 'takenDown' && isMediaImageIdList(post.imageIds, 1)) {
+            await cancelPostImageReview(review, { postId: post.postId, revision: post.revision - 1, imageIds: post.imageIds }, now())
+          }
+          await moderation.putPost(post)
+        },
+      }))
     },
-    readEvidenceImageIds: moderationEffects?.readEvidenceImageIds,
+    readEvidenceImageIds: moderationEffects?.readEvidenceImageIds ?? readReportImages,
   })
   let ranking: RankingService | undefined
   function rankingForRequest() {
@@ -369,7 +492,16 @@ export function createCloudbaseBusinessHandler(
     identity,
     communityForRequest: openId => createCommunityService({
       store: communityStore,
-      runTransaction: runCommunityTransaction,
+      runTransaction: work => runCommunityTransaction(openId, work),
+      imagesEnabled,
+      readPublishedContent,
+      validateScoreAttachment: scoreEnabled
+        ? (report, acceptedAtMs) => validateCommunityScore(
+            report,
+            scoreCatalog ?? (releaseCatalog ??= selectRankingRelease(environment.SCORE_CATALOG_REVISION ?? '').catalog),
+            acceptedAtMs,
+          )
+        : undefined,
       now,
       cursorSigningKey,
       reviewText: (_actor, input) => reviewText(openId, input),

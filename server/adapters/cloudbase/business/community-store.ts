@@ -111,6 +111,7 @@ export function readCloudbasePost(id: string, data: Document): PostRecord {
     ...(data.topics === undefined ? {} : { topics: list(data.topics) }),
     ...(data.topicSubmissionDigest === undefined ? {} : { topicSubmissionDigest: text(data.topicSubmissionDigest) }),
     ...(data.attachment === undefined ? {} : { attachment: data.attachment }),
+    ...(data.confirmedScoreDigest === undefined ? {} : { confirmedScoreDigest: text(data.confirmedScoreDigest) }),
   }
 }
 

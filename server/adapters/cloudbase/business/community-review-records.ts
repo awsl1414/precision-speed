@@ -31,7 +31,8 @@ export function readTopicApproval(value: unknown): TopicApproval {
 export function readReviewPublication(value: unknown): NonNullable<PostRecord['reviewPublication']> {
   const { revision, images, attachment } = record(value)
   if (!Array.isArray(images) || typeof attachment !== 'boolean'
-    || !isMediaImageIdList(images.map(image => record(image).imageId), 1)) {
+    || !isMediaImageIdList(images.map(image => record(image).imageId))
+    || (images.length === 0 && !attachment)) {
     throw new Error('配图帖子公开证据无效')
   }
   return {

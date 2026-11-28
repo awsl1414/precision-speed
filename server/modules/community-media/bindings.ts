@@ -67,7 +67,7 @@ function validDerivative(value: SanitizedMetadata | undefined): value is Sanitiz
     && typeof value.contentDigest === 'string' && value.contentDigest.length === 64 && !/[^a-f\d]/.test(value.contentDigest)
 }
 
-export function createBindings({ store, now, randomId, objectLeaseMs }: UploadDependencies) {
+export function createBindings({ store, now, randomId, objectLeaseMs }: Pick<UploadDependencies, 'store' | 'now' | 'randomId' | 'objectLeaseMs'>) {
   async function bindPostImages(tx: MediaTransaction, input: BindPostImages): Promise<void> {
     const { ownerId, draftId, postId, expectedRevision, imageIds } = input
     if (!isId(draftId) || !isId(postId) || !isImageIdList(imageIds)

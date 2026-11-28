@@ -226,7 +226,7 @@ function pointReader(scope: RankingScope, read: (name: RankingCollection, id: st
 export async function reserveRankingQuota(
   transaction: RankingCloudbaseCollections,
   scope: RankingScope,
-  category: 'publication' | 'comparison',
+  category: 'publication' | 'comparison' | 'communityAttachment',
   actorKey: string,
   asOfMs: number,
   { max, windowMs }: RankingRateLimit,

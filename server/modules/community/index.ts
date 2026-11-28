@@ -8,14 +8,16 @@ import type {
   MutationReceipt,
   PostDetail,
   PostRecord,
+  PostSubmission,
   PostSummary,
-  PublishedSubmission,
   ReplyItem,
   ReplyRecord,
   ReviewFailure,
 } from './contracts.ts'
 import { createHash } from 'node:crypto'
+import { isMediaImageIdList } from '../community-media/index.ts'
 import { attachPublicTopics, parseTopicSelections, prepareTopicSubmission, publicTopicReferences, removePublicTopics, summarizeTopicPost } from '../community-topics/index.ts'
+import { parseScoreReport, projectScore, scoreReportDigest } from '../ranking/score.ts'
 import { CommunityError } from './contracts.ts'
 import { badField, categoryField, dayMs, fields, identifier, mutationId, postInput, replyInput, revisionField } from './input.ts'
 import { readPage } from './pagination.ts'
@@ -73,9 +75,8 @@ function ownership(ownerId: string, actor?: CommunityActor): { mine?: true } {
   return actor?.userId === ownerId ? { mine: true } : {}
 }
 
-function summarize(post: PublishedPost, actor?: CommunityActor): PostSummary {
-  requireTextPost(post)
-  return { ...summarizeTopicPost(post, actor), imageCount: 0 }
+function summarize(post: PublishedPost, imageIds: readonly string[], actor?: CommunityActor): PostSummary {
+  return summarizeTopicPost({ ...post, imageIds }, actor)
 }
 
 function projectReply(reply: ReplyRecord, actor?: CommunityActor): ReplyItem {
@@ -88,7 +89,7 @@ function projectReply(reply: ReplyRecord, actor?: CommunityActor): ReplyItem {
   }
 }
 
-function submission(post: PostRecord, selections: readonly ParsedTopicSelection[], topicSubmissionDigest: string | undefined): PublishedSubmission {
+function submission(post: PostRecord, selections: readonly ParsedTopicSelection[], topicSubmissionDigest: string | undefined): PostSubmission {
   if (post.state === 'rejected' || post.state === 'reviewUnavailable') {
     const code = post.state === 'rejected' ? 'CONTENT_REJECTED' : 'REVIEW_UNAVAILABLE'
     const issues = post.reviewFailure?.issues.flatMap((issue) => {
@@ -100,14 +101,10 @@ function submission(post: PostRecord, selections: readonly ParsedTopicSelection[
     })
     throw new CommunityError(code, issues)
   }
-  const published = publicPost(post)
-  return {
-    postId: published.postId,
-    revision: published.revision,
-    state: 'published',
-    submittedAtMs: published.submittedAtMs,
-    publishedAtMs: published.publishedAtMs,
-  }
+  const { postId, revision, submittedAtMs } = post
+  return post.state === 'pending'
+    ? { postId, revision, submittedAtMs, state: 'pending' }
+    : { postId, revision, submittedAtMs, state: 'published', publishedAtMs: publicPost(post).publishedAtMs }
 }
 
 async function storage<T>(work: () => Promise<T>): Promise<T> {
@@ -175,8 +172,16 @@ async function review(dependencies: CommunityDependencies, actor: CommunityActor
 }
 
 export function createCommunityService(dependencies: CommunityDependencies) {
-  const { store, topics, now, runTransaction, cursorSigningKey } = dependencies
+  const { store, topics, now, runTransaction, cursorSigningKey, imagesEnabled = false, validateScoreAttachment, readPublishedContent } = dependencies
   const transact = <T>(work: (tx: CommunityTransaction) => Promise<T>) => storage(() => runTransaction(work))
+
+  async function publishedContent(post: PublishedPost) {
+    if (readPublishedContent) {
+      return readPublishedContent(post)
+    }
+    requireTextPost(post)
+    return { imageIds: [], attachment: undefined }
+  }
 
   async function list(input: unknown, actor?: CommunityActor) {
     const value = fields(input, ['category', 'cursor', 'limit'])
@@ -194,28 +199,36 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         if (!isPublished(post) || post.publishedAtMs !== time || (category !== undefined && post.category !== category)) {
           return null
         }
-        return summarize(post, actor)
+        const content = await publishedContent(post)
+        return content && summarize(post, content.imageIds, actor)
       },
     ))
   }
 
   async function post(input: unknown, actor?: CommunityActor): Promise<PostDetail> {
     const postId = identifier(fields(input, ['postId']).postId, 'postId')
-    const published = publicPost(await storage(() => store.getPost(postId)))
-    return {
-      ...summarize(published, actor),
-      body: published.body,
-      topics: publicTopicReferences(published),
-      imageIds: [],
-      revision: published.revision,
-    }
+    return storage(async () => {
+      const published = publicPost(await store.getPost(postId))
+      const content = await publishedContent(published)
+      if (!content) {
+        throw new CommunityError('NOT_FOUND')
+      }
+      return {
+        ...summarize(published, content.imageIds, actor),
+        body: published.body,
+        topics: publicTopicReferences(published),
+        imageIds: content.imageIds,
+        revision: published.revision,
+        ...(content.attachment ? { attachment: content.attachment } : {}),
+      }
+    })
   }
 
   async function replies(input: unknown, actor?: CommunityActor) {
     const value = fields(input, ['postId', 'cursor', 'limit'])
     const postId = identifier(value.postId, 'postId')
     return storage(async () => {
-      requireTextPost(publicPost(await store.getPost(postId)))
+      publicPost(await store.getPost(postId))
       const page = await readPage(
         cursorSigningKey,
         { op: 'community.replies', filters: { postId } },
@@ -235,7 +248,19 @@ export function createCommunityService(dependencies: CommunityDependencies) {
 
   async function submitPost(input: unknown, viewer: CommunityActor | undefined, mutation: CommunityMutation) {
     const actor = authenticate(viewer)
-    const { draft, topics: submittedTopics } = postInput(input)
+    const parsed = postInput(input, imagesEnabled)
+    const { draft, imageIds, topics: submittedTopics } = parsed
+    let reportDigest: string | undefined
+    if (Object.hasOwn(parsed, 'scoreReport')) {
+      if (!validateScoreAttachment) {
+        badField('scoreReport', 'unsupported')
+      }
+      const report = parseScoreReport(parsed.scoreReport)
+      if (!report.ok) {
+        throw new CommunityError('INVALID_SCORE', report.issue ? [report.issue] : undefined)
+      }
+      reportDigest = scoreReportDigest(report.data)
+    }
     const selections = parseTopicSelections(submittedTopics === undefined ? [] : submittedTopics)
     if (selections.length && !topics) {
       badField('topics', 'unsupported')
@@ -243,20 +268,26 @@ export function createCommunityService(dependencies: CommunityDependencies) {
     const draftTopics = selections.map(selection => selection.kind === 'reference' ? { topicId: selection.topicId } : { name: selection.name })
     const topicSubmissionDigest = draftTopics.length ? hash('community.submittedTopics', draftTopics) : undefined
     const submittedAtMs = now()
-    // 空话题提交保留既有摘要的字段顺序，以便部署前的回执仍能重放。
-    const payload = topicSubmissionDigest === undefined ? draft : { ...draft, topics: draftTopics }
+    // 按原顺序保留空图和无附件提交的摘要，部署前生成的回执仍可重放。
+    const payload = {
+      ...draft,
+      ...(topicSubmissionDigest === undefined ? {} : { topics: draftTopics }),
+      ...(imageIds.length ? { imageIds } : {}),
+      ...(reportDigest === undefined ? {} : { reportDigest }),
+    }
     const request = mutationRequest(actor, 'community.submitPost', mutation, payload, submittedAtMs)
     const postId = communityDraftPostId(actor.userId, draft.draftId)
     const revision = 'expectedRevision' in draft ? draft.expectedRevision + 1 : 1
+    const submissionDigest = hash('community.richSubmission.v1', draft.category, draft.title, draft.body, imageIds, draftTopics, reportDigest ?? null)
 
-    async function findSubmission(tx: CommunityTransaction) {
+    async function findSubmission(tx: CommunityTransaction): Promise<{ replay: boolean, current: PostRecord | null }> {
       const receipt = await receiptFor(tx, request)
       if ('postId' in draft && draft.postId !== postId) {
         throw new CommunityError('NOT_FOUND')
       }
       const current = await tx.getPost(postId)
       if (receipt) {
-        return ownContent(current, actor)
+        return { replay: true, current: ownContent(current, actor) }
       }
       if ('postId' in draft) {
         const previous = ownContent(current, actor)
@@ -266,37 +297,53 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         if (previous.revision !== draft.expectedRevision || (previous.state !== 'rejected' && previous.state !== 'reviewUnavailable')) {
           throw new CommunityError('CONFLICT')
         }
-        requireTextPost(previous)
-        return null
+        if (reportDigest && previous.confirmedScoreDigest && previous.confirmedScoreDigest !== reportDigest) {
+          throw new CommunityError('INVALID_SCORE', [{ field: 'scoreReport', reason: 'round_conflict' }])
+        }
+        if (previous.state === 'reviewUnavailable' && previous.reviewSubmissionDigest !== undefined
+          && previous.reviewSubmissionDigest !== submissionDigest) {
+          throw new CommunityError('CONFLICT')
+        }
+        return { replay: false, current: previous }
       }
       if (current) {
         ownContent(current, actor)
         if (current.state === 'deleted' || current.state === 'takenDown') {
           throw new CommunityError('NOT_FOUND')
         }
-        requireTextPost(current)
-        if (current.category !== draft.category || current.title !== draft.title || current.body !== draft.body
-          || current.topicSubmissionDigest !== topicSubmissionDigest
-          || (current.topicSubmissionDigest === undefined && current.topics?.length)) {
+        const matching = current.reviewSubmissionDigest !== undefined
+          ? current.reviewSubmissionDigest === submissionDigest
+          : !imageIds.length && reportDigest === undefined && !current.imageIds?.length && current.attachment === undefined
+            && current.category === draft.category && current.title === draft.title && current.body === draft.body
+            && current.topicSubmissionDigest === topicSubmissionDigest
+            && (current.topicSubmissionDigest !== undefined || !current.topics?.length)
+        if (!matching) {
           throw new CommunityError('CONFLICT')
         }
         await remember(tx, request, now(), { targetId: postId })
       }
-      return current
+      return { replay: current !== null, current }
     }
 
     const previous = await transact(findSubmission)
-    if (previous) {
-      return submission(previous, selections, topicSubmissionDigest)
+    if (previous.replay && previous.current) {
+      return submission(previous.current, selections, topicSubmissionDigest)
     }
     if (!Number.isSafeInteger(revision)) {
       throw new CommunityError('CONFLICT')
     }
+    const confirmedAttachment = reportDigest !== undefined && reportDigest === previous.current?.confirmedScoreDigest
+      ? previous.current.attachment
+      : undefined
+    const score = reportDigest !== undefined && confirmedAttachment === undefined
+      ? validateScoreAttachment?.(parsed.scoreReport, submittedAtMs)
+      : undefined
+    const topicVersion = { postId, ownerId: actor.userId, revision }
     let approval: TopicApproval | undefined
     let failure: ReviewFailure | null = null
     if (topics && selections.length) {
       try {
-        approval = await prepareTopicSubmission(topics, actor, { postId, ownerId: actor.userId, revision }, selections)
+        approval = await prepareTopicSubmission(topics, actor, topicVersion, selections)
       }
       catch (error) {
         if (!(error instanceof CommunityError) || (error.code !== 'CONTENT_REJECTED' && error.code !== 'REVIEW_UNAVAILABLE')) {
@@ -318,11 +365,36 @@ export function createCommunityService(dependencies: CommunityDependencies) {
 
     // 审核期间草稿可能已被另一调用写入或删除，最终提交必须重读同一组键。
     const recorded = await transact(async (tx) => {
-      const existing = await findSubmission(tx)
-      if (existing) {
-        return existing
+      const { replay, current } = await findSubmission(tx)
+      if (replay && current) {
+        return current
       }
       const decidedAtMs = now()
+      const previousIds = current?.imageIds ?? []
+      if (imageIds.length || previousIds.length) {
+        if (!tx.images || !isMediaImageIdList(previousIds)) {
+          throw new CommunityError('UNAVAILABLE')
+        }
+        const expectedRevision = revision - 1
+        await tx.images.bind({ ownerId: actor.userId, draftId: draft.draftId, postId, expectedRevision, imageIds })
+        if (imageIds.length && !failure) {
+          const mode = current?.state === 'reviewUnavailable' ? 'retryUnchanged' : current ? 'revise' : 'submit'
+          await tx.images.stage({ mode, ownerId: actor.userId, postId, expectedRevision, imageIds, submittedAtMs, submissionDigest })
+        }
+        else if (current && previousIds.length) {
+          await tx.images.cancel({ postId, revision: current.revision, imageIds: previousIds }, decidedAtMs)
+        }
+      }
+      let attachment = confirmedAttachment
+      let confirmedScoreDigest = current?.confirmedScoreDigest
+      if (score && !failure) {
+        if (!tx.confirmScoreAttachment) {
+          throw new CommunityError('UNAVAILABLE')
+        }
+        await tx.confirmScoreAttachment(score, actor.userId, submittedAtMs, confirmedScoreDigest === undefined)
+        attachment = { ...projectScore(score.report), nodeLabel: score.nodeLabel, source: 'userShared' }
+        confirmedScoreDigest = reportDigest
+      }
       const version = {
         postId,
         ownerId: actor.userId,
@@ -334,8 +406,18 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         revision,
         replyCount: 0,
         ...(topicSubmissionDigest === undefined ? {} : { topicSubmissionDigest }),
+        ...(imageIds.length || reportDigest !== undefined ? { reviewSubmissionDigest: submissionDigest } : {}),
+        ...(imageIds.length ? { imageIds } : {}),
+        ...(confirmedScoreDigest === undefined ? {} : { confirmedScoreDigest }),
+        ...(attachment === undefined ? {} : { attachment }),
       }
-      const published = { ...version, state: 'published' as const, publishedAtMs: decidedAtMs }
+      const published = {
+        ...version,
+        state: 'published' as const,
+        publishedAtMs: decidedAtMs,
+        ...(attachment === undefined ? {} : { reviewPublication: { revision, images: [], attachment: true } }),
+      }
+      const reviewTopicApproval = approval ?? { post: topicVersion, topics: [] }
       const created: PostRecord = failure
         ? {
             ...version,
@@ -343,7 +425,9 @@ export function createCommunityService(dependencies: CommunityDependencies) {
             reviewFailure: failure,
             ...(draftTopics.length ? { topics: draftTopics } : {}),
           }
-        : approval ? { ...published, topics: await attachPublicTopics(requireTopicTransaction(tx), published, approval) } : published
+        : imageIds.length
+          ? { ...version, state: 'pending', reviewTopicApproval, topics: publicTopicReferences({ topics: reviewTopicApproval.topics }) }
+          : approval ? { ...published, topics: await attachPublicTopics(requireTopicTransaction(tx), published, approval) } : published
       await tx.putPost(created)
       await remember(tx, request, decidedAtMs, { targetId: postId })
       return created
@@ -360,7 +444,6 @@ export function createCommunityService(dependencies: CommunityDependencies) {
     async function replyContext(tx: CommunityTransaction) {
       const receipt = await receiptFor(tx, request)
       const parent = publicPost(await tx.getPost(draft.postId))
-      requireTextPost(parent)
       if (receipt && 'targetId' in receipt) {
         const reply = ownContent(await tx.getReply(receipt.targetId), actor)
         if (reply.state !== 'published') {
@@ -427,12 +510,25 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         if (target.revision !== expectedRevision) {
           throw new CommunityError('CONFLICT')
         }
-        requireTextPost(target)
+        if (!tx.images && !readPublishedContent) {
+          requireTextPost(target)
+        }
+        // 下架已撤销普通读图权限，保留该版本可让原案件和清理任务继续定位净化证据。
+        const revision = target.state === 'takenDown' && target.imageIds?.length ? target.revision : target.revision + 1
+        if (!Number.isSafeInteger(revision)) {
+          throw new CommunityError('CONFLICT')
+        }
+        if (target.imageIds?.length && isMediaImageIdList(target.imageIds)) {
+          if (!tx.images) {
+            throw new CommunityError('UNAVAILABLE')
+          }
+          await tx.images.cancel({ postId, revision: target.revision, imageIds: target.imageIds }, now())
+        }
         const deletedAtMs = now()
         if (isPublished(target) && target.topics?.length) {
           await removePublicTopics(requireTopicTransaction(tx), target)
         }
-        await tx.putPost({ ...target, state: 'deleted', revision: target.revision + 1, replyCount: 0, deletedAtMs })
+        await tx.putPost({ ...target, state: 'deleted', revision, replyCount: 0, deletedAtMs })
         await remember(tx, request, deletedAtMs, { targetId: postId })
       }
       return { removed: true as const }

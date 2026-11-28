@@ -8,6 +8,8 @@ import type { CloudFailureV1, CloudMutationV1, CloudPageV1 } from '../../../../s
 import type { CommunityActor } from '../../../modules/community/contracts.ts'
 import type { IdentityPort, TrustedIdentityContext } from '../../../modules/identity/index.ts'
 import type { WireRequest } from './request.ts'
+import { scoreAttachment } from '../../../modules/community-author/index.ts'
+import { isMediaId, isMediaImageIdList } from '../../../modules/community-media/index.ts'
 import { CommunityError } from '../../../modules/community/contracts.ts'
 import { mapTopicCommunityError } from './topics.ts'
 
@@ -33,7 +35,7 @@ type CommunityResult = { ok: true, data: CommunityDataByOperation[CommunityOpera
 type PostSummary = CommunityDataByOperation['community.list']['items'][number]
 type Reply = CommunityDataByOperation['community.replies']['items'][number]
 
-function projectPostSummary({ postId, category, title, excerpt, nickname, publishedAtMs, replyCount, topics, moreTopics, mine }: PostSummary): PostSummary {
+function projectPostSummary({ postId, category, title, excerpt, nickname, publishedAtMs, replyCount, topics, moreTopics, imageCount, coverImageId, mine }: PostSummary): PostSummary {
   return {
     postId,
     category,
@@ -44,7 +46,8 @@ function projectPostSummary({ postId, category, title, excerpt, nickname, publis
     replyCount,
     topics: topics.map(({ topicId, name }) => ({ topicId, name })),
     moreTopics,
-    imageCount: 0,
+    imageCount,
+    ...(imageCount > 0 && isMediaId(coverImageId) ? { coverImageId } : {}),
     ...(mine === true ? { mine } : {}),
   }
 }
@@ -66,7 +69,9 @@ const routes: CommunityRoutes = {
     inputKeys: ['postId'],
     async read(port, input, actor) {
       const post = await port.post(input, actor)
-      return { ...projectPostSummary(post), body: post.body, imageIds: [], revision: post.revision }
+      const imageIds = isMediaImageIdList(post.imageIds) ? post.imageIds : []
+      const attachment = scoreAttachment(post.attachment)
+      return { ...projectPostSummary(post), body: post.body, imageIds, revision: post.revision, ...(attachment ? { attachment } : {}) }
     },
   },
   'community.replies': {
@@ -74,10 +79,10 @@ const routes: CommunityRoutes = {
     read: async (port, input, actor) => projectPage(await port.replies(input, actor), projectReply),
   },
   'community.submitPost': {
-    inputKeys: ['draftId', 'postId', 'expectedRevision', 'category', 'title', 'body', 'imageIds', 'topics'],
+    inputKeys: ['draftId', 'postId', 'expectedRevision', 'category', 'title', 'body', 'imageIds', 'topics', 'scoreReport'],
     async write(port, input, actor, mutation) {
       const { postId, revision, state, submittedAtMs, publishedAtMs } = await port.submitPost(input, actor, mutation)
-      return { postId, revision, state, submittedAtMs, publishedAtMs }
+      return state === 'published' ? { postId, revision, state, submittedAtMs, publishedAtMs } : { postId, revision, state, submittedAtMs }
     },
   },
   'community.createReply': {
@@ -112,6 +117,10 @@ const communityErrorCodes = new Set<CommunityError['code']>([
   'CURSOR_INVALID',
   'CONTENT_REJECTED',
   'REVIEW_UNAVAILABLE',
+  'INVALID_SCORE',
+  'MEDIA_INVALID',
+  'UPLOAD_EXPIRED',
+  'RATE_LIMITED',
   'UNAVAILABLE',
 ])
 const issueFields = new Set([
@@ -126,11 +135,15 @@ const issueFields = new Set([
   'body',
   'imageIds',
   'topics',
+  'scoreReport',
   'replyId',
   'mutation.requestId',
   'mutation.startedAtMs',
 ])
 const issueReasons = new Set(['invalid', 'unknown', 'length', 'unsupported', 'rejected', 'unavailable'])
+const imageIssueReasons = new Set(['image-not-available', 'image-expired', 'damaged', 'animated', 'invalid-mime', 'invalid-size', 'decode-limit'])
+const scoreIssueFields = new Set(['scoreReport', 'scoreReport.v', 'scoreReport.roundId', 'scoreReport.finishedAtMs', 'scoreReport.downloadBps', 'scoreReport.uploadBps', 'scoreReport.latencyMs', 'scoreReport.networkType', 'scoreReport.deviceModel'])
+const scoreIssueReasons = new Set(['invalid_fields', 'unsupported_version', 'invalid_round_id', 'invalid_combination', 'invalid_finished_at', 'invalid_rate', 'invalid_latency', 'invalid_network_type', 'invalid_device_model', 'unregistered_combination', 'incompatible_network_type', 'rate_above_limit', 'unregistered_device_model', 'round_conflict'])
 
 function badRequest(field: string, reason: string): CommunityResult {
   return { ok: false, error: { code: 'BAD_REQUEST', retryable: false, issues: [{ field, reason }] } }
@@ -153,9 +166,6 @@ export async function handleCommunityRequest(
   const route = routes[op]
   const session = context.openId && sessionToken ? await identity.authenticate(context, sessionToken) : undefined
   const actor = session?.ok ? { userId: session.data.userId, nickname: session.data.nickname } : undefined
-  if (op === 'community.submitPost' && Object.hasOwn(input, 'scoreReport')) {
-    return badRequest('scoreReport', 'unsupported')
-  }
   const inputKeys: readonly string[] = route.inputKeys
   if (Reflect.ownKeys(input).some(key => typeof key !== 'string' || !inputKeys.includes(key))) {
     return badRequest('input', 'unknown_field')
@@ -184,8 +194,16 @@ export async function handleCommunityRequest(
     const topicIssues = mapTopicCommunityError(error).issues?.filter(({ field }) => field === 'topics')
     const issues = [
       ...(error.issues ?? [])
-        .filter(({ field, reason }) => issueFields.has(field) && issueReasons.has(reason) && (field !== 'topics' || reason === 'unsupported'))
-        .map(({ field, reason }) => ({ field, reason })),
+        .filter(({ field, reason }) => (
+          (issueFields.has(field) && issueReasons.has(reason) && (field !== 'topics' || reason === 'unsupported'))
+          || (field === 'imageIds' && imageIssueReasons.has(reason))
+          || (scoreIssueFields.has(field) && scoreIssueReasons.has(reason))
+        ))
+        .map(({ field, reason, index }) => ({
+          field,
+          reason,
+          ...(field === 'imageIds' && index !== undefined && Number.isSafeInteger(index) && index >= 0 ? { index } : {}),
+        })),
       ...(topicIssues ?? []),
     ]
     return { ok: false, error: { code, retryable, ...(issues?.length ? { issues } : {}) } }

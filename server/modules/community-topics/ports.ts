@@ -49,6 +49,7 @@ export interface TopicTransaction extends TopicLookup {
 
 export interface TopicReadDependencies {
   store: TopicReadStore
+  getPostImages?: (post: PostRecord) => Promise<readonly string[] | null>
   now: () => number
   cursorSigningKey: Uint8Array
 }

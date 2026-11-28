@@ -4,7 +4,10 @@ import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import process from 'node:process'
+import { isDeepStrictEqual } from 'node:util'
+import { storageKey } from '../../server/adapters/cloudbase/business/media-records.ts'
 import { moderationCaseId } from '../../server/modules/moderation/cases.ts'
+import { smokeRichCommunity } from './rich-sdk-smoke.mjs'
 
 assert.equal(process.version, 'v24.11.1')
 const require = createRequire(process.argv[2]
@@ -20,7 +23,7 @@ const ENV = 'fixture-community-env'
 const rankingRevision = process.env.SCORE_CATALOG_REVISION ?? 'precision-speed-empty-v1'
 const identityKey = Buffer.alloc(32, 1).toString('base64url')
 const cursorKey = Buffer.alloc(32, 2).toString('base64url')
-const now = Date.now()
+let now = Math.floor(Date.now() / 60_000) * 60_000 + 10_000
 const cosBucket = 'fixture-1250000000'
 const cosRegion = 'ap-shanghai'
 const uploadHost = `${cosBucket}.cos.${cosRegion}.myqcloud.com`
@@ -51,7 +54,7 @@ Date.now = () => now
 const active = new Map()
 const actions = []
 const queries = []
-let documents = new Map()
+const documents = new Map()
 let transactionId = 0
 let conflict = false
 let rankQueryError = false
@@ -59,7 +62,9 @@ let rejectReceipt = false
 let loseCommitResponse = false
 let unknownCommitId
 let rejectText
+let unavailableText
 let loseAcceptedText
+let richSmoke = false
 
 function compare(a, b) {
   return typeof a === 'string' ? Buffer.compare(Buffer.from(a), Buffer.from(b)) : a - b
@@ -94,7 +99,7 @@ transport.request = async ({ params }) => {
   actions.push(action)
   if (action === 'database.startTransaction') {
     const id = String(++transactionId)
-    active.set(id, new Map(documents))
+    active.set(id, { snapshot: new Map(documents), writes: new Map() })
     return { transactionId: id }
   }
   if (action === 'database.abortTransaction') {
@@ -107,12 +112,22 @@ transport.request = async ({ params }) => {
   }
   if (action === 'database.commitTransaction') {
     assert.ok(active.has(id))
-    const next = active.get(id)
-    if (conflict && [...next.keys()].some(key => key.startsWith('replies/'))) {
+    const { snapshot, writes } = active.get(id)
+    if (conflict && [...writes.keys()].some(key => key.startsWith('replies/'))) {
       conflict = false
       return { code: 'DATABASE_TRANSACTION_CONFLICT', message: 'fixture conflict' }
     }
-    documents = next
+    if ([...writes.keys()].some(key => !isDeepStrictEqual(snapshot.get(key), documents.get(key)))) {
+      return { code: 'DATABASE_TRANSACTION_CONFLICT', message: 'fixture concurrent write' }
+    }
+    for (const [key, row] of writes) {
+      if (row === null) {
+        documents.delete(key)
+      }
+      else {
+        documents.set(key, row)
+      }
+    }
     active.delete(id)
     if (loseCommitResponse) {
       loseCommitResponse = false
@@ -122,7 +137,8 @@ transport.request = async ({ params }) => {
     return {}
   }
 
-  const working = id ? active.get(id) : documents
+  const working = id ? active.get(id)?.snapshot : documents
+  const writes = id ? active.get(id)?.writes : documents
   assert.ok(working)
   const filter = query && EJSON.parse(query)
   if (action === 'database.getDocument') {
@@ -193,18 +209,23 @@ transport.request = async ({ params }) => {
     }
     const [document] = data.map(value => EJSON.parse(value))
     const key = `${collectionName}/${document._id}`
-    assert.ok(!working.has(key))
-    working.set(key, document)
+    if (working.has(key) || writes.has(key)) {
+      return { code: 'DATABASE_DUPLICATE_WRITE', message: 'fixture duplicate' }
+    }
+    writes.set(key, document)
     return { data: { insertedIds: [document._id] } }
   }
   if (action === 'database.removeDocument') {
     assert.ok(collectionName === 'topic_links' || collectionName === 'media_uploads')
     assert.equal(params.multi, false)
-    return { data: { deleted: Number(working.delete(`${collectionName}/${filter._id}`)) } }
+    const key = `${collectionName}/${filter._id}`
+    const deleted = writes.has(key) ? writes.get(key) !== null : working.has(key)
+    writes.set(key, null)
+    return { data: { deleted: Number(deleted) } }
   }
   assert.equal(action, 'database.modifyDocument')
   const key = `${collectionName}/${filter._id}`
-  const current = working.get(key)
+  const current = writes.has(key) ? writes.get(key) : working.get(key)
   assert.ok(current)
   const changes = EJSON.parse(data)
   assert.ok(!Object.hasOwn(changes, '_id'))
@@ -220,17 +241,20 @@ transport.request = async ({ params }) => {
       }
       assert.equal(Math.abs(expected.publicPostCount - current.publicPostCount), 1)
     }
+    else if (collectionName === 'moderation_inbox') {
+      expected = { state: changes.$set.state, nextRunAtMs: changes.$set.nextRunAtMs }
+    }
     else {
       assert.ok(collectionName === 'sessions' || collectionName === 'rank_intervals')
       expected = collectionName === 'sessions' ? { revokedAtMs: now } : { toRevision: 2 }
     }
     assert.deepEqual(changes, { $set: expected })
-    working.set(key, { ...current, ...changes.$set })
+    writes.set(key, { ...current, ...changes.$set })
   }
   else {
     assert.equal(params.merge, false)
     assert.equal(params.upsert, true)
-    working.set(key, { ...changes, _id: filter._id })
+    writes.set(key, { ...changes, _id: filter._id })
   }
   return { data: { updated: 1 } }
 }
@@ -241,7 +265,9 @@ const cosObjects = new Map()
 let failCosCopy = false
 globalThis.fetch = async (target, init) => {
   const url = new URL(String(target))
-  assert.equal(active.size, 0)
+  if (!richSmoke) {
+    assert.equal(active.size, 0)
+  }
   if (url.origin === `https://${uploadHost}`) {
     assert.equal(url.search, '')
     assert.equal(init.redirect, 'error')
@@ -275,13 +301,20 @@ globalThis.fetch = async (target, init) => {
   checks++
   assert.equal(url.pathname, '/wxa/msg_sec_check')
   assert.equal(url.searchParams.get('access_token'), 'fixture-token')
-  assert.equal(body.openid, OPENID)
+  if (richSmoke) {
+    assert.ok(body.openid === OPENID || body.openid === 'fixture-rich-other-user')
+  }
+  else {
+    assert.equal(body.openid, process.env.WX_OPENID)
+  }
   assert.equal(body.version, 2)
   if (body.content === loseAcceptedText) {
     loseCommitResponse = true
     loseAcceptedText = undefined
   }
-  return Response.json({ errcode: 0, result: { suggest: body.content === rejectText ? 'risky' : 'pass' } })
+  return body.content === unavailableText
+    ? Response.json({ errcode: 45009 })
+    : Response.json({ errcode: 0, result: { suggest: body.content === rejectText ? 'risky' : 'pass' } })
 }
 
 function loadEntrypoint() {
@@ -678,7 +711,7 @@ async function smokeTopicReads() {
     body: '文字正文',
     imageCount: 0,
     imageIds: [],
-    topics: [],
+    topics: [refs[0]],
   })
 
   const invalidCursor = { code: 'CURSOR_INVALID', retryable: false }
@@ -780,6 +813,11 @@ async function smokeMedia(draft) {
   const forbidden = { code: 'FORBIDDEN', retryable: false }
   const reserveEvent = event(reserve, input, mutation('reserve'))
   await fail(reserveEvent, unavailable)
+  await fail(event('community.submitPost', { ...draft, draftId: input.draftId, imageIds: ['not-configured'] }, mutation('unconfigured-submit')), {
+    code: 'BAD_REQUEST',
+    retryable: false,
+    issues: [{ field: 'imageIds', reason: 'unsupported' }],
+  })
   Object.assign(process.env, { COS_BUCKET: cosBucket, MEDIA_ORIGIN: mediaOrigin })
   main = loadEntrypoint()
   await fail(reserveEvent, unavailable)
@@ -870,13 +908,6 @@ async function smokeMedia(draft) {
     slots: [{ localImageId: 'one', imageId: slot.imageId, uploaded: true, expiresAtMs: ready.expiresAtMs }],
   })
   const cancelInput = { draftId: input.draftId, imageIds: [slot.imageId] }
-  const reviewCount = checks
-  await fail(event('community.submitPost', { ...draft, ...cancelInput }, mutation('submit-image')), {
-    code: 'BAD_REQUEST',
-    retryable: false,
-    issues: [{ field: 'imageIds', reason: 'unsupported' }],
-  })
-  assert.equal(checks, reviewCount)
   const cancelled = { cancelledImageIds: [slot.imageId] }
   assert.deepEqual(await call(cancel, cancelInput, mutation('cancel')), cancelled)
   assert.deepEqual(await call(cancel, cancelInput, mutation('cancel')), cancelled)
@@ -889,7 +920,25 @@ async function smokeMedia(draft) {
   const postId = 'fixture-image-post'
   const imageId = 'fixture-bound-image'
   const reportId = 'fixture-image-report'
-  const setPost = state => documents.set(`posts/${postId}`, { _id: postId, ownerId, revision: 1, imageIds: [imageId], state })
+  const contentDigest = 'd'.repeat(64)
+  const setPost = state => documents.set(`posts/${postId}`, {
+    ...draft,
+    _id: postId,
+    ownerId,
+    nickname: 'fixture',
+    revision: 1,
+    replyCount: 0,
+    submittedAtMs: now,
+    imageIds: [imageId],
+    state,
+    ...(state === 'published' ? { publishedAtMs: now, reviewPublication: { revision: 1, images: [{ imageId, contentDigest }], attachment: false } } : {}),
+  })
+  const variants = Object.fromEntries(['full', 'thumb'].map((variant) => {
+    const key = `community-media/derived/fixture-grant/${variant}`
+    const _id = storageKey('object', ENV, key)
+    documents.set(`media_objects/${_id}`, { _id, environmentId: ENV, key, kind: 'derived', state: 'idle', cleanupAtMs: null })
+    return [variant, { key, mime: 'image/png', sizeBytes: 100, contentDigest }]
+  }))
   documents.set(`media_assets/${imageId}`, {
     _id: imageId,
     ownerId,
@@ -897,8 +946,9 @@ async function smokeMedia(draft) {
     localImageId: 'one',
     state: 'bound',
     cleanupAtMs: null,
-    sealed: { key: 'community-media/sealed/fixture-private-source', etag: '"sealed"', sizeBytes: 256 },
+    sealed: null,
     binding: { postId, revision: 1 },
+    variants,
   })
   const publicInput = { postId, imageIds: [imageId], variant: 'thumb', view: 'public' }
   const mineInput = { ...publicInput, variant: 'full', view: 'mine' }
@@ -932,6 +982,7 @@ async function smokeMedia(draft) {
   process.env.WX_OPENID = 'fixture-other-media-user'
   await fail(event(grant, mineInput, auth), required)
   await fail(event(grant, mineInput, { sessionToken: other.sessionToken }), missing)
+  setPost('published')
   await fail(event(grant, reportInput, { sessionToken: other.sessionToken }), forbidden)
   const otherSessionId = sessionId(other.sessionToken)
   const { userId: maintainerId } = documents.get(`sessions/${otherSessionId}`)
@@ -1007,6 +1058,30 @@ async function smoke() {
   await smokeTopicReads()
   await smokeMedia(draft)
   assert.ok(!JSON.stringify([...documents]).includes(OPENID))
+  richSmoke = true
+  await smokeRichCommunity({
+    require,
+    scope: { appId: APPID, environmentId: ENV },
+    call,
+    fail,
+    event,
+    documents,
+    now: () => now,
+    advance: ms => now += ms,
+    setMain: value => main = value,
+    invoke: request => main(request),
+    reload: () => main = loadEntrypoint(),
+    setReview: ({ rejected, unavailable }) => {
+      rejectText = rejected
+      unavailableText = unavailable
+    },
+    failReceipt: value => rejectReceipt = value,
+    loseReceiptResponseAfterReview: text => loseAcceptedText = text,
+    initialOpenId: OPENID,
+    role,
+    cosObjects,
+  })
+  assert.equal(active.size, 0)
   process.stdout.write('precision_business package smoke passed\n')
 }
 

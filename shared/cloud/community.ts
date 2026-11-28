@@ -1,3 +1,4 @@
+import type { ScoreReportV1 } from '../../server/modules/ranking/model.ts'
 import type { AuthorScoreAttachment } from './community-author.ts'
 import type { CloudMutationV1, CloudPageV1, CloudRequestV1, CloudResponseV1 } from './index.ts'
 import type { TopicReference, TopicSubmission } from './topics.ts'
@@ -9,12 +10,13 @@ interface PageInput {
   limit?: number
 }
 
-type TextSubmissionInput = {
+type PostSubmissionInput = {
   draftId: string
   category: CommunityCategory
   title: string
   body: string
-  imageIds: readonly []
+  imageIds: readonly string[]
+  scoreReport?: ScoreReportV1
   topics?: readonly TopicSubmission[]
 } & ({ postId?: never, expectedRevision?: never } | { postId: string, expectedRevision: number })
 
@@ -45,7 +47,7 @@ export interface CommunityInputByOperation {
   'community.list': PageInput & { category?: CommunityCategory }
   'community.post': { postId: string }
   'community.replies': PageInput & { postId: string }
-  'community.submitPost': TextSubmissionInput
+  'community.submitPost': PostSubmissionInput
   'community.createReply': { postId: string, body: string }
   'community.deletePost': { postId: string, expectedRevision: number }
   'community.deleteReply': { replyId: string }
@@ -55,7 +57,9 @@ export interface CommunityDataByOperation {
   'community.list': CloudPageV1<PostSummaryData>
   'community.post': PostSummaryData & { body: string, imageIds: readonly string[], revision: number, attachment?: AuthorScoreAttachment }
   'community.replies': CloudPageV1<ReplyData>
-  'community.submitPost': { postId: string, revision: number, state: 'published', submittedAtMs: number, publishedAtMs: number }
+  'community.submitPost': { postId: string, revision: number, submittedAtMs: number } & (
+    { state: 'published', publishedAtMs: number } | { state: 'pending', publishedAtMs?: never }
+  )
   'community.createReply': { reply: ReplyData, replyCount: number }
   'community.deletePost': { removed: true }
   'community.deleteReply': { removed: true }

@@ -1,4 +1,5 @@
 import type { CommunityCategory, CommunityMutation } from './contracts.ts'
+import { isMediaId, isMediaImageIdList } from '../community-media/index.ts'
 import { CommunityError } from './contracts.ts'
 
 const segmenter = new Intl.Segmenter('und', { granularity: 'grapheme' })
@@ -75,26 +76,38 @@ export function excerpt(body: string): string {
   return body
 }
 
-export function postInput(input: unknown) {
-  const value = fields(input, ['draftId', 'postId', 'expectedRevision', 'category', 'title', 'body', 'scoreEvidence', 'imageIds', 'topics'])
+export function postInput(input: unknown, imagesEnabled: boolean) {
+  const value = fields(input, ['draftId', 'postId', 'expectedRevision', 'category', 'title', 'body', 'scoreEvidence', 'scoreReport', 'imageIds', 'topics'])
   if (Object.hasOwn(value, 'scoreEvidence')) {
     badField('scoreEvidence', 'unsupported')
   }
   if (!Array.isArray(value.imageIds)) {
     badField('imageIds')
   }
-  if (value.imageIds.length !== 0) {
+  if (value.imageIds.length !== 0 && !imagesEnabled) {
     badField('imageIds', 'unsupported')
   }
+  if (!isMediaImageIdList(value.imageIds)) {
+    badField('imageIds', 'invalid')
+  }
 
+  const draftId = identifier(value.draftId, 'draftId')
+  if (value.imageIds.length && !isMediaId(draftId)) {
+    badField('draftId')
+  }
   const draft = {
-    draftId: identifier(value.draftId, 'draftId'),
+    draftId,
     category: categoryField(value.category),
     title: textField(value.title, 'title', 40),
     body: textField(value.body, 'body', 1000),
   }
+  const content = {
+    imageIds: value.imageIds,
+    topics: value.topics,
+    ...(Object.hasOwn(value, 'scoreReport') ? { scoreReport: value.scoreReport } : {}),
+  }
   if (!Object.hasOwn(value, 'postId') && !Object.hasOwn(value, 'expectedRevision')) {
-    return { draft, topics: value.topics }
+    return { draft, ...content }
   }
   return {
     draft: {
@@ -102,7 +115,7 @@ export function postInput(input: unknown) {
       postId: identifier(value.postId, 'postId'),
       expectedRevision: revisionField(value.expectedRevision),
     },
-    topics: value.topics,
+    ...content,
   }
 }
 
