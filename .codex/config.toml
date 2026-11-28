@@ -1,5 +1,6 @@
 [mcp_servers.weapp-vite]
-url = "http://127.0.0.1:6723/mcp"
+command = "node"
+args = [ "--input-type=module", "--eval", "import { startWeappViteMcpServer } from 'weapp-vite/mcp'; await startWeappViteMcpServer({ transport: 'stdio', workspaceRoot: process.cwd() })" ]
 
 [mcp_servers.vue-devtools]
 command = "pnpm"
