@@ -1,0 +1,105 @@
+import type { SpeedTestChannelFailureKind } from '../../features/speed-test/index.ts'
+import type { WechatResponseHeaders } from '../wechat/request.ts'
+
+const CACHE_HEADERS = ['cache-status', 'x-cache', 'x-cache-status', 'cf-cache-status', 'x-proxy-cache']
+const RESPONSE_HEADERS = new Set([
+  'location',
+  'refresh',
+  'content-range',
+  'content-encoding',
+  'transfer-encoding',
+  'age',
+  'content-type',
+  'content-length',
+  ...CACHE_HEADERS,
+])
+
+export interface HttpResponsePolicy {
+  readonly status: number
+  readonly mediaType: 'application/octet-stream' | 'text/plain' | 'application/json'
+  readonly maxResponseBytes: number
+  readonly exactBytes?: number
+}
+
+export class HttpRequestFailure extends Error {
+  readonly kind: SpeedTestChannelFailureKind
+
+  constructor(kind: SpeedTestChannelFailureKind) {
+    super(kind)
+    this.kind = kind
+  }
+}
+
+export function failRequest(kind: SpeedTestChannelFailureKind): never {
+  throw new HttpRequestFailure(kind)
+}
+
+export function verifyResponseHeaders(
+  { statusCode, header }: WechatResponseHeaders,
+  policy: HttpResponsePolicy,
+): number {
+  // 开发者工具的响应头事件可能不带状态码，完成回调仍需验证状态和头。
+  if (statusCode !== undefined && statusCode !== policy.status) {
+    failRequest('http')
+  }
+
+  const headers = new Map<string, string>()
+  for (const name of Object.keys(header)) {
+    const key = name.toLowerCase()
+    if (!RESPONSE_HEADERS.has(key)) {
+      continue
+    }
+    const value = header[name]
+    if (headers.has(key) || typeof value !== 'string') {
+      failRequest('protocol')
+    }
+    headers.set(key, value.trim())
+  }
+
+  if (headers.has('location') || headers.has('refresh') || headers.has('content-range')) {
+    failRequest('http')
+  }
+  const encoding = headers.get('content-encoding')?.toLowerCase()
+  if ((encoding !== undefined && encoding !== 'identity') || headers.has('transfer-encoding')) {
+    failRequest('protocol')
+  }
+  const age = headers.get('age')
+  if (age !== undefined && !/^0+$/.test(age)) {
+    failRequest('protocol')
+  }
+  for (const name of CACHE_HEADERS) {
+    if (/(?:^|[^a-z\d])(?:hit|stale|revalidated|updating|expired)(?:[^a-z\d]|$)/i.test(headers.get(name) ?? '')) {
+      failRequest('protocol')
+    }
+  }
+
+  const mediaType = headers.get('content-type')?.toLowerCase()
+  const [type, ...parameters] = mediaType?.split(';') ?? []
+  if (type?.trim() !== policy.mediaType || (parameters.length > 0 && (
+    policy.mediaType === 'application/octet-stream'
+    || parameters.length !== 1
+    || !/^charset\s*=\s*(?:utf-8|"utf-8"|us-ascii|"us-ascii")$/.test(parameters[0].trim())
+  ))) {
+    failRequest('protocol')
+  }
+
+  // 本协议使用可在头事件中核验的长度约束轻量响应和下载。
+  const length = headers.get('content-length')
+  const bytes = Number(length)
+  if (!length || !/^[1-9]\d*$/.test(length) || !Number.isSafeInteger(bytes)
+    || bytes > policy.maxResponseBytes || (policy.exactBytes !== undefined && bytes !== policy.exactBytes)) {
+    failRequest('protocol')
+  }
+  return bytes
+}
+
+export function readAscii(data: ArrayBuffer): string {
+  let text = ''
+  for (const byte of new Uint8Array(data)) {
+    if (byte > 0x7F) {
+      failRequest('protocol')
+    }
+    text += String.fromCharCode(byte)
+  }
+  return text
+}
