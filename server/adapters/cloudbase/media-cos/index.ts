@@ -1,0 +1,7 @@
+export type { CosCredentials, CosOptions } from './client.ts'
+export type { CosMaintenanceStorage } from './maintenance.ts'
+export { createCosMaintenanceStorage } from './maintenance.ts'
+export type { CosImageReader, CosReviewReader } from './reads.ts'
+export { createCosImageReader, createCosReviewReader } from './reads.ts'
+export type { CosUploadStorage } from './uploads.ts'
+export { createCosUploadStorage } from './uploads.ts'

@@ -1,0 +1,8 @@
+{
+  "name": "precision-community-media-cos",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "cos-nodejs-sdk-v5": "3.0.0"
+  }
+}

@@ -1,0 +1,37 @@
+# 社区私有 COS 接入
+
+本模块供 CloudBase V1（SCF）函数装配。对象登记、读图授权、清理领取和证据保留仍由社区图片服务及其事务存储负责。 [云交付约定](../../../../openspec/changes/add-mini-program-experience/cloud-delivery.md#私有上传审核与读图) · [对象存储端口](../../../modules/community-media/ports.ts)
+
+## 桶与权限
+
+使用同地域独立的标准私有 COS 桶，注入 `COS_BUCKET`（完整 `BucketName-APPID`）和 `COS_REGION`（如 `ap-shanghai`）。桶必须从未启用版本控制，保持私有 ACL，关闭公共访问及 CDN。COS 依赖该版本控制状态执行原子的 `x-cos-forbid-overwrite: true`。将 `community-media/staging/` 配置为 2 天生命周期。封存和净化前缀按业务状态清理。微信小程序的上传合法域名填 `https://<bucket>.cos.<region>.myqcloud.com`，下载合法域名填媒体 HTTP 网关。 [条件复制](https://cloud.tencent.com/document/product/436/10881) · [COS 生命周期](https://cloud.tencent.com/document/product/436/17029)
+
+| 函数                    | 适配器                        | COS 权限范围                                                                                                                                                                   |
+| ----------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `precision_business`    | `createCosUploadStorage`      | staging 的 `PostObject`、`HeadObject` 和复制源 `GetObject`。sealed 的 `HeadObject` 和复制目标 `PutObject`，要求 `cos:x-cos-forbid-overwrite` 为 `true`。                       |
+| `precision_maintenance` | `createCosMaintenanceStorage` | 三个媒体前缀内的单对象 `DeleteObject`。桶级 `GetBucket` 的 `cos:prefix` 限定为 `community-media%2Fstaging%2F`、`community-media%2Fsealed%2F`、`community-media%2Fderived%2F`。 |
+| `precision_maintenance` | `createCosReviewReader`       | 审核专用临时角色凭证仅具净化大图（`community-media/derived/*/full`）的 `GetObject`。                                                                                           |
+| `precision_media_http`  | `createCosImageReader`        | 独立 CAM 凭据仅具 `community-media/derived/*` 的 `GetObject`。                                                                                                                 |
+
+应用策略时使用具体桶的资源 ARN，保留 HTTPS 约束。运行角色的权限限于表中的对象和桶操作。为 staging 的 `PostObject` 明确拒绝公共 ACL 和带非空 `x-cos-grant-*` 的写入，防止附加表单字段改变权限。 [COS CAM 支持的动作](https://cloud.tencent.com/document/product/598/69901) · [COS 条件键](https://cloud.tencent.com/document/product/436/71307)
+
+## 函数装配
+
+- 工厂接收 `{ bucket, region, credentials }`。`credentials()` 提供 `{ secretId, secretKey, sessionToken?, expiresAtMs? }`，有效期使用 Unix 毫秒。事件函数在每次调用内读取 SCF 的运行角色临时凭据，优先使用按调用更新的 context。环境变量 `TENCENTCLOUD_SECRETID`、`TENCENTCLOUD_SECRETKEY`、`TENCENTCLOUD_SESSIONTOKEN` 会在热实例复用时老化。审核签发要求凭据提供方给出可信到期时间，并有足够的时间覆盖完整 40 分钟签名窗口。可使用对应审核角色的 STS 返回值 `ExpiredTime * 1000`。HTTP 函数使用独立注入的 `MEDIA_HTTP_SECRET_ID` 和 `MEDIA_HTTP_SECRET_KEY`。 [SCF 运行角色](https://cloud.tencent.com/document/product/583/47933) · [SCF 凭据更新](https://cloud.tencent.com/document/faq/583/9180) · [STS 到期信息](https://cloud.tencent.com/document/api/1312/48197)
+- 上传端口按业务给定的到期时刻签表单，上限 5 分钟。表单按原样提交，包含从私有桶继承 ACL 的 `acl=default`，以及临时凭据对应的签名字段。文件字段 `file` 放在签名字段之后。HEAD 返回精确字节数和原样 ETag，缺失时返回 `null`。 [COS POST Object](https://cloud.tencent.com/document/api/436/14690) · [COS HEAD Object](https://cloud.tencent.com/document/product/436/7745)
+- 封存同时签入源 ETag 条件和目标禁止覆盖头。连接异常或暂态 HTTP 响应可在原租约内重放一次。复制替换 staging 元数据，在目标写入来源键与 ETag 的摘要。遇到目标已存在、来源变更或结果未知时，仅在目标 HEAD 证实该摘要匹配后恢复成功。业务层继续按租约与登记复核并认领。删除只处理已领取租约的具体键，COS 已确认缺失视为成功。请求签名和本机 HTTP 超时受业务租约约束。COS 已接收的写入可能晚于客户端超时完成，需保留业务登记和清理宽限。 [COS 复制回执及条件](https://cloud.tencent.com/document/product/436/10881) · [COS DELETE Object](https://cloud.tencent.com/document/product/436/7743)
+- 巡检对每个前缀独立调用 `listObjects({ kind, limit, marker? })`，每页最多 50 条。按原值传递 `nextMarker` 至下页。将返回的 `keys` 交给 `observeUnregisteredObject`，包括空页在内依 `nextMarker` 判断是否结束。清理函数负责等待 24 小时并再次核验。 [COS List Objects](https://cloud.tencent.com/document/product/436/7734)
+- HTTP 网关每次先调用 `authorizeImageRead`。将其成功结果交给 `readSanitizedImage`，获得不超过 5 MiB 且 MIME 和字节数吻合的对象字节。读取故障按交付约定映射为 503。响应使用业务授权给出的 MIME 与 `Cache-Control: private, no-store`。审核调用只把 `signReviewGet` 返回的地址交给微信媒体审核。业务响应、监控和日志排除读图凭据、签名 URL 和 COS 原始错误。
+
+## 打包与验收
+
+适配器使用 Node.js ESM 和锁定的 `cos-nodejs-sdk-v5@3.0.0`。COS 请求签名与 XML 解析使用 SDK 公开接口，HTTP 使用 Node.js 原生 `fetch` 的请求时限和响应流，禁用重定向。纳入对应函数构建时，将 SDK 作为外部运行依赖，在各自部署包的清单和锁文件锁定该版本，随现有 Node 24 构建流程安装。 [COS 请求签名](https://cloud.tencent.com/document/api/436/7778) · [COS Node.js SDK](https://github.com/tencentyun/cos-nodejs-sdk-v5)
+
+从仓库根目录运行以下命令，`node24` 为 Node.js 24.11.1 可执行路径。本地用例在注入的 HTTP 传输层校验 SDK 签名、表单、条件重放、巡检分页与读图限制。
+
+```sh
+npm ci --prefix server/adapters/cloudbase/media-cos --ignore-scripts --registry=https://registry.npmjs.org
+node24 --test tests/cloud-media-cos/*.test.ts tests/community-media-server/*.test.ts
+```
+
+正式环境验收需核对桶的版本控制及公开访问状态、角色负权限、微信 multipart 上传大小与过期边界、封存重放后的原始字节、真实巡检游标和凭据续期，并从微信媒体审核及 HTTP 网关分别读回净化对象。
