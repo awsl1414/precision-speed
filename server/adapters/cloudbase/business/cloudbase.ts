@@ -7,10 +7,11 @@ import type { CommunityCloudbaseDatabase } from './community-store.ts'
 import type { BusinessHandler, BusinessHandlerWithCommunity, BusinessHandlerWithRanking } from './index.ts'
 import type { ModerationCloudbaseDatabase, ModerationCloudbaseTransaction, StageRelatedModerationEffects } from './moderation-store.ts'
 import type { RankingCloudbaseDatabase } from './ranking-store.ts'
-import type { TopicCloudbaseDatabase } from './topic-store.ts'
+import type { TopicCloudbaseCollections, TopicCloudbaseDatabase } from './topic-store.ts'
 import { Buffer } from 'node:buffer'
 import { createHmac } from 'node:crypto'
 import { setTimeout } from 'node:timers/promises'
+import { removePublicTopics } from '../../../modules/community-topics/index.ts'
 import { createCommunityService } from '../../../modules/community/index.ts'
 import { createIdentityService } from '../../../modules/identity/index.ts'
 import { createCloudbaseCommunityAuthorService } from './community-author-store.ts'
@@ -21,6 +22,7 @@ import { createCloudbaseModerationService } from './moderation-assembly.ts'
 import { cloudbaseCommunityTransactionWithModeration } from './moderation-store.ts'
 import { createCloudbaseRankingService } from './ranking-assembly.ts'
 import { createCloudbaseTopicService } from './topic-assembly.ts'
+import { cloudbaseTopicTransaction, createCloudbaseTopicStore } from './topic-store.ts'
 
 type IdentityCollection = 'users' | 'nickname_claims' | 'sessions' | 'maintainers'
 
@@ -47,7 +49,9 @@ export interface WechatCloud {
   getWXContext: () => unknown
 }
 
-type BusinessDatabase = CloudbaseDatabase & CommunityCloudbaseDatabase & ModerationCloudbaseDatabase & TopicCloudbaseDatabase
+type BusinessWriteCollections = ModerationCloudbaseTransaction & TopicCloudbaseCollections
+type BusinessDatabase = TransactionalDatabase<BusinessWriteCollections>
+  & CloudbaseDatabase & CommunityCloudbaseDatabase & ModerationCloudbaseDatabase & TopicCloudbaseDatabase
 
 export interface WechatBusinessCloud extends WechatCloud {
   database: (options: { throwOnNotFound: false }) => BusinessDatabase
@@ -244,15 +248,15 @@ export function createCloudbaseBusinessHandler(
     return database as BusinessDatabase
   }
 
-  function getModerationDatabase(): ModerationCloudbaseDatabase {
-    return getCommunityDatabase()
+  function runBusinessTransaction<T>(work: (transaction: BusinessWriteCollections) => Promise<T>) {
+    return runCloudbaseTransaction(getCommunityDatabase(), work)
   }
 
   function runCommunityTransaction<T>(work: (transaction: CommunityTransaction) => Promise<T>) {
-    return runCloudbaseTransaction(
-      getModerationDatabase(),
-      transaction => work(cloudbaseCommunityTransactionWithModeration(transaction)),
-    )
+    return runBusinessTransaction(transaction => work({
+      ...cloudbaseCommunityTransactionWithModeration(transaction),
+      topics: cloudbaseTopicTransaction(transaction),
+    }))
   }
 
   function getRankingDatabase(): RankingCloudbaseDatabase {
@@ -270,6 +274,7 @@ export function createCloudbaseBusinessHandler(
   const cursorSigningKey = readKey(environment.CURSOR_SIGNING_KEY ?? '') ?? createHmac('sha256', identityHashKey).update(cursorScope).digest()
   const reviewText = createWechatTextReviewer({ appId, appSecret: environment.WX_APP_SECRET, fetch, now })
   const communityStore = createCloudbaseCommunityStore(getCommunityDatabase)
+  const topicStore = createCloudbaseTopicStore(getCommunityDatabase)
   const communityAuthor = createCloudbaseCommunityAuthorService({
     getDatabase: getCommunityDatabase,
     scope,
@@ -283,12 +288,17 @@ export function createCloudbaseBusinessHandler(
   const topics = createCloudbaseTopicService({ getDatabase: getCommunityDatabase, now, cursorSigningKey: topicCursorKey })
   const moderation = createCloudbaseModerationService({
     scope,
-    getDatabase: getModerationDatabase,
-    runTransaction: work => runCloudbaseTransaction(getModerationDatabase(), work),
+    getDatabase: getCommunityDatabase,
+    runTransaction: runBusinessTransaction,
     identity,
     now,
     cursorSigningKey,
-    stageRelatedEffects: moderationEffects?.stageRelatedEffects,
+    async stageRelatedEffects(transaction, removal, previousPost) {
+      if (previousPost?.topics?.length) {
+        await removePublicTopics(cloudbaseTopicTransaction(transaction), previousPost)
+      }
+      await moderationEffects?.stageRelatedEffects?.(transaction, removal)
+    },
     readEvidenceImageIds: moderationEffects?.readEvidenceImageIds,
   })
   let ranking: RankingService | undefined
@@ -318,6 +328,7 @@ export function createCloudbaseBusinessHandler(
       now,
       cursorSigningKey,
       reviewText: (_actor, input) => reviewText(openId, input),
+      topics: { store: topicStore, reviewTopicName: (_actor, text) => reviewText(openId, { kind: 'postTitle', text }) },
     }),
     communityAuthor,
     topics,

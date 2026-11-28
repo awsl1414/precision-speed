@@ -1,11 +1,13 @@
 import type { CloudFailureV1, CloudResponseV1 } from '../../shared/cloud/index.ts'
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
+import { createHash } from 'node:crypto'
 // eslint-disable-next-line test/no-import-node-test -- 与身份和社区契约使用同一运行器，支持组合验收。
 import { test } from 'node:test'
 import { createCloudbaseBusinessHandler } from '../../server/adapters/cloudbase/business/cloudbase.ts'
 import { createCloudbaseCommunityStore } from '../../server/adapters/cloudbase/business/community-store.ts'
-import { topicIdFor } from '../../server/modules/community-topics/index.ts'
+import { topicIdFor, topicLinkIdFor } from '../../server/modules/community-topics/index.ts'
+import { communityDraftPostId } from '../../server/modules/community/index.ts'
 import { appId, cloudbaseFixture, contextA, contextB, environmentId, initialTime, secret } from './cloudbase-fixture.ts'
 
 const environment = {
@@ -67,6 +69,10 @@ async function failure(response: Promise<CloudResponseV1<unknown>>, code: CloudF
   assert.equal(result.error.code, code)
   assert.equal(result.error.retryable, retryable)
   return result.error
+}
+
+function seedPost(id: string, time = initialTime, category = draft.category, state = 'published') {
+  return { _id: id, publishedAtMs: time, submittedAtMs: time, category, state, replyCount: 0, revision: 1, ownerId: 'hashed-user', nickname: '测速用户', title: '标题', body: '正文' }
 }
 
 test('云事件入口装配真实社区领域，微信审核按请求采用可信 OpenID', async () => {
@@ -234,9 +240,282 @@ test('重审通过时整文档替换移除旧的审核问题', async () => {
   assert.equal(Object.hasOwn(published, 'reviewFailure'), false)
 })
 
-function seedPost(id: string, time = initialTime, category = draft.category, state = 'published') {
-  return { _id: id, publishedAtMs: time, submittedAtMs: time, category, state, replyCount: 0, revision: 1, ownerId: 'hashed-user', nickname: '测速用户', title: '标题', body: '正文' }
-}
+test('并发同名首发只保留一个 Unicode 名称，公开投影保留主话题、溢出与全量顺序', async () => {
+  const f = fixture()
+  const { sdk, handler, checks } = f
+  const { sessionToken } = await data(handler(open))
+  const { sessionToken: otherToken } = await (async () => {
+    sdk.setContext(contextB)
+    const other = await data(handler(open))
+    sdk.setContext(contextA)
+    return other
+  })()
+  const firstRequest = {
+    v: 1,
+    op: 'community.submitPost',
+    input: {
+      ...draft,
+      topics: [{ name: ' #Cafe\u0301   网 ' }, { name: '校园宽带' }, { name: '家用网络' }, { name: 'CAFÉ 网' }],
+    },
+    sessionToken,
+    mutation: sdk.mutation('main'),
+  } as const
+  const firstPending = data(handler(firstRequest))
+  sdk.setContext(contextB)
+  const secondPending = data(handler({
+    ...firstRequest,
+    sessionToken: otherToken,
+    input: { ...draft, category: 'broadbandPlan', topics: [{ name: 'CAFÉ 网' }] },
+  }))
+  const [first, second] = await Promise.all([firstPending, secondPending])
+  sdk.setContext(contextA)
+  const id = topicIdFor('café 网')
+  const projection = await data(handler({ v: 1, op: 'community.topicPosts', input: { topicId: id } }))
+  assert.equal(projection.topic.publicPostCount, 2)
+  assert.ok(['Café 网', 'CAFÉ 网'].includes(projection.topic.name))
+  assert.deepEqual(new Set(projection.items.map(item => item.postId)), new Set([first.postId, second.postId]))
+  assert.deepEqual(new Set(projection.items.map(item => item.category)), new Set(['networkExperience', 'broadbandPlan']))
+  const refs = [
+    { topicId: id, name: projection.topic.name },
+    { topicId: topicIdFor('校园宽带'), name: '校园宽带' },
+    { topicId: topicIdFor('家用网络'), name: '家用网络' },
+  ]
+  const main = (await data(handler(list))).items.find(item => item.postId === first.postId)
+  assert.deepEqual(main?.topics, refs.slice(0, 2))
+  assert.equal(main?.moreTopics, 1)
+  assert.equal(main?.mine, undefined)
+  const detail = await data(handler({ v: 1, op: 'community.post', input: { postId: first.postId }, sessionToken }))
+  assert.deepEqual(detail.topics, refs)
+  assert.equal(detail.mine, true)
+  assert.equal(Object.hasOwn(detail, 'topicSubmissionDigest'), false)
+  assert.ok(sdk.scopes.rollbacks > 0)
+  assert.deepEqual(checks.filter(({ content }) => content === 'Café 网' || content === 'CAFÉ 网')
+    .map(({ content, openid, scene, version }) => [content, openid, scene, version]).sort(), [
+    ['CAFÉ 网', contextB.OPENID, 3, 2],
+    ['Café 网', contextA.OPENID, 3, 2],
+  ])
+  const withoutDuplicates = { ...firstRequest.input, topics: [{ name: 'Café 网' }, ...firstRequest.input.topics.slice(1, 3)] }
+  assert.deepEqual(await data(handler({ ...firstRequest, input: withoutDuplicates })), first)
+  assert.deepEqual(await data(handler({ ...firstRequest, input: withoutDuplicates, mutation: sdk.mutation('new-receipt') })), first)
+  await failure(handler({ ...firstRequest, input: { ...withoutDuplicates, topics: [...withoutDuplicates.topics].reverse() } }), 'CONFLICT')
+  assert.equal(checks.length, 8)
+  const { replyCount } = await data(handler({
+    v: 1,
+    op: 'community.createReply',
+    input: { postId: first.postId, body: '话题帖回复' },
+    sessionToken,
+    mutation: sdk.mutation('reply'),
+  }))
+  assert.equal(replyCount, 1)
+  assert.deepEqual((await data(handler({ v: 1, op: 'community.post', input: { postId: first.postId } }))).topics, refs)
+})
+
+test('话题拒绝和审核异常保留私有版本，错误位置随重放载荷映射，陈旧版本不得写入', async () => {
+  const f = fixture()
+  const { sdk, handler, checks } = f
+  const { sessionToken } = await data(handler(open))
+  const user = [...sdk.records].find(([key]) => key.startsWith('users/'))?.[1]
+  assert.ok(user)
+  const postId = communityDraftPostId(user._id, draft.draftId)
+  const submit = {
+    v: 1,
+    op: 'community.submitPost',
+    sessionToken,
+    mutation: sdk.mutation('reject-topic'),
+    input: { ...draft, topics: [{ name: '可用话题' }, { name: '可用话题' }, { name: '风险话题' }] },
+  } as const
+  const topicRows = () => [...sdk.records.keys()].filter(key => key.startsWith('topics/') || key.startsWith('topic_links/'))
+  assert.deepEqual((await failure(handler({ ...submit, input: { ...draft, topics: [{ name: '网🌐' }] } }), 'BAD_REQUEST')).issues, [{ field: 'topics', index: 0, reason: 'characters' }])
+  assert.deepEqual((await failure(handler({ ...submit, input: { ...draft, topics: [{ topicId: topicIdFor('不存在') }] } }), 'BAD_REQUEST')).issues, [{ field: 'topics', index: 0, reason: 'invalid' }])
+  assert.equal(sdk.records.has(`posts/${postId}`), false)
+  f.setReview(({ content }) => ({ errcode: 0, result: { suggest: content === '风险话题' ? 'risky' : 'pass' } }))
+  assert.deepEqual((await failure(handler(submit), 'CONTENT_REJECTED')).issues, [{ field: 'topics', index: 2, reason: 'rejected' }])
+  assert.equal(checks.length, 2)
+  const deduped = { ...draft, topics: [{ name: '可用话题' }, { name: '风险话题' }] }
+  assert.deepEqual((await failure(handler({ ...submit, input: deduped }), 'CONTENT_REJECTED')).issues, [{ field: 'topics', index: 1, reason: 'rejected' }])
+  assert.deepEqual((await failure(handler(submit), 'CONTENT_REJECTED')).issues, [{ field: 'topics', index: 2, reason: 'rejected' }])
+  assert.equal(checks.length, 2)
+  assert.deepEqual(topicRows(), [])
+  await failure(handler({ v: 1, op: 'community.post', input: { postId } }), 'NOT_FOUND')
+  const privatePost = await data(handler({ v: 1, op: 'community.myPost', input: { postId }, sessionToken }))
+  assert.equal(privatePost.state, 'rejected')
+  assert.deepEqual('topics' in privatePost && privatePost.topics, deduped.topics)
+  assert.deepEqual('issues' in privatePost && privatePost.issues, [{ field: 'topics', index: 1, reason: 'rejected' }])
+  f.setReview(() => ({ errcode: -1 }))
+  const retry = { ...submit, input: { ...draft, topics: [{ name: '新名称' }], postId, expectedRevision: 1 }, mutation: sdk.mutation('retry-topic') }
+  assert.deepEqual((await failure(handler(retry), 'REVIEW_UNAVAILABLE', true)).issues, [{ field: 'topics', index: 0, reason: 'unavailable' }])
+  assert.equal(sdk.records.get(`posts/${postId}`)?.revision, 2)
+  assert.deepEqual(topicRows(), [])
+  f.setReview(() => ({ errcode: 0, result: { suggest: 'pass' } }))
+  await failure(handler({ ...retry, mutation: sdk.mutation('stale-topic') }), 'CONFLICT')
+  const final = await data(handler({
+    ...retry,
+    input: { ...retry.input, expectedRevision: 2 },
+    mutation: sdk.mutation('approve-topic'),
+  }))
+  assert.equal(final.revision, 3)
+  assert.deepEqual(topicRows().sort(), [`topic_links/${topicLinkIdFor(topicIdFor('新名称'), postId)}`, `topics/${topicIdFor('新名称')}`])
+  assert.deepEqual(await data(handler(submit)), final)
+})
+
+test('部署前零话题帖子和回执可重放，也接受省略话题的旧提交', async () => {
+  const { sdk, handler, checks } = fixture()
+  const { sessionToken } = await data(handler(open))
+  const user = [...sdk.records].find(([key]) => key.startsWith('users/'))?.[1]
+  assert.ok(user)
+  const postId = communityDraftPostId(user._id, draft.draftId)
+  const { draftId, category } = draft
+  const title = draft.title.trim()
+  const body = draft.body.trim()
+  const mutation = sdk.mutation('before-topics')
+  const hash = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+  const receipt = hash('community.mutation', user._id, 'community.submitPost', mutation.requestId)
+  sdk.records.set(`posts/${postId}`, { ...seedPost(postId), ownerId: user._id, title, body })
+  sdk.records.set(`mutation_receipts/${receipt}`, {
+    _id: receipt,
+    payloadDigest: hash('community.payload', mutation.startedAtMs, { draftId, category, title, body }),
+    purgeAtMs: mutation.startedAtMs + 86_400_000 * 30,
+    result: { targetId: postId },
+  })
+  const withoutTopics = { draftId, category, title, body, imageIds: [] } as const
+  const submit = { v: 1, op: 'community.submitPost', input: withoutTopics, sessionToken, mutation } as const
+  assert.equal((await data(handler(submit))).postId, postId)
+  assert.equal((await data(handler({ ...submit, input: draft, mutation: sdk.mutation('retry-old-draft') }))).postId, postId)
+  assert.deepEqual(checks, [])
+  assert.deepEqual((await data(handler({ v: 1, op: 'community.post', input: { postId } }))).topics, [])
+  assert.equal((await data(handler({ ...submit, input: { ...withoutTopics, draftId: 'legacy-client-new-post' }, mutation: sdk.mutation('legacy-client') }))).revision, 1)
+  assert.equal(checks.length, 2)
+  assert.equal(sdk.operations.some(({ collection }) => collection === 'topics' || collection === 'topic_links'), false)
+})
+
+test('沿用旧话题跳过名称审核时，事务内复核话题仍存在且显示名一致', async () => {
+  const f = fixture()
+  const { sdk, handler, checks } = f
+  const { sessionToken } = await data(handler(open))
+  const topicId = topicIdFor('café')
+  const key = `topics/${topicId}`
+  const topic = { _id: topicId, normalizedName: 'café', name: 'Café', publicPostCount: 0, discoverable: false }
+  sdk.records.set(key, topic)
+  const submit = {
+    v: 1,
+    op: 'community.submitPost',
+    input: { ...draft, topics: [{ topicId }] },
+    sessionToken,
+    mutation: sdk.mutation('changed-topic'),
+  } as const
+  f.setReview(({ content }) => {
+    if (content === '网络体验') {
+      sdk.records.set(key, { ...topic, name: 'CAFÉ' })
+    }
+    return { errcode: 0, result: { suggest: 'pass' } }
+  })
+  await failure(handler(submit), 'CONFLICT')
+  assert.equal(checks.length, 2)
+  assert.equal([...sdk.records.keys()].some(key => /^(?:posts|mutation_receipts|topic_links)\//.test(key)), false)
+  assert.deepEqual(sdk.records.get(key), { ...topic, name: 'CAFÉ' })
+  const published = await data(handler(submit))
+  const detail = await data(handler({ v: 1, op: 'community.post', input: { postId: published.postId } }))
+  assert.deepEqual(detail.topics, [{ topicId, name: 'CAFÉ' }])
+  assert.equal(checks.length, 4)
+})
+
+test('作者删除与维护下架随主帖和原举报事务提交话题计数，回执故障与陈旧请求按原状态收敛', async () => {
+  const { sdk, handler, checks } = fixture()
+  const { sessionToken } = await data(handler(open))
+  const topicId = topicIdFor('线路故障')
+  const submit = {
+    v: 1,
+    op: 'community.submitPost',
+    input: { ...draft, topics: [{ name: '# 线路故障 ' }] },
+    sessionToken,
+    mutation: sdk.mutation('attach'),
+  } as const
+  const state = () => [...sdk.records]
+  const blockedReceipt = ({ collection, operation, transactional }: typeof sdk.operations[number]) => {
+    if (collection === 'mutation_receipts' && operation === 'add') {
+      assert.equal(transactional, true)
+      throw new Error('fixture receipt failure')
+    }
+  }
+  const beforePublication = state()
+  sdk.hooks.operation = blockedReceipt
+  await failure(handler(submit), 'UNAVAILABLE', true)
+  assert.deepEqual(state(), beforePublication)
+  sdk.hooks.operation = undefined
+  const first = await data(handler(submit))
+  const second = await data(handler({
+    ...submit,
+    input: { ...draft, draftId: 'shared-topic', topics: [{ topicId }] },
+    mutation: sdk.mutation('reference'),
+  }))
+  assert.equal(checks.filter(({ content }) => content === '线路故障').length, 2)
+  const link = (postId: string) => `topic_links/${topicLinkIdFor(topicId, postId)}`
+  const topic = () => data(handler({ v: 1, op: 'community.topicPosts', input: { topicId } }))
+  assert.equal((await topic()).topic.publicPostCount, 2)
+
+  sdk.setContext(contextB)
+  const { sessionToken: maintainerToken } = await data(handler(open))
+  const maintainers = [...sdk.records].filter(([key]) => key.startsWith('users/'))
+  const maintainer = maintainers.find(([, entry]) => entry._id !== sdk.records.get(`posts/${first.postId}`)?.ownerId)?.[1]
+  assert.ok(maintainer)
+  sdk.records.set(`maintainers/${maintainer._id}`, { _id: maintainer._id, enabled: true })
+  const report = (targetId: string) => data(handler({
+    v: 1,
+    op: 'community.report',
+    input: { targetId, targetType: 'post', reason: 'spam' },
+    sessionToken: maintainerToken,
+    mutation: sdk.mutation(`report-${targetId}`),
+  }))
+  const [firstReport, secondReport] = await Promise.all([report(first.postId), report(second.postId)])
+  const takedown = {
+    v: 1,
+    op: 'moderation.takeDown',
+    input: { reportId: firstReport.reportId, expectedTargetRevision: first.revision },
+    sessionToken: maintainerToken,
+    mutation: sdk.mutation('take-down-with-topic'),
+  } as const
+  const beforeTakedown = state()
+  await failure(handler({ ...takedown, input: { ...takedown.input, expectedTargetRevision: first.revision + 1 } }), 'CONFLICT')
+  assert.deepEqual(state(), beforeTakedown)
+  sdk.hooks.operation = blockedReceipt
+  await failure(handler(takedown), 'UNAVAILABLE', true)
+  assert.deepEqual(state(), beforeTakedown)
+  sdk.hooks.operation = undefined
+  const removed = await data(handler(takedown))
+  assert.equal(removed.outcome, 'takenDown')
+  assert.deepEqual(await data(handler(takedown)), removed)
+  assert.equal(sdk.records.has(link(first.postId)), false)
+  assert.deepEqual((await topic()).items.map(({ postId }) => postId), [second.postId])
+  assert.equal((await topic()).topic.publicPostCount, 1)
+
+  sdk.setContext(contextA)
+  const deletion = {
+    v: 1,
+    op: 'community.deletePost',
+    input: { postId: second.postId, expectedRevision: second.revision },
+    sessionToken,
+    mutation: sdk.mutation('delete-with-topic'),
+  } as const
+  const beforeDeletion = state()
+  sdk.hooks.operation = blockedReceipt
+  await failure(handler(deletion), 'UNAVAILABLE', true)
+  assert.deepEqual(state(), beforeDeletion)
+  sdk.hooks.operation = undefined
+  assert.deepEqual(await data(handler(deletion)), { removed: true })
+  assert.deepEqual(await data(handler(deletion)), { removed: true })
+  assert.equal(sdk.records.has(link(second.postId)), false)
+  assert.deepEqual((await topic()).topic, { topicId, name: '线路故障', publicPostCount: 0 })
+  assert.deepEqual((await topic()).items, [])
+  assert.deepEqual(await data(handler({ v: 1, op: 'community.topicSearch', input: { query: '线路故障' } })), { items: [] })
+  sdk.setContext(contextB)
+  const afterDeletion = await data(handler({
+    ...takedown,
+    input: { reportId: secondReport.reportId, expectedTargetRevision: second.revision },
+    mutation: sdk.mutation('stale-after-delete'),
+  }))
+  assert.equal(afterDeletion.outcome, 'targetRemoved')
+  assert.equal((await topic()).topic.publicPostCount, 0)
+})
 
 test('业务入口将下架联动交给原事务，按案件调用图片授权端口', async () => {
   const sdk = cloudbaseFixture()

@@ -81,8 +81,8 @@ function readFailure(value: unknown): ReviewFailure {
   return {
     code: oneOf(code, 'CONTENT_REJECTED', 'REVIEW_UNAVAILABLE'),
     issues: list(issues).map((issue) => {
-      const { field, reason } = record(issue)
-      return { field: text(field), reason: text(reason) }
+      const { field, reason, index } = record(issue)
+      return { field: text(field), reason: text(reason), ...(index === undefined ? {} : { index: integer(index) }) }
     }),
   }
 }
@@ -105,6 +105,7 @@ function readPost(id: string, data: Document): PostRecord {
     ...(data.reviewFailure === undefined ? {} : { reviewFailure: readFailure(data.reviewFailure) }),
     ...(data.imageIds === undefined ? {} : { imageIds: list(data.imageIds) }),
     ...(data.topics === undefined ? {} : { topics: list(data.topics) }),
+    ...(data.topicSubmissionDigest === undefined ? {} : { topicSubmissionDigest: text(data.topicSubmissionDigest) }),
     ...(data.attachment === undefined ? {} : { attachment: data.attachment }),
   }
 }

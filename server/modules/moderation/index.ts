@@ -152,7 +152,7 @@ async function stageTakeDown(tx: ModerationTransaction, target: Target, processe
     await tx.putReply({ ...reply, state: 'takenDown' })
   }
   const { targetType, targetId, targetRevision, processedAtMs, purgeAtMs } = processed
-  await tx.stageTakeDownEffects({ targetType, targetId, targetRevision, processedAtMs, purgeAtMs })
+  await tx.stageTakeDownEffects({ targetType, targetId, targetRevision, processedAtMs, purgeAtMs }, target.type === 'post' ? target.record : undefined)
 }
 
 export function createModerationService({ identity, store, runTransaction, now, cursorSigningKey, readEvidenceImageIds }: ModerationDependencies) {

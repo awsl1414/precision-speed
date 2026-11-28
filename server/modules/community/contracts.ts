@@ -1,3 +1,6 @@
+import type { TopicReference } from '../../../shared/cloud/topics.ts'
+import type { TopicReviewDependencies, TopicTransaction } from '../community-topics/index.ts'
+
 export type CommunityCategory = 'networkExperience' | 'broadbandPlan'
 
 export interface CommunityActor {
@@ -13,6 +16,7 @@ export interface CommunityMutation {
 export interface CommunityIssue {
   field: string
   reason: string
+  index?: number
 }
 
 type CommunityErrorCode = 'BAD_REQUEST' | 'AUTH_REQUIRED' | 'NOT_FOUND' | 'CONFLICT'
@@ -54,6 +58,7 @@ export interface PostRecord {
   reviewFailure?: ReviewFailure
   imageIds?: readonly unknown[]
   topics?: readonly unknown[]
+  topicSubmissionDigest?: string
   attachment?: unknown
 }
 
@@ -76,8 +81,8 @@ export interface PostSummary {
   nickname: string
   publishedAtMs: number
   replyCount: number
-  topics: readonly []
-  moreTopics: false
+  topics: readonly TopicReference[]
+  moreTopics: false | number
   imageCount: 0
   mine?: true
 }
@@ -147,6 +152,7 @@ export interface CommunityStore extends CommunityReader {
 }
 
 export interface CommunityTransaction extends CommunityReader {
+  topics?: TopicTransaction
   getReceipt: (key: string) => Promise<MutationReceipt | null>
   putReceipt: (key: string, receipt: MutationReceipt) => Promise<void>
   putPost: (post: PostRecord) => Promise<void>
@@ -155,6 +161,7 @@ export interface CommunityTransaction extends CommunityReader {
 
 export interface CommunityDependencies {
   store: CommunityStore
+  topics?: TopicReviewDependencies
   // 点读（包括不存在的键）与写入须可串行化，冲突可有限重跑回调。帖子、回复和回执必须全部提交或全部回滚。
   runTransaction: <T>(work: (transaction: CommunityTransaction) => Promise<T>) => Promise<T>
   now: () => number

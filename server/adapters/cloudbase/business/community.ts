@@ -9,6 +9,7 @@ import type { CommunityActor } from '../../../modules/community/contracts.ts'
 import type { IdentityPort, TrustedIdentityContext } from '../../../modules/identity/index.ts'
 import type { WireRequest } from './request.ts'
 import { CommunityError } from '../../../modules/community/contracts.ts'
+import { mapTopicCommunityError } from './topics.ts'
 
 export type CommunityPort = {
   [Op in CommunityOperation as Op extends `community.${infer Method}` ? Method : never]:
@@ -32,7 +33,7 @@ type CommunityResult = { ok: true, data: CommunityDataByOperation[CommunityOpera
 type PostSummary = CommunityDataByOperation['community.list']['items'][number]
 type Reply = CommunityDataByOperation['community.replies']['items'][number]
 
-function projectPostSummary({ postId, category, title, excerpt, nickname, publishedAtMs, replyCount, mine }: PostSummary): PostSummary {
+function projectPostSummary({ postId, category, title, excerpt, nickname, publishedAtMs, replyCount, topics, moreTopics, mine }: PostSummary): PostSummary {
   return {
     postId,
     category,
@@ -41,8 +42,8 @@ function projectPostSummary({ postId, category, title, excerpt, nickname, publis
     nickname,
     publishedAtMs,
     replyCount,
-    topics: [],
-    moreTopics: false,
+    topics: topics.map(({ topicId, name }) => ({ topicId, name })),
+    moreTopics,
     imageCount: 0,
     ...(mine === true ? { mine } : {}),
   }
@@ -180,9 +181,13 @@ export async function handleCommunityRequest(
       throw error
     }
     const { code, retryable } = error
-    const issues = error.issues
-      ?.filter(({ field, reason }) => issueFields.has(field) && issueReasons.has(reason))
-      .map(({ field, reason }) => ({ field, reason }))
+    const topicIssues = mapTopicCommunityError(error).issues?.filter(({ field }) => field === 'topics')
+    const issues = [
+      ...(error.issues ?? [])
+        .filter(({ field, reason }) => issueFields.has(field) && issueReasons.has(reason) && (field !== 'topics' || reason === 'unsupported'))
+        .map(({ field, reason }) => ({ field, reason })),
+      ...(topicIssues ?? []),
+    ]
     return { ok: false, error: { code, retryable, ...(issues?.length ? { issues } : {}) } }
   }
 }

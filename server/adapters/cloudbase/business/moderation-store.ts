@@ -1,5 +1,5 @@
 import type { ReportTarget } from '../../../../shared/cloud/moderation.ts'
-import type { CommunityTransaction, PublicationCandidates, PublicationScan, PublicationSortTuple } from '../../../modules/community/contracts.ts'
+import type { CommunityTransaction, PostRecord, PublicationCandidates, PublicationScan, PublicationSortTuple } from '../../../modules/community/contracts.ts'
 import type {
   ModerationReceipt,
   ModerationStore,
@@ -34,7 +34,7 @@ export type ModerationCloudbaseTransactionRunner<Collections extends ModerationC
   = <T>(work: (transaction: Collections) => Promise<T>) => Promise<T>
 
 export type StageRelatedModerationEffects<Collections extends ModerationCloudbaseTransaction>
-  = (transaction: Collections, removal: Removal) => Promise<void>
+  = (transaction: Collections, removal: Removal, previousPost?: PostRecord) => Promise<void>
 
 type Query = ReturnType<ReturnType<CommunityCloudbaseDatabase['collection']>['where']>
 
@@ -245,8 +245,8 @@ export function cloudbaseModerationTransaction<Collections extends ModerationClo
       return data && readReceipt(data)
     },
     putModerationReceipt: (id, entry) => insert(transaction, 'mutation_receipts', id, { ...entry }),
-    async stageTakeDownEffects(removal) {
-      await stageRelatedEffects?.(transaction, removal)
+    async stageTakeDownEffects(removal, previousPost) {
+      await stageRelatedEffects?.(transaction, removal, previousPost)
       await enqueueCleanup(transaction, removal)
     },
   }

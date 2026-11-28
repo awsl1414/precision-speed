@@ -1,6 +1,6 @@
 import type { CloudErrorCode, CloudIssueV1 } from '../../../shared/cloud/index.ts'
 import type { ReportOutcome, ReportReason, ReportTarget } from '../../../shared/cloud/moderation.ts'
-import type { CommunityReader, CommunityTransaction, PublicationCandidates, PublicationScan } from '../community/contracts.ts'
+import type { CommunityReader, CommunityTransaction, PostRecord, PublicationCandidates, PublicationScan } from '../community/contracts.ts'
 import type { IdentityPort, TrustedIdentityContext } from '../identity/index.ts'
 
 export interface ReportRecord extends ReportTarget {
@@ -60,7 +60,7 @@ export interface ModerationTransaction extends CommunityReader, Pick<CommunityTr
     targetRevision: number
     processedAtMs: number
     purgeAtMs: number
-  }) => Promise<void>
+  }, previousPost?: PostRecord) => Promise<void>
 }
 
 export interface ModerationDependencies {

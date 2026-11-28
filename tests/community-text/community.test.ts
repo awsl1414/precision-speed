@@ -115,7 +115,7 @@ test('审核中或已下架帖子保持不公开，带扩展内容的旧数据�
   assert.deepEqual((await service.list({})).items, [])
   await assert.rejects(service.post({ postId: 'waiting' }, author), { code: 'NOT_FOUND' })
   await assert.rejects(service.replies({ postId: 'taken-down' }, author), { code: 'NOT_FOUND' })
-  seed(legacy('rich', { topics: [{ name: '待接入话题' }] }))
+  seed(legacy('rich', { imageIds: ['image-1'] }))
   const unsupported = { code: 'BAD_REQUEST', issues: [{ field: 'postId', reason: 'unsupported' }] }
   await assert.rejects(service.post({ postId: 'rich' }), unsupported)
   await assert.rejects(service.deletePost({ postId: 'rich', expectedRevision: 1 }, author, mutation('extended')), unsupported)

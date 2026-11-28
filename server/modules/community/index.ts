@@ -1,3 +1,4 @@
+import type { ParsedTopicSelection, TopicApproval } from '../community-topics/index.ts'
 import type {
   CommunityActor,
   CommunityDependencies,
@@ -14,8 +15,9 @@ import type {
   ReviewFailure,
 } from './contracts.ts'
 import { createHash } from 'node:crypto'
+import { attachPublicTopics, parseTopicSelections, prepareTopicSubmission, publicTopicReferences, removePublicTopics, summarizeTopicPost } from '../community-topics/index.ts'
 import { CommunityError } from './contracts.ts'
-import { badField, categoryField, dayMs, excerpt, fields, identifier, mutationId, postInput, replyInput, revisionField } from './input.ts'
+import { badField, categoryField, dayMs, fields, identifier, mutationId, postInput, replyInput, revisionField } from './input.ts'
 import { readPage } from './pagination.ts'
 
 export * from './contracts.ts'
@@ -55,7 +57,7 @@ function publicPost(post: PostRecord | null): PublishedPost {
 }
 
 function requireTextPost(post: PostRecord) {
-  if (post.imageIds?.length || post.topics?.length || post.attachment !== undefined) {
+  if (post.imageIds?.length || post.attachment !== undefined) {
     badField('postId', 'unsupported')
   }
 }
@@ -73,19 +75,7 @@ function ownership(ownerId: string, actor?: CommunityActor): { mine?: true } {
 
 function summarize(post: PublishedPost, actor?: CommunityActor): PostSummary {
   requireTextPost(post)
-  return {
-    postId: post.postId,
-    category: post.category,
-    title: post.title,
-    excerpt: excerpt(post.body),
-    nickname: post.nickname,
-    publishedAtMs: post.publishedAtMs,
-    replyCount: post.replyCount,
-    topics: [],
-    moreTopics: false,
-    imageCount: 0,
-    ...ownership(post.ownerId, actor),
-  }
+  return { ...summarizeTopicPost(post, actor), imageCount: 0 }
 }
 
 function projectReply(reply: ReplyRecord, actor?: CommunityActor): ReplyItem {
@@ -98,10 +88,17 @@ function projectReply(reply: ReplyRecord, actor?: CommunityActor): ReplyItem {
   }
 }
 
-function submission(post: PostRecord): PublishedSubmission {
+function submission(post: PostRecord, selections: readonly ParsedTopicSelection[], topicSubmissionDigest: string | undefined): PublishedSubmission {
   if (post.state === 'rejected' || post.state === 'reviewUnavailable') {
     const code = post.state === 'rejected' ? 'CONTENT_REJECTED' : 'REVIEW_UNAVAILABLE'
-    throw new CommunityError(code, post.reviewFailure?.issues)
+    const issues = post.reviewFailure?.issues.flatMap((issue) => {
+      if (issue.field !== 'topics' || issue.index === undefined) {
+        return [issue]
+      }
+      const selection = post.topicSubmissionDigest === topicSubmissionDigest ? selections[issue.index] : undefined
+      return selection ? [{ ...issue, index: selection.index }] : []
+    })
+    throw new CommunityError(code, issues)
   }
   const published = publicPost(post)
   return {
@@ -145,6 +142,13 @@ function remember(tx: CommunityTransaction, request: MutationRequest, now: numbe
   return tx.putReceipt(request.key, { payloadDigest: request.payloadDigest, result, purgeAtMs: now + 30 * dayMs })
 }
 
+function requireTopicTransaction(tx: CommunityTransaction) {
+  if (!tx.topics) {
+    throw new CommunityError('UNAVAILABLE')
+  }
+  return tx.topics
+}
+
 type ReviewField = Parameters<CommunityDependencies['reviewText']>[1]
 
 async function review(dependencies: CommunityDependencies, actor: CommunityActor, checks: readonly ReviewField[]): Promise<ReviewFailure | null> {
@@ -171,7 +175,7 @@ async function review(dependencies: CommunityDependencies, actor: CommunityActor
 }
 
 export function createCommunityService(dependencies: CommunityDependencies) {
-  const { store, now, runTransaction, cursorSigningKey } = dependencies
+  const { store, topics, now, runTransaction, cursorSigningKey } = dependencies
   const transact = <T>(work: (tx: CommunityTransaction) => Promise<T>) => storage(() => runTransaction(work))
 
   async function list(input: unknown, actor?: CommunityActor) {
@@ -198,7 +202,13 @@ export function createCommunityService(dependencies: CommunityDependencies) {
   async function post(input: unknown, actor?: CommunityActor): Promise<PostDetail> {
     const postId = identifier(fields(input, ['postId']).postId, 'postId')
     const published = publicPost(await storage(() => store.getPost(postId)))
-    return { ...summarize(published, actor), body: published.body, imageIds: [], revision: published.revision }
+    return {
+      ...summarize(published, actor),
+      body: published.body,
+      topics: publicTopicReferences(published),
+      imageIds: [],
+      revision: published.revision,
+    }
   }
 
   async function replies(input: unknown, actor?: CommunityActor) {
@@ -225,10 +235,19 @@ export function createCommunityService(dependencies: CommunityDependencies) {
 
   async function submitPost(input: unknown, viewer: CommunityActor | undefined, mutation: CommunityMutation) {
     const actor = authenticate(viewer)
-    const draft = postInput(input)
+    const { draft, topics: submittedTopics } = postInput(input)
+    const selections = parseTopicSelections(submittedTopics === undefined ? [] : submittedTopics)
+    if (selections.length && !topics) {
+      badField('topics', 'unsupported')
+    }
+    const draftTopics = selections.map(selection => selection.kind === 'reference' ? { topicId: selection.topicId } : { name: selection.name })
+    const topicSubmissionDigest = draftTopics.length ? hash('community.submittedTopics', draftTopics) : undefined
     const submittedAtMs = now()
-    const request = mutationRequest(actor, 'community.submitPost', mutation, draft, submittedAtMs)
+    // 空话题提交保留既有摘要的字段顺序，以便部署前的回执仍能重放。
+    const payload = topicSubmissionDigest === undefined ? draft : { ...draft, topics: draftTopics }
+    const request = mutationRequest(actor, 'community.submitPost', mutation, payload, submittedAtMs)
     const postId = communityDraftPostId(actor.userId, draft.draftId)
+    const revision = 'expectedRevision' in draft ? draft.expectedRevision + 1 : 1
 
     async function findSubmission(tx: CommunityTransaction) {
       const receipt = await receiptFor(tx, request)
@@ -256,7 +275,9 @@ export function createCommunityService(dependencies: CommunityDependencies) {
           throw new CommunityError('NOT_FOUND')
         }
         requireTextPost(current)
-        if (current.category !== draft.category || current.title !== draft.title || current.body !== draft.body) {
+        if (current.category !== draft.category || current.title !== draft.title || current.body !== draft.body
+          || current.topicSubmissionDigest !== topicSubmissionDigest
+          || (current.topicSubmissionDigest === undefined && current.topics?.length)) {
           throw new CommunityError('CONFLICT')
         }
         await remember(tx, request, now(), { targetId: postId })
@@ -266,12 +287,34 @@ export function createCommunityService(dependencies: CommunityDependencies) {
 
     const previous = await transact(findSubmission)
     if (previous) {
-      return submission(previous)
+      return submission(previous, selections, topicSubmissionDigest)
     }
-    const failure = await review(dependencies, actor, [
-      { kind: 'postTitle', text: draft.title },
-      { kind: 'postBody', text: draft.body },
-    ])
+    if (!Number.isSafeInteger(revision)) {
+      throw new CommunityError('CONFLICT')
+    }
+    let approval: TopicApproval | undefined
+    let failure: ReviewFailure | null = null
+    if (topics && selections.length) {
+      try {
+        approval = await prepareTopicSubmission(topics, actor, { postId, ownerId: actor.userId, revision }, selections)
+      }
+      catch (error) {
+        if (!(error instanceof CommunityError) || (error.code !== 'CONTENT_REJECTED' && error.code !== 'REVIEW_UNAVAILABLE')) {
+          throw error
+        }
+        // 草稿与回执按去重后的顺序保存。重放时再映射到重发请求的原始位置。
+        failure = {
+          code: error.code,
+          issues: (error.issues ?? []).map(issue => ({ ...issue, index: selections.findIndex(selection => selection.index === issue.index) })),
+        }
+      }
+    }
+    if (!failure) {
+      failure = await review(dependencies, actor, [
+        { kind: 'postTitle', text: draft.title },
+        { kind: 'postBody', text: draft.body },
+      ])
+    }
 
     // 审核期间草稿可能已被另一调用写入或删除，最终提交必须重读同一组键。
     const recorded = await transact(async (tx) => {
@@ -280,7 +323,7 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         return existing
       }
       const decidedAtMs = now()
-      const created: PostRecord = {
+      const version = {
         postId,
         ownerId: actor.userId,
         nickname: actor.nickname,
@@ -288,16 +331,24 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         title: draft.title,
         body: draft.body,
         submittedAtMs,
-        revision: 'expectedRevision' in draft ? draft.expectedRevision + 1 : 1,
+        revision,
         replyCount: 0,
-        state: failure ? (failure.code === 'CONTENT_REJECTED' ? 'rejected' : 'reviewUnavailable') : 'published',
-        ...(failure ? { reviewFailure: failure } : { publishedAtMs: decidedAtMs }),
+        ...(topicSubmissionDigest === undefined ? {} : { topicSubmissionDigest }),
       }
+      const published = { ...version, state: 'published' as const, publishedAtMs: decidedAtMs }
+      const created: PostRecord = failure
+        ? {
+            ...version,
+            state: failure.code === 'CONTENT_REJECTED' ? 'rejected' : 'reviewUnavailable',
+            reviewFailure: failure,
+            ...(draftTopics.length ? { topics: draftTopics } : {}),
+          }
+        : approval ? { ...published, topics: await attachPublicTopics(requireTopicTransaction(tx), published, approval) } : published
       await tx.putPost(created)
       await remember(tx, request, decidedAtMs, { targetId: postId })
       return created
     })
-    return submission(recorded)
+    return submission(recorded, selections, topicSubmissionDigest)
   }
 
   async function createReply(input: unknown, viewer: CommunityActor | undefined, mutation: CommunityMutation): Promise<CreatedReply> {
@@ -378,6 +429,9 @@ export function createCommunityService(dependencies: CommunityDependencies) {
         }
         requireTextPost(target)
         const deletedAtMs = now()
+        if (isPublished(target) && target.topics?.length) {
+          await removePublicTopics(requireTopicTransaction(tx), target)
+        }
         await tx.putPost({ ...target, state: 'deleted', revision: target.revision + 1, replyCount: 0, deletedAtMs })
         await remember(tx, request, deletedAtMs, { targetId: postId })
       }

@@ -1,4 +1,5 @@
 import type { CloudMutationV1, CloudPageV1, CloudRequestV1, CloudResponseV1 } from './index.ts'
+import type { TopicReference, TopicSubmission } from './topics.ts'
 
 type CommunityCategory = 'networkExperience' | 'broadbandPlan'
 
@@ -13,7 +14,7 @@ type TextSubmissionInput = {
   title: string
   body: string
   imageIds: readonly []
-  topics: readonly []
+  topics?: readonly TopicSubmission[]
 } & ({ postId?: never, expectedRevision?: never } | { postId: string, expectedRevision: number })
 
 interface PostSummaryData {
@@ -24,8 +25,8 @@ interface PostSummaryData {
   nickname: string
   publishedAtMs: number
   replyCount: number
-  topics: readonly []
-  moreTopics: false
+  topics: readonly TopicReference[]
+  moreTopics: false | number
   imageCount: 0
   mine?: true
 }

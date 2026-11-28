@@ -182,6 +182,11 @@ transport.request = async ({ params }) => {
     working.set(key, document)
     return { data: { insertedIds: [document._id] } }
   }
+  if (action === 'database.removeDocument') {
+    assert.equal(collectionName, 'topic_links')
+    assert.equal(params.multi, false)
+    return { data: { deleted: Number(working.delete(`${collectionName}/${filter._id}`)) } }
+  }
   assert.equal(action, 'database.modifyDocument')
   const key = `${collectionName}/${filter._id}`
   const current = working.get(key)
@@ -190,8 +195,20 @@ transport.request = async ({ params }) => {
   assert.ok(!Object.hasOwn(changes, '_id'))
   if (params.merge) {
     assert.equal(params.upsert, false)
-    const expected = collectionName === 'sessions' ? { revokedAtMs: now } : { toRevision: 2 }
-    assert.ok(collectionName === 'sessions' || collectionName === 'rank_intervals')
+    let expected
+    if (collectionName === 'topics') {
+      expected = {
+        normalizedName: current.normalizedName,
+        name: current.name,
+        publicPostCount: changes.$set.publicPostCount,
+        discoverable: changes.$set.publicPostCount > 0,
+      }
+      assert.equal(Math.abs(expected.publicPostCount - current.publicPostCount), 1)
+    }
+    else {
+      assert.ok(collectionName === 'sessions' || collectionName === 'rank_intervals')
+      expected = collectionName === 'sessions' ? { revokedAtMs: now } : { toRevision: 2 }
+    }
     assert.deepEqual(changes, { $set: expected })
     working.set(key, { ...current, ...changes.$set })
   }
@@ -643,6 +660,72 @@ async function smokeTopicReads() {
   assert.equal(end.nextCursor, null)
 }
 
+async function smokeTopicWrites(draft) {
+  const { sessionToken } = await call('identity.open', {})
+  const mutation = requestId => ({ sessionToken, mutation: { requestId, startedAtMs: now } })
+  const input = { ...draft, draftId: 'topic-write', topics: [{ name: '#Cafe\u0301   网' }, { name: '接口排查' }, { name: '宽带速率' }] }
+  const bad = { ...input, topics: [{ name: '拒绝词汇' }] }
+  rejectText = bad.topics[0].name
+  await fail(event('community.submitPost', bad, mutation('reject-topic')), {
+    code: 'CONTENT_REJECTED',
+    retryable: false,
+    issues: [{ field: 'topics', index: 0, reason: 'rejected' }],
+  })
+  rejectText = undefined
+  const { post } = await call('community.draftStatus', { draftId: input.draftId }, { sessionToken })
+  assert.equal(post.state, 'rejected')
+  const retry = { ...input, postId: post.postId, expectedRevision: post.revision }
+  const before = [...documents]
+  rejectReceipt = true
+  const unavailable = { code: 'UNAVAILABLE', retryable: true }
+  await fail(event('community.submitPost', retry, mutation('topic-write')), unavailable)
+  rejectReceipt = false
+  assert.deepEqual([...documents], before)
+  loseAcceptedText = 'Café 网'
+  await fail(event('community.submitPost', retry, mutation('topic-write')), unavailable)
+  const checkCount = checks
+  const first = await call('community.submitPost', retry, mutation('topic-write'))
+  assert.equal(checks, checkCount)
+  assert.equal(first.revision, 2)
+  const found = await call('community.topicSearch', { query: 'CAFÉ 网', limit: 1 })
+  const { topicId, ...topic } = found.items[0]
+  assert.deepEqual(topic, { name: 'Café 网', publicPostCount: 1 })
+  assert.equal(found.exactTopicId, topicId)
+  const second = await call('community.submitPost', {
+    ...draft,
+    category: 'broadbandPlan',
+    draftId: 'topic-write-reference',
+    topics: [{ topicId }],
+  }, mutation('topic-reference'))
+  assert.equal(checks, checkCount + 2)
+  const { items } = await call('community.topicPosts', { topicId })
+  assert.equal(items.length, 2)
+  assert.deepEqual(items.find(({ postId }) => postId === first.postId).topics.map(({ name }) => name), ['Café 网', '接口排查'])
+  assert.equal(items.find(({ postId }) => postId === first.postId).moreTopics, 1)
+  assert.deepEqual((await call('community.post', { postId: first.postId })).topics.map(({ name }) => name), ['Café 网', '接口排查', '宽带速率'])
+
+  process.env.WX_OPENID = 'fixture-topic-maintainer'
+  const maintainer = await call('identity.open', {})
+  const sessionHash = createHash('sha256').update('precision.identity.session.v1\0').update(maintainer.sessionToken).digest('hex')
+  const { userId } = documents.get(`sessions/${sessionHash}`)
+  documents.set(`maintainers/${userId}`, { _id: userId, enabled: true })
+  const action = requestId => ({ sessionToken: maintainer.sessionToken, mutation: { requestId, startedAtMs: now } })
+  const { reportId } = await call('community.report', { targetType: 'post', targetId: first.postId, reason: 'spam' }, action('topic-report'))
+  await fail(event('moderation.takeDown', { reportId, expectedTargetRevision: 1 }, action('stale-topic-remove')), { code: 'CONFLICT', retryable: false })
+  const takeDown = { reportId, expectedTargetRevision: first.revision }
+  await call('moderation.takeDown', takeDown, action('topic-remove'))
+  await call('moderation.takeDown', takeDown, action('topic-remove'))
+  process.env.WX_OPENID = OPENID
+  assert.equal((await call('community.topicPosts', { topicId })).topic.publicPostCount, 1)
+  const deletion = { postId: second.postId, expectedRevision: second.revision }
+  await call('community.deletePost', deletion, mutation('delete-topic'))
+  await call('community.deletePost', deletion, mutation('delete-topic'))
+  const zero = await call('community.topicPosts', { topicId })
+  assert.deepEqual(zero.topic, { topicId, name: 'Café 网', publicPostCount: 0 })
+  assert.deepEqual(zero.items, [])
+  assert.equal(active.size, 0)
+}
+
 async function smoke() {
   const { sessionToken } = await call('identity.open', {})
   const mutation = requestId => ({ sessionToken, mutation: { requestId, startedAtMs: now } })
@@ -678,6 +761,7 @@ async function smoke() {
   await smokeAuthorReads(draft, first, second, sessionToken)
   await smokeRanking(sessionToken)
   await smokeModeration(first, second, reply.reply.replyId)
+  await smokeTopicWrites(draft)
   await smokeTopicReads()
   assert.ok(!JSON.stringify([...documents]).includes(OPENID))
   process.stdout.write('precision_business package smoke passed\n')

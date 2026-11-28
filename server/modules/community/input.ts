@@ -80,14 +80,11 @@ export function postInput(input: unknown) {
   if (Object.hasOwn(value, 'scoreEvidence')) {
     badField('scoreEvidence', 'unsupported')
   }
-  for (const field of ['imageIds', 'topics']) {
-    const items = value[field]
-    if (!Array.isArray(items)) {
-      badField(field)
-    }
-    if (items.length !== 0) {
-      badField(field, 'unsupported')
-    }
+  if (!Array.isArray(value.imageIds)) {
+    badField('imageIds')
+  }
+  if (value.imageIds.length !== 0) {
+    badField('imageIds', 'unsupported')
   }
 
   const draft = {
@@ -97,12 +94,15 @@ export function postInput(input: unknown) {
     body: textField(value.body, 'body', 1000),
   }
   if (!Object.hasOwn(value, 'postId') && !Object.hasOwn(value, 'expectedRevision')) {
-    return draft
+    return { draft, topics: value.topics }
   }
   return {
-    ...draft,
-    postId: identifier(value.postId, 'postId'),
-    expectedRevision: revisionField(value.expectedRevision),
+    draft: {
+      ...draft,
+      postId: identifier(value.postId, 'postId'),
+      expectedRevision: revisionField(value.expectedRevision),
+    },
+    topics: value.topics,
   }
 }
 
