@@ -14,22 +14,27 @@ import { createIdentityClient } from '../../src/features/identity/index.ts'
 import { createWechatCloud } from '../../src/platform/wechat/cloud.ts'
 import { scoreReport } from '../ranking-client/fixture.ts'
 
-const origin = 'https://compose-test.invalid'
+const buildConfig = {
+  cloudEnv: 'compose-fixture',
+  imageOrigin: 'https://compose-gateway.invalid',
+  uploadOrigin: 'https://compose-fixture-100000.cos.ap-shanghai.myqcloud.com',
+}
 const pending = { postId: 'new-post', revision: 1, state: 'pending', submittedAtMs: 100 }
 const textResult = { ...pending, state: 'published', publishedAtMs: 100 }
 const scoreAttachment = { report: scoreReport({ completedAt: 50 }), nodeLabel: '登记测速节点' }
 
 type Upload = Parameters<NonNullable<WechatCommunityMediaUploadHost['uploadFile']>>[0]
 
-function fixture() {
+function fixture(config: Partial<typeof buildConfig> = buildConfig, uploadUrl = `${buildConfig.uploadOrigin}/`) {
   const requests: CloudRequestV1[] = []
   const transfers: { options: Upload, aborted: boolean }[] = []
   const slots = new Map<string, { localImageId: string, imageId: string, uploaded: boolean }>()
   let slotId = 0
   let writeMode: 'save' | 'reject-images' | 'lost' | 'legacy-text' = 'save'
   let saved: unknown = null
+  let completion: Promise<void> | undefined
   const now = () => 100
-  const cloud = createWechatCloud({ enabled: true, env: 'compose-fixture' }, {
+  const cloud = createWechatCloud({ enabled: true, env: buildConfig.cloudEnv }, {
     cloud: {
       init() {},
       async callFunction({ data: request }) {
@@ -50,13 +55,14 @@ function fixture() {
               expiresAtMs: 1000,
               ...(!slot.uploaded
                 ? {
-                    uploadUrl: origin,
+                    uploadUrl,
                     formFields: { key: slot.imageId, acl: 'default', policy: 'policy', success_action_status: '204' },
                   }
                 : {}),
             }] })
           }
           case 'community.completeImage': {
+            await completion
             const { imageId } = request.input as { imageId: string }
             const slot = [...slots.values()].find(slot => slot.imageId === imageId)!
             slot.uploaded = true
@@ -105,8 +111,8 @@ function fixture() {
   })
   const runtime = { call: cloud.call, identity: createIdentityClient(cloud, now) }
   const createImages = createComposeImageFactory(runtime, {
+    ...config,
     now,
-    uploadOrigin: origin,
     source: {
       choose: async (_source, count) => ({ status: 'selected', paths: ['wxfile://first', 'wxfile://second', 'wxfile://third'].slice(0, count) }),
       inspect: async () => ({ status: 'readable', sizeBytes: 70, format: 'png', animated: false }),
@@ -142,6 +148,11 @@ function fixture() {
     get writes() { return requests.filter(({ op }) => op === 'community.submitPost') },
     get communityRequests() { return requests.filter(({ op }) => op.startsWith('community.')) },
     submit: () => submission.submit(draft),
+    blockCompletion() {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      completion = promise
+      return resolve
+    },
     setMode(mode: typeof writeMode) { writeMode = mode },
     async login() {
       const first = submission.submit(draft)
@@ -158,10 +169,48 @@ function fixture() {
   }
 }
 
-test('默认关闭配图，游客预选、取消登录和登录回跳不触发上传，二次确认只重试失败图并按首图顺序提交', async () => {
-  const f = fixture()
+test('缺省、部分配置及无效地址均不开放配图，文字与测速附件仍可发布', async () => {
   assert.equal(createComposeImages, undefined)
   assert.equal(createAuthorDraft().images, undefined)
+  const { uploadOrigin } = buildConfig
+  for (const config of [
+    {},
+    { ...buildConfig, cloudEnv: ' ' },
+    { ...buildConfig, imageOrigin: undefined },
+    { ...buildConfig, imageOrigin: `${buildConfig.imageOrigin}/v1/community/image` },
+    ...[
+      undefined,
+      '',
+      `${uploadOrigin}.invalid`,
+      uploadOrigin.replace('.myqcloud.com', '.myqcloud.invalid'),
+      uploadOrigin.replace('https://', 'http://'),
+      uploadOrigin.replace('https://', 'https://user:password@'),
+      uploadOrigin.replace('-100000', ''),
+      `${uploadOrigin}/`,
+      `${uploadOrigin}/path`,
+      `${uploadOrigin}?key=value`,
+      `${uploadOrigin}#fragment`,
+      `${uploadOrigin}:443`,
+      `${uploadOrigin}:8443`,
+      `${uploadOrigin}\n`,
+    ].map(uploadOrigin => ({ ...buildConfig, uploadOrigin })),
+  ]) {
+    const f = fixture(config)
+    assert.equal(f.draft.images, undefined, JSON.stringify(config))
+    f.draft.scoreAttachment = scoreAttachment
+    await f.login()
+    assert.equal(await f.submit(), '')
+    assert.deepEqual(f.transfers, [])
+    assert.deepEqual(f.communityRequests.map(({ op }) => op), ['community.submitPost'])
+    const [write] = f.writes
+    assert.deepEqual((write.input as PostSubmissionInput).imageIds, [])
+    assert.deepEqual((write.input as PostSubmissionInput).scoreReport, scoreAttachment.report)
+    assert.equal(f.draft.post?.state, 'published')
+  }
+})
+
+test('配置开启后游客可预选，登录返回后再次确认才上传，只重试失败图并按首图顺序提交', async () => {
+  const f = fixture()
   f.draft.scoreAttachment = scoreAttachment
   await f.media.select('album')
   assert.equal(f.media.getSnapshot().images.length, 3)
@@ -177,6 +226,7 @@ test('默认关闭配图，游客预选、取消登录和登录回跳不触发�
   const first = f.submit()
   await setImmediate()
   assert.equal(await f.submit(), '')
+  assert.equal(f.transfers[0].options.url, `${buildConfig.uploadOrigin}/`)
   f.transfers[0].options.success({ statusCode: 204 })
   await setImmediate()
   assert.equal(f.media.getSnapshot().uploadedCount, 1)
@@ -204,6 +254,15 @@ test('默认关闭配图，游客预选、取消登录和登录回跳不触发�
     imageIds: ['asset-3', 'asset-1', 'asset-2'],
   })
   assert.equal(f.draft.post?.state, 'pending')
+})
+
+test('配置开启后仍拒绝其他 COS 桶的上传签发，不传文件也不提交帖子', async () => {
+  const f = fixture(buildConfig, `${buildConfig.uploadOrigin.replace('compose-fixture-', 'other-bucket-')}/`)
+  await f.selectOne()
+  await f.login()
+  assert.match(await f.submit(), /重试失败的图片/)
+  assert.deepEqual(f.transfers, [])
+  assert.deepEqual(f.writes, [])
 })
 
 test('替身后端明确拒绝配图时展示未开放提示，移除图片后只有重新确认才走文字流', async () => {
@@ -266,12 +325,19 @@ test('结果未知时以草稿查询和冻结附件、图片顺序、话题及�
   await f.selectOne()
   await f.login()
   f.setMode('lost')
+  const complete = f.blockCompletion()
   const lost = f.submit()
   await setImmediate()
+  assert.deepEqual(f.communityRequests.map(({ op }) => op), ['community.reserveImages'])
   f.transfers[0].options.success({ statusCode: 204 })
+  await setImmediate()
+  assert.deepEqual(f.communityRequests.map(({ op }) => op), ['community.reserveImages', 'community.completeImage'])
+  assert.equal(f.draft.attempt, undefined)
+  complete()
   assert.match(await lost, /暂时无法确认提交结果/)
   const frozen = f.drafts.unresolved('测速用户')!
   assert.equal(frozen, f.draft)
+  assert.equal(Object.isFrozen(frozen.attempt?.command.input), true)
   assert.equal(Object.isFrozen(frozen.attempt?.command.input.imageIds), true)
   assert.equal(Object.isFrozen(frozen.attempt?.command.input.scoreReport), true)
   f.draft.text.body = '用户草稿中的另一版本'

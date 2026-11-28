@@ -2,12 +2,15 @@ import type { createWechatCloudRuntime } from '../../platform/wechat/cloud-runti
 import type { WechatCommunityMediaUploadHost } from '../../platform/wechat/community-media.ts'
 import type { CommunityMediaSource } from './contracts.ts'
 import { cloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
+import { isCommunityCosUploadOrigin, isCommunityHttpsOrigin } from '../../platform/wechat/community-media-origin.ts'
 import { createWechatCommunityMediaSource, createWechatCommunityMediaStorage } from '../../platform/wechat/community-media.ts'
 import { newCommunityId } from '../community/write.ts'
 import { createCommunityMediaDraft } from './index.ts'
 
 interface ComposeImageSupport {
-  readonly uploadOrigin: string
+  readonly cloudEnv?: string
+  readonly imageOrigin?: string
+  readonly uploadOrigin?: string
   readonly source?: CommunityMediaSource
   readonly uploadHost?: WechatCommunityMediaUploadHost
   readonly now?: () => number
@@ -15,12 +18,13 @@ interface ComposeImageSupport {
 
 export function createComposeImageFactory(
   { call, identity }: ReturnType<typeof createWechatCloudRuntime>,
-  support?: ComposeImageSupport,
+  support: ComposeImageSupport = {},
 ) {
-  if (!support) {
+  const { cloudEnv, imageOrigin, uploadOrigin } = support
+  if (!cloudEnv?.trim() || !isCommunityHttpsOrigin(imageOrigin) || !isCommunityCosUploadOrigin(uploadOrigin)) {
     return
   }
-  const { uploadOrigin, source = createWechatCommunityMediaSource(), uploadHost, now = Date.now } = support
+  const { source = createWechatCommunityMediaSource(), uploadHost, now = Date.now } = support
   const storage = createWechatCommunityMediaStorage({
     uploadOrigin,
     now,
@@ -41,4 +45,10 @@ export function createComposeImageFactory(
   })
 }
 
-export const createComposeImages = createComposeImageFactory(cloudRuntime)
+export const createComposeImages = import.meta.env?.PLATFORM === 'weapp'
+  ? createComposeImageFactory(cloudRuntime, {
+      cloudEnv: import.meta.env.VITE_PRECISION_CLOUD_ENV,
+      imageOrigin: import.meta.env.VITE_PRECISION_COMMUNITY_IMAGE_ORIGIN,
+      uploadOrigin: import.meta.env.VITE_PRECISION_COMMUNITY_UPLOAD_ORIGIN,
+    })
+  : undefined

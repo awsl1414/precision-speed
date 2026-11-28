@@ -2,6 +2,7 @@ import type { CloudMutationV1 } from '../../../shared/cloud/index.ts'
 import type { CommunityImageLease, CommunityMediaContext, CommunityMediaRequest, CommunityMediaStorage } from '../../features/community-media/contracts.ts'
 import type { CommunityMediaCloudRequest, CommunityMediaCloudRoute, CommunityMediaUploadProgress } from '../../features/community-media/platform.ts'
 import { COMMUNITY_MAX_IMAGE_BYTES, COMMUNITY_MAX_IMAGES } from '../../features/community-media/selection.ts'
+import { isCommunityHttpsOrigin } from './community-media-origin.ts'
 import { isWechatLocalMediaPath } from './community-media-source.ts'
 
 export { createWechatCommunityMediaSource } from './community-media-source.ts'
@@ -120,19 +121,6 @@ function isByteCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
-function validateOrigin(origin?: string): string | undefined {
-  const match = origin && /^https:\/\/([a-z0-9.-]+)(?::([1-9]\d{0,4}))?$/.exec(origin)
-  if (!match || match[0] !== origin) {
-    return
-  }
-  const [, domain, port] = match
-  if (domain.length <= 253 && /\.[a-z][a-z0-9-]*$/.test(domain)
-    && domain.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-    && (!port || (port !== '443' && Number(port) <= 65535))) {
-    return origin
-  }
-}
-
 function readFormFields(value: unknown): Readonly<Record<string, string>> | undefined {
   if (!isRecord(value)) {
     return
@@ -190,7 +178,7 @@ export function createWechatCommunityMediaStorage(
   { uploadOrigin, request, createMutation, now = Date.now, onProgress }: WechatCommunityMediaStorageOptions = {},
   host: WechatCommunityMediaUploadHost | undefined = typeof wx === 'undefined' ? undefined : wx,
 ): CommunityMediaStorage {
-  const origin = validateOrigin(uploadOrigin)
+  const origin = isCommunityHttpsOrigin(uploadOrigin) ? uploadOrigin : undefined
   const leases = new WeakMap<PendingLease, UploadAuthorization>()
   const receipts = new Map<string, UploadAuthorization>()
 

@@ -3,6 +3,7 @@ import type { CommunityMediaRequest } from '../../features/community-media/contr
 import type { CommunityImageReadPort, ImageReadScope } from '../../features/community-media/read.ts'
 import type { createWechatCloud } from './cloud.ts'
 import { isCommunityImageId } from '../../features/community-media/image-projection.ts'
+import { isCommunityHttpsOrigin } from './community-media-origin.ts'
 
 interface HostCallbacks {
   success: () => void
@@ -34,17 +35,6 @@ interface Options {
 }
 
 const concurrentDownloads = 4
-
-function isHttpsOrigin(origin: string | undefined): origin is string {
-  const match = origin && /^https:\/\/([a-z0-9.-]+)(?::([1-9]\d{0,4}))?$/.exec(origin)
-  if (!match || match[0] !== origin) {
-    return false
-  }
-  const [, host, port] = match
-  return host.length <= 253 && /\.[a-z][a-z0-9-]*$/.test(host)
-    && host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-    && (port === undefined || (port !== '443' && Number(port) <= 65535))
-}
 
 function isTemporaryPath(path: unknown): path is string {
   return typeof path === 'string' && path.trim() === path
@@ -113,7 +103,7 @@ export function createWechatCommunityImageReader(
       }
 
       async function start() {
-        if (!isHttpsOrigin(origin) || !host?.downloadFile || !host.getFileSystemManager) {
+        if (!isCommunityHttpsOrigin(origin) || !host?.downloadFile || !host.getFileSystemManager) {
           reject('unavailable')
           return
         }
