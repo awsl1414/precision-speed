@@ -6,6 +6,13 @@
 
 微信适配层以一个键保存整份成绩列表，新增和淘汰在同一次同步写入完成。存储端口的 `read()` 用 `undefined` 表示缺少快照。读取错误和不识别的快照形状保留原数据并向调用方报告失败。有效快照中的损坏条目会被跳过。存储保留成绩提供的 `nodeId`、`nodeLabel`、`methodId`，缺少这三项的旧记录仍可回看和删除。同一 ID 的重复保存保留已存成绩，同一时间的新成绩优先。容量淘汰只影响本机历史。
 
-排行交付时在 `runtime.ts` 装配 `HistoryPublicationPort`。其 `read(record)` 返回权威公开状态及适用的截止时间，`withdraw(id)` 负责登录校验与撤回，以拒绝表示取消或失败。用户确认后历史会重新查询公开状态。需要撤回时须使用「删除并撤回」的确认并等到云端操作成功，才写入本机删除。撤回成功后若本机写入失败，下次重试会重新查状态，按已撤回状态直接处理本机记录。游客版只有本机记录，公开、单独撤回和登录的页面操作随排行接入。
+历史详情从 `runtime.ts` 使用 `rankingPublication` 和 `historyPublication`。前者以共用微信会话和已签收节点登记创建排行客户端，当前登记为空。公开和撤回的确认可复用于测速结果。
+
+- `getSnapshot(record)` 提供当前公开状态、待核对标记、准入状态和公开字段预览。页面进入时可以刷新已有会话和公开状态。
+- 打开预览时调用 `createConfirmation(record, 'publish-score', { resultSaved })` 或 `createConfirmation(record, 'withdraw-score')`。用户明确确认后才调用该实例的 `confirm()`。
+- 订阅共用身份快照，将该实例的 `prompt(snapshot)` 交给 `IdentityLogin`，并将登录及取消事件转给同一实例。`confirm-again` 时继续展示原确认层，用户再次确认才提交。关闭确认层或卸载页面时调用 `dispose()`。
+- 删除按公开状态分流。已确认未公开、已撤回或已到期时，用户确认后调用 `speedHistory.deleteRecord(id, 'local')`。状态未知、账号不匹配或查询失败时，保留记录，使用 `historyPublication.createDeleteCheck(record)` 核对后再显示对应确认。
+- 仍公开时使用 `historyPublication.createDeleteConfirmation(record)`。用户确认撤回并删除后，`confirmDelete()` 先核对撤回或到期，再走本机删除检查。已核对的状态在本机写入前保存。写入失败时保留成绩和公开状态，可重试删除。
+- 公开状态和未决请求按云环境存于独立的本机存储项。请求结果未知时先查状态，重试相同请求时沿用确认输入和幂等参数。存储失败时当前运行仍保留已核对状态和待重试请求。
 
 历史删除确认复用 `ActionOverlay`。微信宿主将弹层移出页面渲染树时，弹层根节点从共用主题取得遮罩、面板和按钮的颜色变量。

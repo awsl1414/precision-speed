@@ -23,7 +23,11 @@ export type HistoryPublication
 export interface HistoryPublicationPort {
   readonly read: (record: SpeedHistoryRecord) => Promise<HistoryPublication>
   // 由排行接入方完成身份校验。用户取消或撤回未完成时须拒绝，历史据此保留本机成绩。
-  readonly withdraw: (id: string) => Promise<void>
+  readonly withdraw?: (id: string) => Promise<void>
+  readonly withDeletionStatus?: (
+    record: SpeedHistoryRecord,
+    apply: (current: HistoryPublication) => Promise<HistoryDeleteStatus>,
+  ) => Promise<HistoryDeleteStatus>
 }
 
 type HistoryRead<T>
@@ -196,11 +200,14 @@ export function createSpeedHistory(storage: SpeedHistoryStorage, publication?: H
   }
 
   async function deleteRecord(id: string, confirmation: HistoryDeleteConfirmation): Promise<HistoryDeleteStatus> {
-    if (!publication) {
-      return deleteLocalRecord(id)
-    }
     if (pendingDeletions.has(id)) {
       return 'busy'
+    }
+    if (confirmation !== 'local' && confirmation !== 'withdraw') {
+      return 'withdraw-confirmation-required'
+    }
+    if (!publication) {
+      return deleteLocalRecord(id)
     }
     const existing = getRecord(id)
     if (existing.status === 'read-failed') {
@@ -209,18 +216,17 @@ export function createSpeedHistory(storage: SpeedHistoryStorage, publication?: H
     if (!existing.value) {
       return 'not-found'
     }
-    pendingDeletions.add(id)
-    try {
-      const current = await getPublication(existing.value)
-      if (current.status === 'read-failed') {
-        return 'publication-read-failed'
-      }
-      if (current.value.status === 'published') {
+    const port = publication
+    async function apply(current: HistoryPublication): Promise<HistoryDeleteStatus> {
+      if (current.status === 'published') {
         if (confirmation !== 'withdraw') {
           return 'withdraw-confirmation-required'
         }
+        if (!port.withdraw) {
+          return 'withdraw-confirmation-required'
+        }
         try {
-          await publication.withdraw(id)
+          await port.withdraw(id)
         }
         catch {
           return 'withdraw-failed'
@@ -229,6 +235,15 @@ export function createSpeedHistory(storage: SpeedHistoryStorage, publication?: H
 
       // 等待查状态或撤回期间测速仍可写入，删除时重新读取以保留这些成绩。
       return deleteLocalRecord(id)
+    }
+
+    pendingDeletions.add(id)
+    try {
+      if (port.withDeletionStatus) {
+        return await port.withDeletionStatus(existing.value, apply)
+      }
+      const current = await getPublication(existing.value)
+      return current.status === 'ready' ? await apply(current.value) : 'publication-read-failed'
     }
     finally {
       pendingDeletions.delete(id)

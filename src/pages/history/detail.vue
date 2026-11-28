@@ -1,29 +1,43 @@
 <script setup lang="ts">
-import type { HistoryDeleteConfirmation, HistoryPublication, SpeedHistoryRecord } from '../../features/history/index'
+import type { HistoryDeleteStatus, SpeedHistoryRecord } from '../../features/history/index'
+import type { IdentityPrompt } from '../../features/identity/index'
+import type { PublicationConfirmationResult, RankingPublicationConfirmation } from '../../features/ranking/publication'
 import { computed, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
 import SpeedMetrics from '../../components/SpeedMetrics.vue'
-import HistoryDeleteSheet from '../../features/history/components/HistoryDeleteSheet.vue'
+import HistoryPublicationSheet from '../../features/history/components/HistoryPublicationSheet.vue'
 import HistoryStatus from '../../features/history/components/HistoryStatus.vue'
 import { formatHistoryMetrics, formatHistoryTime, historyNetworkLabels } from '../../features/history/format'
-import { speedHistory, speedUnitPreference } from '../../features/history/runtime'
-import { goBack } from '../../platform/wechat/navigation'
+import { historyPublication, rankingPublication, speedHistory, speedUnitPreference } from '../../features/history/runtime'
+import IdentityLogin from '../../features/identity/IdentityLogin.vue'
+import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
+import { goBack, selectTab } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
+
+type Sheet = 'publish' | 'withdraw' | 'delete-check' | 'delete-withdraw' | 'delete-local'
 
 const layout = ref(readWindowLayout())
 const unit = ref(speedUnitPreference.getUnit())
 const record = ref<SpeedHistoryRecord | null>(null)
 const readFailed = ref(false)
-const publication = ref<HistoryPublication | null>(null)
-const publicationFailed = ref(false)
-const confirmation = ref<HistoryDeleteConfirmation | null>(null)
-const deleting = ref(false)
+const statusFailed = ref(false)
+const snapshot = ref<ReturnType<typeof rankingPublication.getSnapshot> | null>(null)
+const sheet = ref<Sheet | null>(null)
+const prompt = ref<IdentityPrompt | null>(null)
+const busy = ref(false)
+const checking = ref(false)
 const deleted = ref(false)
-const deletionError = ref<'local' | 'publication' | 'withdraw' | null>(null)
+const feedback = ref('')
 
 let id = ''
 let revision = 0
 let unloaded = false
+let flow: RankingPublicationConfirmation | ReturnType<typeof historyPublication.createDeleteConfirmation> | undefined
+let expiryTimer: ReturnType<typeof setTimeout> | undefined
+
+const unsubscribe = cloudRuntime.identity.subscribe((state) => {
+  prompt.value = flow?.prompt(state) ?? null
+})
 
 const details = computed(() => {
   const score = record.value
@@ -37,55 +51,101 @@ const details = computed(() => {
 })
 
 const publicationLabel = computed(() => {
-  switch (publication.value?.status) {
-    case 'private': return '未公开'
+  if (snapshot.value?.unknown) {
+    return '待核对'
+  }
+  switch (snapshot.value?.publication.status) {
     case 'withdrawn': return '已撤回'
     case 'published': return '已公开'
-    case 'expired': return '已过期'
-    default: return publicationFailed.value ? '暂未读取' : '读取中'
+    case 'expired': return '公开已结束'
+    default: return checking.value ? '读取中' : statusFailed.value ? '暂未读取' : '未公开'
   }
 })
 
 const publicationNote = computed(() => {
-  const status = publication.value
-  if (status?.status === 'published') {
-    return `公开至 ${formatHistoryTime(status.expiresAt)}`
+  if (snapshot.value?.unknown) {
+    return '上次公开操作的结果待核对。'
   }
-  if (status?.status === 'expired') {
-    return `公开已于 ${formatHistoryTime(status.expiresAt)} 结束`
+  const state = snapshot.value?.publication
+  if (state?.status === 'published') {
+    return `公开至 ${formatHistoryTime(state.expiresAt)}`
   }
-  return ''
+  if (state?.status === 'expired') {
+    return `公开已于 ${formatHistoryTime(state.expiresAt)} 结束`
+  }
+  if (statusFailed.value) {
+    return '暂未查到排行公开状态，可重试查询。'
+  }
+  switch (snapshot.value?.eligibility) {
+    case 'invalid': return '这条记录仅供本机查看，无法对比或公开。'
+    case 'expired': return '测速已满 168 小时，无法公开。'
+    case 'invalid-time': return '测速完成时间无效，请检查设备时间。'
+    case 'not-configured': return '排行服务暂不可用。'
+    default: return ''
+  }
 })
 
-const deletionCopy = computed(() => {
-  if (deletionError.value === 'withdraw') {
-    return { title: '暂未撤回成绩', description: '保留了本机记录。请检查网络后重试。' }
+const publishable = computed(() => snapshot.value?.eligibility === 'ready' && snapshot.value.publication.status !== 'published')
+const deleteAction = computed(() => {
+  if (snapshot.value?.publication.status === 'published') {
+    return { sheet: 'delete-withdraw', label: '删除并撤回' } as const
   }
-  if (deletionError.value === 'publication') {
-    return { title: '暂未读取公开状态', description: '保留了本机记录。请重试查询后再删除。' }
+  if (snapshot.value?.unknown || statusFailed.value) {
+    return { sheet: 'delete-check', label: '核对后删除' } as const
   }
-  return { title: '暂未删除记录', description: '保留了本机记录。请重试删除。' }
+  return { sheet: 'delete-local', label: '删除记录' } as const
 })
+const sheetFeedback = computed(() => sheet.value === 'publish' && !publishable.value && !feedback.value
+  ? publicationNote.value || '公开状态已更新，请关闭确认后查看。'
+  : feedback.value)
+
+function syncPublication() {
+  clearTimeout(expiryTimer)
+  const current = record.value && rankingPublication.getSnapshot(record.value)
+  snapshot.value = current
+  if (current) {
+    const expires = current.expiresAtMs
+    if (expires && expires > current.asOfMs) {
+      expiryTimer = setTimeout(syncPublication, expires - current.asOfMs)
+    }
+  }
+}
+
+function closeSheet() {
+  flow?.dispose()
+  flow = undefined
+  sheet.value = null
+  feedback.value = ''
+}
 
 async function refresh() {
   const currentRevision = ++revision
-  publication.value = null
-  publicationFailed.value = false
   const found = id ? speedHistory.getRecord(id) : { status: 'ready', value: null } as const
   readFailed.value = found.status === 'read-failed'
   record.value = found.status === 'ready' ? found.value : null
-  if (!record.value) {
-    deletionError.value = null
-    confirmation.value = null
+  statusFailed.value = false
+  syncPublication()
+  const score = record.value
+  if (!score) {
+    checking.value = false
+    closeSheet()
     return
   }
 
-  const current = await speedHistory.getPublication(record.value)
+  checking.value = true
+  if (snapshot.value?.eligibility === 'ready' || snapshot.value?.publication.status === 'published'
+    || snapshot.value?.publication.status === 'withdrawn' || snapshot.value?.unknown) {
+    await cloudRuntime.identity.refreshSession()
+  }
   if (currentRevision !== revision) {
     return
   }
-  publicationFailed.value = current.status === 'read-failed'
-  publication.value = current.status === 'ready' ? current.value : null
+  const current = await speedHistory.getPublication(score)
+  if (currentRevision === revision) {
+    checking.value = false
+    statusFailed.value = current.status === 'read-failed'
+    syncPublication()
+  }
 }
 
 onLoad((options) => {
@@ -95,7 +155,7 @@ onLoad((options) => {
 onShow(() => {
   layout.value = readWindowLayout()
   unit.value = speedUnitPreference.getUnit()
-  if (!deleted.value && !deleting.value) {
+  if (!deleted.value && !busy.value) {
     void refresh()
   }
 })
@@ -107,6 +167,9 @@ onResize(() => {
 onUnload(() => {
   unloaded = true
   revision++
+  clearTimeout(expiryTimer)
+  flow?.dispose()
+  unsubscribe()
 })
 
 async function back() {
@@ -118,71 +181,181 @@ async function back() {
   }
 }
 
-function requestDelete() {
-  if (publication.value) {
-    deletionError.value = null
-    confirmation.value = publication.value.status === 'published' ? 'withdraw' : 'local'
+async function retest() {
+  try {
+    await selectTab('speed')
+  }
+  catch {
+    wx.showToast({ title: '暂无法前往测速，请重试', icon: 'none' })
   }
 }
 
-async function retryDelete() {
-  await refresh()
-  if (publicationFailed.value) {
-    deletionError.value = 'publication'
-  }
-  requestDelete()
-}
-
-function cancelDelete() {
-  confirmation.value = null
-}
-
-async function confirmDelete() {
-  const confirmed = confirmation.value
-  if (!confirmed || deleting.value) {
+function openSheet(next: Sheet) {
+  if (!record.value || busy.value) {
     return
   }
+  flow?.dispose()
+  const action = next === 'publish' ? 'publish-score' : next === 'withdraw' ? 'withdraw-score' : null
+  switch (next) {
+    case 'delete-check':
+      flow = historyPublication.createDeleteCheck(record.value)
+      break
+    case 'delete-withdraw':
+      flow = historyPublication.createDeleteConfirmation(record.value)
+      break
+    default:
+      flow = action ? rankingPublication.createConfirmation(record.value, action) : undefined
+  }
+  feedback.value = ''
+  sheet.value = next
+}
 
-  deleting.value = true
-  const outcome = await speedHistory.deleteRecord(id, confirmed)
-  if (unloaded) {
+function login() {
+  void flow?.login()
+}
+
+function cancelLogin() {
+  flow?.cancelLogin()
+}
+
+function handlePublicationResult(result: PublicationConfirmationResult): void {
+  switch (result.status) {
+    case 'complete':
+      closeSheet()
+      return
+    case 'cancelled':
+      return
+    case 'confirm-again':
+      feedback.value = '已核对当前状态，请再次确认操作。'
+      return
+    case 'expired':
+      feedback.value = '已到公开截止时间。'
+      return
+    case 'invalid':
+      feedback.value = '这条成绩无法公开，请重新测速。'
+      return
+    case 'not-configured':
+      feedback.value = '排行服务暂不可用，请稍后重试。'
+      return
+    case 'busy':
+      feedback.value = '已有操作正在处理，请稍后重试。'
+      return
+    case 'unknown':
+      feedback.value = '上次操作的结果待核对。请重试，系统会先查询公开状态。'
+      return
+    case 'failed': {
+      const messages = {
+        AUTH_REQUIRED: '登录已失效，请再次确认后登录。',
+        INVALID_SCORE: '这条成绩未通过公开校验，请重新测速。',
+        NOT_FOUND: '当前账号下暂未查到这条公开成绩。请用公开时的微信账号重试。',
+        SCORE_EXPIRED: '已到公开截止时间。',
+      } as Partial<Record<typeof result.error.code, string>>
+      feedback.value = messages[result.error.code] ?? '暂时无法完成操作，已保留本机记录。请重试。'
+    }
+  }
+}
+
+async function handleDeletion(result: HistoryDeleteStatus) {
+  switch (result) {
+    case 'deleted':
+      deleted.value = true
+      closeSheet()
+      await back()
+      return
+    case 'not-found':
+      closeSheet()
+      await refresh()
+      return
+    case 'withdraw-confirmation-required':
+      openSheet('delete-withdraw')
+      feedback.value = '记录仍处于公开期，请确认撤回并删除。'
+      return
+    case 'publication-read-failed':
+      statusFailed.value = true
+      openSheet('delete-check')
+      feedback.value = '暂未核对公开状态，已保留本机记录。请重试。'
+      return
+    case 'busy':
+      feedback.value = '已有操作正在处理，请稍后重试。'
+      return
+    default:
+      if (snapshot.value?.publication.status === 'withdrawn' || snapshot.value?.publication.status === 'expired') {
+        openSheet('delete-local')
+        feedback.value = '已核对公开状态。本机记录暂未删除，请重试。'
+        return
+      }
+      feedback.value = '本机记录暂未删除，请重试。'
+  }
+}
+
+async function confirm() {
+  const score = record.value
+  const current = sheet.value
+  if (!score || !current || busy.value) {
     return
   }
-  deleting.value = false
-
-  if (outcome === 'withdraw-confirmation-required') {
-    confirmation.value = 'withdraw'
+  const existing = speedHistory.getRecord(score.id)
+  if (existing.status === 'ready' && !existing.value) {
+    closeSheet()
     await refresh()
     return
   }
+  if (existing.status === 'read-failed' && current !== 'delete-withdraw') {
+    feedback.value = '暂未读取本机记录，请重试。'
+    return
+  }
+  busy.value = true
+  feedback.value = ''
+  let result: PublicationConfirmationResult | undefined
+  let deletion: HistoryDeleteStatus | undefined
+  try {
+    if (current === 'delete-local') {
+      deletion = await speedHistory.deleteRecord(score.id, 'local')
+    }
+    else if (flow) {
+      if ('confirmDelete' in flow) {
+        const outcome = await flow.confirmDelete()
+        result = outcome.result
+        deletion = outcome.deletion
+      }
+      else {
+        result = await flow.confirm()
+      }
+    }
+  }
+  finally {
+    busy.value = false
+  }
 
-  confirmation.value = null
-  switch (outcome) {
-    case 'deleted':
-      deleted.value = true
-      await back()
-      break
-    case 'not-found':
-      await refresh()
-      break
-    case 'withdraw-failed':
-      deletionError.value = 'withdraw'
-      break
-    case 'publication-read-failed':
-      deletionError.value = 'publication'
-      break
-    default:
-      deletionError.value = 'local'
+  if (unloaded) {
+    return
+  }
+  syncPublication()
+  if (deletion) {
+    await handleDeletion(deletion)
+  }
+  else if (current === 'delete-check' && result?.status === 'complete') {
+    statusFailed.value = false
+    openSheet(deleteAction.value.sheet)
+  }
+  else if (current === 'delete-withdraw' && result?.status === 'confirm-again'
+    && (snapshot.value?.publication.status === 'withdrawn' || snapshot.value?.publication.status === 'expired')) {
+    statusFailed.value = false
+    openSheet('delete-local')
+    feedback.value = '公开状态已更新，请再次确认删除。'
+  }
+  else if (result) {
+    handlePublicationResult(result)
   }
 }
 </script>
 
 <template>
   <view class="ps-theme history-detail">
-    <view class="history-detail__body" :aria-hidden="confirmation !== null">
+    <view class="history-detail__body" :aria-hidden="sheet !== null">
       <AppHeader title="记录详情" :layout="layout" show-back @back="back">
         <template #subtitle>
-          <text v-if="details && !deletionError && !deleted" class="history-detail__subtitle">
+          <text v-if="details && !deleted" class="history-detail__subtitle">
             {{ details.subtitle }}
           </text>
         </template>
@@ -197,15 +370,6 @@ async function confirmDelete() {
               description="这条记录已从本机测速历史中移除。"
               action="返回"
               @action="back"
-            />
-          </view>
-          <view v-else-if="deletionError" class="history-detail__status">
-            <HistoryStatus
-              kind="error"
-              :title="deletionCopy.title"
-              :description="deletionCopy.description"
-              action="重试删除"
-              @action="retryDelete"
             />
           </view>
           <view v-else-if="readFailed" class="history-detail__status">
@@ -231,18 +395,42 @@ async function confirmDelete() {
             </view>
             <text v-if="publicationNote" class="history-detail__publication-note">{{ publicationNote }}</text>
             <button
-              v-if="publicationFailed"
+              v-if="statusFailed || snapshot?.unknown"
               class="history-detail__action"
+              :disabled="checking"
               @tap="refresh"
             >
               重试查询
             </button>
             <button
-              class="history-detail__action history-detail__action--danger"
-              :disabled="!publication"
-              @tap="requestDelete"
+              v-if="snapshot?.publication.status === 'published'"
+              class="history-detail__action"
+              :disabled="checking"
+              @tap="openSheet('withdraw')"
             >
-              删除记录
+              撤回公开成绩
+            </button>
+            <button
+              v-else-if="publishable"
+              class="history-detail__action"
+              :disabled="checking"
+              @tap="openSheet('publish')"
+            >
+              {{ snapshot?.unknown ? '重试公开' : '公开成绩' }}
+            </button>
+            <button
+              v-else-if="!snapshot?.unknown && !statusFailed && (snapshot?.eligibility === 'invalid' || snapshot?.eligibility === 'expired' || snapshot?.eligibility === 'invalid-time')"
+              class="history-detail__action"
+              @tap="retest"
+            >
+              去测速
+            </button>
+            <button
+              class="history-detail__action history-detail__action--danger"
+              :disabled="checking"
+              @tap="openSheet(deleteAction.sheet)"
+            >
+              {{ deleteAction.label }}
             </button>
           </view>
           <view v-else class="history-detail__status">
@@ -258,14 +446,20 @@ async function confirmDelete() {
       </scroll-view>
     </view>
 
-    <HistoryDeleteSheet
-      v-if="confirmation"
-      :confirmation="confirmation"
+    <HistoryPublicationSheet
+      v-if="sheet"
+      :action="sheet"
+      :preview="snapshot?.preview ?? null"
+      :unit="unit"
       :bottom-inset="layout.bottomInset"
-      :busy="deleting"
-      @close="cancelDelete"
-      @confirm="confirmDelete"
+      :busy="busy"
+      :covered="prompt !== null"
+      :feedback="sheetFeedback"
+      :can-publish="publishable"
+      @close="closeSheet"
+      @confirm="confirm"
     />
+    <IdentityLogin v-if="prompt" :prompt="prompt" @login="login" @cancel="cancelLogin" />
   </view>
 </template>
 
