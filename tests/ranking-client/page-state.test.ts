@@ -4,6 +4,9 @@ import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 排行客户端与领域契约可用同一个 Node 内置运行器验证。
 import { test as it } from 'node:test'
 import { createRankingPageState, nextDownloadTarget, RANKING_WINDOW_MS } from '../../src/features/ranking/index.ts'
+import { formatRankingMetrics, formatRankingTime, toResultComparison } from '../../src/features/ranking/presentation.ts'
+import { rankingScoreCatalog, registerRankingScoreCatalog } from '../../src/features/ranking/ranking-services.ts'
+import { createRankingRuntime } from '../../src/features/ranking/view-state.ts'
 import { catalog, comparison, historyRecord, item, NOW, page, RECORD_ID, ROUND_ID, scoreReport, SECOND_ID, setupClient, TOKEN } from './fixture.ts'
 
 const THIRD_ID = 'c'.repeat(64)
@@ -293,4 +296,96 @@ it('订阅中的公开项与对比到期时一起消失', async () => {
   assert.equal(snapshots.at(-1)?.comparison.status, 'empty')
   unsubscribe()
   assert.equal(onExpiry, undefined)
+})
+
+it('结果对比只查询当前成功轮次，独立于本机历史和会话', async () => {
+  const { client, pending, take } = setupClient()
+  let record = historyRecord()
+  const runtime = createRankingRuntime({
+    client,
+    catalog,
+    history: { list: () => ({ status: 'read-failed' }) },
+    readSessionToken: () => TOKEN,
+  })
+  const result = runtime.createResultState(() => record)
+
+  const request = result.refreshComparison()
+  const first = take()
+  assert.equal(first.request.op, 'ranking.compare')
+  assert.equal(first.request.sessionToken, undefined)
+  assert.equal(toResultComparison(result.getSnapshot().comparison, ROUND_ID)?.status, 'loading')
+
+  record = historyRecord({ id: 'AQECAwQFBgcICQoLDA0ODw' })
+  const next = result.refreshComparison()
+  take().fail('UNAVAILABLE', true)
+  await next
+  first.succeed(comparison())
+  await request
+  assert.equal(toResultComparison(result.getSnapshot().comparison, ROUND_ID), undefined)
+  assert.deepEqual(toResultComparison(result.getSnapshot().comparison, record.id), { status: 'failed', canRetry: true })
+
+  const retry = result.refreshComparison()
+  take().succeed(comparison({
+    sampleCount: 19,
+    downloadPercentile: null,
+    uploadPercentile: null,
+  }))
+  await retry
+  assert.deepEqual(toResultComparison(result.getSnapshot().comparison, record.id), {
+    status: 'insufficient',
+    sampleCount: 19,
+    queriedAt: NOW,
+  })
+
+  const refreshed = result.refreshComparison()
+  take().succeed(comparison())
+  await refreshed
+  assert.deepEqual(toResultComparison(result.getSnapshot().comparison, record.id), {
+    status: 'ready',
+    sampleCount: 20,
+    queriedAt: NOW,
+    downloadPercentile: 70,
+    uploadPercentile: 50,
+  })
+  assert.equal(pending(), 0)
+  assert.equal(runtime.page.getSnapshot().comparison.status, 'idle')
+})
+
+it('缺少已签收的登记时保留本机成绩，满 168 小时退出对比', async () => {
+  const { client, setNow, pending, take } = setupClient()
+  const record = historyRecord()
+  const history = { list: () => ({ status: 'ready' as const, value: [record] }) }
+  const runtime = createRankingRuntime({ client, history, catalog: rankingScoreCatalog })
+  const result = runtime.createResultState(() => record)
+  await result.refreshComparison()
+  assert.equal(result.getSnapshot().comparison.status, 'empty')
+  assert.equal(runtime.resultEligibility(record), 'unavailable')
+  assert.equal(runtime.getOwnershipActions(), undefined)
+  assert.equal(pending(), 0)
+
+  registerRankingScoreCatalog({
+    getCombination(pair) {
+      const combination = catalog.getCombination(pair)
+      return combination && { ...combination, nodeLabel: '测试登记节点' }
+    },
+  })
+  const lookup = result.refreshComparison()
+  take().succeed(comparison())
+  await lookup
+  assert.equal(runtime.resultEligibility(record), 'eligible')
+  setNow(record.completedAt + RANKING_WINDOW_MS)
+  assert.equal(result.getSnapshot().comparison.status, 'empty')
+  assert.equal(runtime.resultEligibility(record), 'expired')
+})
+
+it('公开列表按查看者单位和日历边界格式化', () => {
+  const time = (year: number, month: number, day: number) => new Date(year, month - 1, day, 8, 5).getTime()
+  const viewingTime = time(2027, 1, 2)
+  assert.equal(formatRankingTime(time(2027, 1, 2), viewingTime), '今天 08:05')
+  assert.equal(formatRankingTime(time(2027, 1, 1), viewingTime), '昨天 08:05')
+  assert.equal(formatRankingTime(time(2026, 12, 31), viewingTime), '2026 年 12 月 31 日 08:05')
+  assert.equal(formatRankingTime(time(2027, 1, 1), time(2027, 1, 3)), '1 月 1 日 08:05')
+  assert.equal(formatRankingMetrics(item(), 'Mbps').download.value, '42 Mbps')
+  assert.equal(formatRankingMetrics(item(), 'MB/s').download.value, '5.25 MB/s')
+  assert.equal(formatRankingMetrics(item(), 'MB/s').latency.value, '30 ms')
 })

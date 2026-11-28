@@ -5,6 +5,8 @@ import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
 import { speedUnitPreference } from '../../features/history/runtime'
 import { formatNetworkSummary, initialNetworkDetails } from '../../features/network-info'
+import { toResultComparison } from '../../features/ranking/presentation.ts'
+import { rankingRuntime } from '../../features/ranking/ranking-runtime.ts'
 import SpeedTestCard from '../../features/speed-test/ui/SpeedTestCard.vue'
 import { openPage, syncTabBar } from '../../platform/wechat/navigation'
 import { networkInformation } from '../../platform/wechat/network'
@@ -19,6 +21,36 @@ const home = shallowRef(speedTestHome.getSnapshot())
 const network = shallowRef(initialNetworkDetails.summary)
 const unit = ref(speedUnitPreference.getUnit())
 const unitPickerOpen = ref(false)
+const result = computed(() => home.value.state.status === 'succeeded' ? home.value.state.result : undefined)
+const resultRanking = rankingRuntime.createResultState(() => result.value)
+const resultComparison = shallowRef(resultRanking.getSnapshot().comparison)
+const rankingOwnership = shallowRef(rankingRuntime.getOwnershipActions())
+let comparedRound: string | undefined
+let openingPreview = false
+
+const comparisonEligibility = computed(() => {
+  const state = resultComparison.value
+  const record = result.value
+  if (!record) {
+    return undefined
+  }
+  if (state.status === 'empty' || state.status === 'idle') {
+    return rankingRuntime.resultEligibility(record)
+  }
+  return 'eligible'
+})
+const resultFeedback = computed(() => {
+  const record = result.value
+  if (!record) {
+    return undefined
+  }
+  return {
+    ...home.value.resultFeedback,
+    roundId: record.id,
+    comparison: toResultComparison(resultComparison.value, record.id),
+    canOpenPublicPreview: comparisonEligibility.value === 'eligible' && rankingOwnership.value?.canOpenResultPreview(record) === true,
+  }
+})
 let stopUpdates: (() => void) | undefined
 let navigating = false
 
@@ -37,24 +69,66 @@ function disconnectPage() {
   unitPickerOpen.value = false
 }
 
+function compareNewResult() {
+  const round = result.value?.id
+  if (round !== comparedRound) {
+    comparedRound = round
+    void resultRanking.refreshComparison()
+  }
+}
+
 onShow(() => {
   disconnectPage()
   layout.value = readWindowLayout()
   syncTabBar()
   home.value = speedTestHome.getSnapshot()
   unit.value = speedUnitPreference.getUnit()
-  const stopHome = speedTestHome.subscribe(snapshot => home.value = snapshot)
+  const stopRanking = resultRanking.subscribe(snapshot => resultComparison.value = snapshot.comparison)
+  const stopOwnership = rankingRuntime.subscribeOwnership(actions => rankingOwnership.value = actions)
+  rankingOwnership.value = rankingRuntime.getOwnershipActions()
+  const stopHome = speedTestHome.subscribe((snapshot) => {
+    home.value = snapshot
+    compareNewResult()
+  })
+  compareNewResult()
   const stopNetwork = networkInformation.subscribeSummary(snapshot => network.value = snapshot)
   const stopUnit = speedUnitPreference.subscribe(() => unit.value = speedUnitPreference.getUnit())
   stopUpdates = () => {
     stopHome()
     stopNetwork()
     stopUnit()
+    stopRanking()
+    stopOwnership()
   }
 })
 onHide(disconnectPage)
 onUnload(disconnectPage)
 onResize(() => layout.value = readWindowLayout())
+
+function retryComparison(roundId: string) {
+  if (result.value?.id === roundId && !unitPickerOpen.value) {
+    void resultRanking.refreshComparison()
+  }
+}
+
+async function openPublicPreview(roundId: string) {
+  const record = result.value
+  const ownership = rankingOwnership.value
+  if (!ownership || record?.id !== roundId || unitPickerOpen.value || openingPreview
+    || rankingRuntime.resultEligibility(record) !== 'eligible' || !ownership.canOpenResultPreview(record)) {
+    return
+  }
+  openingPreview = true
+  try {
+    await ownership.openResultPreview(record)
+  }
+  catch {
+    wx.showToast({ title: '暂无法打开公开预览，请重试', icon: 'none' })
+  }
+  finally {
+    openingPreview = false
+  }
+}
 
 function start() {
   if (!unitPickerOpen.value) {
@@ -112,12 +186,27 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
             :state="home.state"
             :unit="unit"
             :connection-type="connectionType"
-            :result-feedback="home.resultFeedback"
+            :result-feedback="resultFeedback"
+            @retry-comparison="retryComparison"
+            @open-public-preview="openPublicPreview"
             @start="start"
             @cancel="cancel"
             @retest="start"
             @open-unit-picker="setUnitPicker(true)"
           />
+
+          <text v-if="comparisonEligibility === 'unavailable'" class="speed-home__comparison-note">
+            本次成绩无法对比或公开，可重新测速。
+          </text>
+          <text v-else-if="comparisonEligibility === 'expired'" class="speed-home__comparison-note">
+            本次成绩已过 7 天，可重新测速后对比。
+          </text>
+          <text
+            v-else-if="resultFeedback?.comparison?.status === 'ready' || resultFeedback?.comparison?.status === 'insufficient'"
+            class="speed-home__comparison-note"
+          >
+            百分比基于同节点、同口径的近 7 天用户分享成绩，仅供参考。
+          </text>
 
           <view class="speed-home__network">
             <button
@@ -211,6 +300,15 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
 
 .speed-home__content {
   padding: 10px var(--ps-page-gutter) 12px;
+}
+
+.speed-home__comparison-note {
+  display: block;
+  padding: 0 2px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ps-color-muted);
 }
 
 .speed-home__network {
