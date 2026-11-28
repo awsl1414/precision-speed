@@ -2,8 +2,7 @@ import type { CloudPageV1, CloudRequestV1 } from '../../../shared/cloud/index.ts
 import type { createWechatCloud } from '../../platform/wechat/cloud.ts'
 import type { PostSummary } from '../community/contracts.ts'
 import type { ExistingTopicSelection } from './draft-topics.ts'
-import { validateTopicName } from '../../../shared/community/topic-name.ts'
-import { CommunityReadError } from '../community/index.ts'
+import { CommunityReadError, hasFields, hasPostSummaryData, hasPostSummaryTopics, isInteger, isText, isTimestamp, isTopicId, isTopicName, postSummaryFields } from '../community/index.ts'
 
 export interface PublicTopic extends ExistingTopicSelection {
   publicPostCount: number
@@ -14,9 +13,7 @@ export interface TopicSearchResult {
   exactTopicId?: string
 }
 
-export interface TopicPostSummary extends Omit<PostSummary, 'topics' | 'moreTopics' | 'imageCount'> {
-  topics: readonly ExistingTopicSelection[]
-  moreTopics: number | false
+export interface TopicPostSummary extends Omit<PostSummary, 'imageCount'> {
   imageCount: number
   coverImageId?: string
 }
@@ -36,61 +33,19 @@ export interface TopicSearchInput {
   limit?: number
 }
 
-const summaryFields = ['postId', 'category', 'title', 'excerpt', 'nickname', 'publishedAtMs', 'replyCount', 'topics', 'moreTopics', 'imageCount']
-
-function hasFields(value: unknown, required: string[], optional: string[] = []): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false
-  }
-  const keys = Object.keys(value)
-  return required.every(key => keys.includes(key)) && keys.every(key => required.includes(key) || optional.includes(key))
-}
-
-export function isTopicId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.trim() === value
-}
-
-function isText(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0
-}
-
-function isCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
-
-function isTimestamp(value: unknown): value is number {
-  return isCount(value) && value <= 8_640_000_000_000_000
-}
-
-function isTopicName(value: unknown): value is string {
-  if (typeof value !== 'string') {
-    return false
-  }
-  const name = validateTopicName(value)
-  return name.ok && name.displayName === value
-}
-
-function isTopicRef(value: unknown): value is ExistingTopicSelection {
-  return hasFields(value, ['topicId', 'name']) && isTopicId(value.topicId) && isTopicName(value.name)
-}
+const summaryFields = [...postSummaryFields, 'topics', 'moreTopics', 'imageCount']
 
 function isPublicTopic(value: unknown): value is PublicTopic {
   return hasFields(value, ['topicId', 'name', 'publicPostCount'])
-    && isTopicId(value.topicId) && isTopicName(value.name) && isCount(value.publicPostCount)
+    && isTopicId(value.topicId) && isTopicName(value.name) && isInteger(value.publicPostCount)
 }
 
 function isTopicPost(value: unknown): value is TopicPostSummary {
   return hasFields(value, summaryFields, ['coverImageId', 'mine'])
-    && isText(value.postId)
-    && (value.category === 'networkExperience' || value.category === 'broadbandPlan')
-    && isText(value.title) && isText(value.excerpt) && isText(value.nickname)
-    && isTimestamp(value.publishedAtMs) && isCount(value.replyCount)
-    && Array.isArray(value.topics) && value.topics.length <= 2 && Array.from(value.topics).every(isTopicRef)
-    && new Set(value.topics.map(topic => topic.topicId)).size === value.topics.length
-    && (value.moreTopics === false || (isCount(value.moreTopics) && value.moreTopics <= (value.topics.length === 2 ? 3 : 0)))
-    && isCount(value.imageCount) && value.imageCount <= 9
+    && hasPostSummaryData(value)
+    && hasPostSummaryTopics(value.topics, value.moreTopics)
+    && isInteger(value.imageCount) && value.imageCount <= 9
     && (!('coverImageId' in value) || (value.imageCount > 0 && isText(value.coverImageId)))
-    && (!('mine' in value) || value.mine === true)
 }
 
 function isTopicPage(value: unknown, topicId: string, limit: number): value is TopicPostPage {

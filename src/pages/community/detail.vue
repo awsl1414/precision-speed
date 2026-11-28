@@ -7,6 +7,8 @@ import { computed, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
 import BottomActionBar from '../../components/BottomActionBar.vue'
+import CommunityTopicTags from '../../features/community-hashtags/CommunityTopicTags.vue'
+import { openCommunityTopic } from '../../features/community-hashtags/public-runtime'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
 import { categoryLabels, describeReadError, formatCommunityTime, isMissingPost } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
@@ -48,6 +50,7 @@ const prompt = ref<IdentityPrompt | null>(null)
 const reportTarget = ref<ReportTarget | null>(null)
 
 const canDeletePost = computed(() => ownershipAvailable.value && post.value?.mine === true)
+const contentStyle = computed(() => ({ paddingBottom: `${layout.value.bottomInset + (post.value ? 110 : 24)}px` }))
 const deleteTitle = computed(() => deleteKind.value === 'post' ? '删除帖子？' : '删除回复？')
 const deleteDescription = computed(() => deleteKind.value === 'post'
   ? '删除后，帖子与所属回复将从社区移除。'
@@ -364,6 +367,15 @@ async function back() {
     wx.showToast({ title: '暂无法返回社区，请重试', icon: 'none' })
   }
 }
+
+async function openTopic(topicId: string) {
+  try {
+    await openCommunityTopic(topicId)
+  }
+  catch {
+    wx.showToast({ title: '暂无法打开话题，请重试', icon: 'none' })
+  }
+}
 </script>
 
 <template>
@@ -373,7 +385,7 @@ async function back() {
     <scroll-view class="community-page__scroll" scroll-y @scrolltolower="reachBottom">
       <view
         class="community-page__content community-detail"
-        :style="{ paddingBottom: `${layout.bottomInset + (post ? 110 : 24)}px` }"
+        :style="contentStyle"
       >
         <CommunityStatus v-if="postStatus === 'loading'" title="正在加载帖子…" />
         <CommunityStatus
@@ -402,6 +414,7 @@ async function back() {
             </view>
           </view>
           <text class="community-detail__body">{{ post.body }}</text>
+          <CommunityTopicTags :topics="post.topics" @select="openTopic" />
 
           <text class="community-detail__reply-count">回复 · {{ post.replyCount }}</text>
           <CommunityStatus

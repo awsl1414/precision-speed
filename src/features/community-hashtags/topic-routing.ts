@@ -1,6 +1,6 @@
 import type { ExistingTopicSelection } from './draft-topics.ts'
 import type { createCommunityTopicClient } from './public-client.ts'
-import { isTopicId } from './public-client.ts'
+import { isTopicId } from '../community/index.ts'
 
 export function topicIdFromRoute(options?: { topicId?: unknown }): string | undefined {
   return isTopicId(options?.topicId) ? options.topicId : undefined

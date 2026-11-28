@@ -6,8 +6,10 @@ import AppHeader from '../../components/AppHeader.vue'
 import { getAdvertisingPlacement } from '../../features/advertising/index'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
+import CommunityPostCard from '../../features/community-hashtags/CommunityPostCard.vue'
+import { openCommunityTopic } from '../../features/community-hashtags/public-runtime'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
-import { categoryLabels, describeReadError, formatCommunityTime } from '../../features/community/index'
+import { categoryLabels, describeReadError } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
 import { community } from '../../features/community/runtime'
@@ -49,8 +51,11 @@ const {
 
 const { count: adAfter } = getAdvertisingPlacement('community')
 const postGroups = computed(() => adEnabled
-  ? [feed.value.items.slice(0, adAfter), feed.value.items.slice(adAfter)]
-  : [feed.value.items])
+  ? [
+      { key: 'before-ad', posts: feed.value.items.slice(0, adAfter), followedByAd: true },
+      { key: 'after-ad', posts: feed.value.items.slice(adAfter), followedByAd: false },
+    ]
+  : [{ key: 'posts', posts: feed.value.items, followedByAd: false }])
 const adContentReady = computed(() => feed.value.status !== 'loading' && feed.value.status !== 'refreshing' && feed.value.status !== 'first-error')
 
 const pager = createCommunityPager(
@@ -103,6 +108,15 @@ async function openPost(postId: string) {
   }
   catch {
     wx.showToast({ title: '暂无法打开帖子，请重试', icon: 'none' })
+  }
+}
+
+async function openTopic(topicId: string) {
+  try {
+    await runOperation(() => openCommunityTopic(topicId))
+  }
+  catch {
+    wx.showToast({ title: '暂无法打开话题，请重试', icon: 'none' })
   }
 }
 
@@ -183,24 +197,16 @@ async function openMine() {
           @action="compose"
         />
 
-        <template v-for="(posts, group) in postGroups" :key="group">
-          <button
-            v-for="post in posts"
+        <template v-for="group in postGroups" :key="group.key">
+          <CommunityPostCard
+            v-for="post in group.posts"
             :key="post.postId"
-            class="community-post"
-            hover-class="community-post--pressed"
-            @tap="openPost(post.postId)"
-          >
-            <text class="community-post__category">{{ categoryLabels[post.category] }}</text>
-            <text class="community-post__title">{{ post.title }}</text>
-            <text class="community-post__excerpt">{{ post.excerpt }}</text>
-            <view class="community-post__meta">
-              <text class="community-post__author">{{ post.nickname }} · {{ formatCommunityTime(post.publishedAtMs) }}</text>
-              <text class="community-post__replies">{{ post.replyCount === 0 ? '暂无回复' : `${post.replyCount} 条回复` }}</text>
-            </view>
-          </button>
+            :post="post"
+            @open="openPost"
+            @topic="openTopic"
+          />
           <InlineAd
-            v-if="adEnabled && group === 0"
+            v-if="group.followedByAd"
             page="community"
             :ad-unit-ids="adUnitIds"
             :content-ready="adContentReady"
@@ -299,72 +305,5 @@ async function openMine() {
 
 .community-list {
   padding-bottom: 12px;
-}
-
-.community-post {
-  box-sizing: border-box;
-  display: block;
-  width: 100%;
-  padding: 22px 0 13px;
-  margin: 0;
-  font-weight: 400;
-  line-height: 22px;
-  color: var(--ps-color-text);
-  text-align: left;
-  background: transparent;
-  border-bottom: 1px solid var(--ps-color-line);
-  border-radius: 0;
-}
-
-.community-post::after {
-  border: 0;
-}
-
-.community-post--pressed {
-  background: var(--ps-color-accent-soft);
-}
-
-.community-post__category,
-.community-post__title,
-.community-post__excerpt {
-  display: block;
-  overflow-wrap: anywhere;
-}
-
-.community-post__category,
-.community-post__meta {
-  font-size: 12px;
-  line-height: 19px;
-  color: var(--ps-color-muted);
-}
-
-.community-post__title {
-  margin-top: 5px;
-  font-size: 17px;
-  font-weight: 700;
-  line-height: 25px;
-}
-
-.community-post__excerpt {
-  margin-top: 5px;
-  font-size: 13px;
-  color: var(--ps-color-muted);
-}
-
-.community-post__meta {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  justify-content: space-between;
-  margin-top: 18px;
-}
-
-.community-post__author {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.community-post__replies {
-  flex: none;
 }
 </style>

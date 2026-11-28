@@ -1,6 +1,8 @@
 import type { CloudErrorCode, CloudPageV1, CloudRequestV1 } from '../../../shared/cloud/index.ts'
+import type { TopicReference } from '../../../shared/cloud/topics.ts'
 import type { createWechatCloud } from '../../platform/wechat/cloud.ts'
 import type { CommunityCategory, CommunityClient, PostDetail, PostSummary, ReplyItem } from './contracts.ts'
+import { validateTopicName } from '../../../shared/community/topic-name.ts'
 import { WechatCloudError } from '../../platform/wechat/cloud.ts'
 
 export type { CommunityCategory, CommunityClient, PostDetail, PostSummary, ReplyItem } from './contracts.ts'
@@ -14,7 +16,12 @@ export class CommunityReadError extends Error {
   }
 }
 
-const summaryFields = ['postId', 'category', 'title', 'excerpt', 'nickname', 'publishedAtMs', 'replyCount', 'topics', 'moreTopics', 'imageCount']
+export const postSummaryFields = ['postId', 'category', 'title', 'excerpt', 'nickname', 'publishedAtMs', 'replyCount']
+const optionalTextPostFields = ['mine', 'topics', 'moreTopics', 'imageCount']
+
+type LegacyPostFields = 'topics' | 'moreTopics' | 'imageCount'
+type SummaryPayload = Omit<PostSummary, LegacyPostFields> & Partial<Pick<PostSummary, LegacyPostFields>>
+type DetailPayload = SummaryPayload & Pick<PostDetail, 'body' | 'revision'> & Partial<Pick<PostDetail, 'imageIds'>>
 
 export function hasFields(value: unknown, required: string[], optional: string[] = []): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -41,10 +48,10 @@ function isEmptyArray(value: unknown): value is readonly [] {
 }
 
 function hasOwnership(value: Record<string, unknown>): boolean {
-  return !Object.keys(value).includes('mine') || value.mine === true
+  return !('mine' in value) || value.mine === true
 }
 
-function hasSummaryData(value: Record<string, unknown>): boolean {
+export function hasPostSummaryData(value: Record<string, unknown>): boolean {
   return isText(value.postId)
     && (value.category === 'networkExperience' || value.category === 'broadbandPlan')
     && isText(value.title)
@@ -52,22 +59,61 @@ function hasSummaryData(value: Record<string, unknown>): boolean {
     && isText(value.nickname)
     && isTimestamp(value.publishedAtMs)
     && isInteger(value.replyCount)
-    && isEmptyArray(value.topics)
-    && value.moreTopics === false
-    && value.imageCount === 0
     && hasOwnership(value)
 }
 
-function isSummary(value: unknown): value is PostSummary {
-  return hasFields(value, summaryFields, ['mine']) && hasSummaryData(value)
+export function isTopicId(value: unknown): value is string {
+  return isText(value) && value.trim() === value
 }
 
-function isDetail(value: unknown): value is PostDetail {
-  return hasFields(value, [...summaryFields, 'body', 'imageIds', 'revision'], ['mine'])
-    && hasSummaryData(value)
+export function isTopicName(value: unknown): value is string {
+  if (typeof value !== 'string') {
+    return false
+  }
+  const name = validateTopicName(value)
+  return name.ok && name.displayName === value
+}
+
+function isPostTopic(value: unknown): value is TopicReference {
+  return hasFields(value, ['topicId', 'name']) && isTopicId(value.topicId) && isTopicName(value.name)
+}
+
+function isPostTopics(value: unknown, limit: number): value is readonly TopicReference[] {
+  if (!Array.isArray(value) || value.length > limit) {
+    return false
+  }
+  const topics = Array.from(value)
+  return topics.every(isPostTopic) && new Set(topics.map(topic => topic.topicId)).size === topics.length
+}
+
+export function hasPostSummaryTopics(topics: unknown, moreTopics: unknown): boolean {
+  return isPostTopics(topics, 2)
+    && (moreTopics === false || (isInteger(moreTopics) && moreTopics <= (topics.length === 2 ? 3 : 0)))
+}
+
+function isSummary(value: unknown): value is SummaryPayload {
+  if (!hasFields(value, postSummaryFields, optionalTextPostFields)) {
+    return false
+  }
+  const { topics = [], moreTopics = false, imageCount = 0 } = value
+  return hasPostSummaryData(value) && imageCount === 0 && hasPostSummaryTopics(topics, moreTopics)
+}
+
+function isDetail(value: unknown): value is DetailPayload {
+  if (!hasFields(value, [...postSummaryFields, 'body', 'revision'], [...optionalTextPostFields, 'imageIds'])) {
+    return false
+  }
+  const { topics = [], moreTopics = false, imageCount = 0, imageIds = [] } = value
+  return hasPostSummaryData(value)
+    && isPostTopics(topics, 5)
+    && (moreTopics === false || moreTopics === 0 || (topics.length > 2 && moreTopics === topics.length - 2))
     && isText(value.body)
-    && isEmptyArray(value.imageIds)
+    && imageCount === 0 && isEmptyArray(imageIds)
     && isInteger(value.revision) && value.revision > 0
+}
+
+function withPostDefaults<Post extends SummaryPayload>(post: Post): Post & PostSummary {
+  return { ...post, topics: post.topics ?? [], moreTopics: post.moreTopics ?? false, imageCount: 0 }
 }
 
 export function isReply(value: unknown): value is ReplyItem {
@@ -108,19 +154,21 @@ export function createCommunityClient(call: ReturnType<typeof createWechatCloud>
   }
 
   return {
-    list({ category, cursor, limit } = {}) {
+    async list({ category, cursor, limit } = {}) {
       const input = {
         ...(category === undefined ? {} : { category }),
         ...(cursor === undefined ? {} : { cursor }),
         ...(limit === undefined ? {} : { limit }),
       }
-      return read('community.list', input, (value): value is CloudPageV1<PostSummary> => {
+      const page = await read('community.list', input, (value): value is CloudPageV1<SummaryPayload> => {
         return isPage(value, isSummary, limit ?? 20)
           && (category === undefined || value.items.every(item => item.category === category))
       })
+      return { ...page, items: page.items.map(withPostDefaults) }
     },
-    post({ postId }, sessionToken) {
-      return read('community.post', { postId }, (value): value is PostDetail => isDetail(value) && value.postId === postId, sessionToken)
+    async post({ postId }, sessionToken) {
+      const post = await read('community.post', { postId }, (value): value is DetailPayload => isDetail(value) && value.postId === postId, sessionToken)
+      return { ...withPostDefaults(post), imageIds: post.imageIds ?? [] }
     },
     replies({ postId, cursor, limit }, sessionToken) {
       const input = {

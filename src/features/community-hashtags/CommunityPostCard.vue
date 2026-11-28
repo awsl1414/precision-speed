@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { TopicPostSummary } from './public-client'
+import { computed } from 'wevu'
 import { categoryLabels, formatCommunityTime } from '../community/index'
 import CommunityTopicTags from './CommunityTopicTags.vue'
 
-defineProps<{
+const props = defineProps<{
   post: TopicPostSummary
   coverUrl?: string
 }>()
@@ -12,6 +13,9 @@ const emit = defineEmits<{
   open: [postId: string]
   topic: [topicId: string]
 }>()
+
+const publishedAt = computed(() => formatCommunityTime(props.post.publishedAtMs))
+const replyLabel = computed(() => props.post.replyCount === 0 ? '暂无回复' : `${props.post.replyCount} 条回复`)
 </script>
 
 <template>
@@ -33,8 +37,8 @@ const emit = defineEmits<{
         </view>
       </view>
       <view class="community-post-card__meta">
-        <text class="community-post-card__author">{{ post.nickname }} · {{ formatCommunityTime(post.publishedAtMs) }}</text>
-        <text class="community-post-card__replies">{{ post.replyCount === 0 ? '暂无回复' : `${post.replyCount} 条回复` }}</text>
+        <text class="community-post-card__author">{{ post.nickname }} · {{ publishedAt }}</text>
+        <text class="community-post-card__replies">{{ replyLabel }}</text>
       </view>
     </button>
     <CommunityTopicTags :topics="post.topics" :more-topics="post.moreTopics" @select="emit('topic', $event)" />

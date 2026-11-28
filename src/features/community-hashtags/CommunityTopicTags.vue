@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import type { ExistingTopicSelection } from './draft-topics'
+import type { TopicReference } from '../../../shared/cloud/topics'
+import { computed } from 'wevu'
 
-defineProps<{
-  topics: readonly ExistingTopicSelection[]
+const props = defineProps<{
+  topics: readonly TopicReference[]
   moreTopics?: number | false
 }>()
 
 const emit = defineEmits<{
   select: [topicId: string]
 }>()
+
+const overflowLabel = computed(() => `还有 ${props.moreTopics} 个话题`)
 </script>
 
 <template>
@@ -22,7 +25,7 @@ const emit = defineEmits<{
     >
       <text class="topic-tags__label">#{{ topic.name }}</text>
     </button>
-    <text v-if="moreTopics" class="topic-tags__more" :aria-label="`还有 ${moreTopics} 个话题`">
+    <text v-if="moreTopics" class="topic-tags__more" :aria-label="overflowLabel">
       +{{ moreTopics }}
     </text>
   </view>

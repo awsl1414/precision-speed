@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 复用项目的 Node 内置测试运行器。
 import { test } from 'node:test'
+import { createCommunityTopicClient } from '../../src/features/community-hashtags/public-client.ts'
+import { openCommunityTopic } from '../../src/features/community-hashtags/public-runtime.ts'
 import { createCommunityClient, isMissingPost } from '../../src/features/community/index.ts'
 import { createWechatCloudRuntime } from '../../src/platform/wechat/cloud-runtime.ts'
+import { goBack, openPage } from '../../src/platform/wechat/navigation.ts'
 import { cloudHost, failure, page, postDetail, postSummary, reply, success } from './fixture.ts'
+
+const orderedTopics = [
+  { topicId: 'latency', name: '网络延迟' },
+  { topicId: 'router', name: '路由器摆放' },
+  { topicId: 'wifi', name: '无线覆盖' },
+  { topicId: 'fiber', name: '光纤入户' },
+  { topicId: 'peak', name: '晚高峰掉速' },
+]
 
 test('未装配云环境时不初始化云、不读取凭据，也不发起社区请求', async () => {
   const f = cloudHost(() => success(page([])))
@@ -51,6 +62,98 @@ test('三种社区请求使用 V1 游客信封并与共享身份复用同一个�
   ].map(data => ({ name: 'precision_business', config: { env: 'test-env' }, data: { v: 1, ...data } })))
 })
 
+test('公开列表兼容旧帖和有序摘要，详情末项也能打开聚合并沿页面栈返回', async (t) => {
+  const legacy = {
+    postId: 'legacy',
+    category: 'broadbandPlan',
+    title: '宽带套餐',
+    excerpt: '只有文字',
+    nickname: '网友 0709',
+    publishedAtMs: 900,
+    replyCount: 0,
+  }
+  const summary = postSummary('tagged', { topics: orderedTopics.slice(0, 2), moreTopics: 3 })
+  const broadband = postSummary('tagged-broadband', {
+    category: 'broadbandPlan',
+    publishedAtMs: 900,
+    topics: [orderedTopics[0]],
+  })
+  const taggedDetail = { ...postDetail, ...summary, topics: orderedTopics, mine: true }
+  const f = cloudHost(({ op, input }) => {
+    switch (op) {
+      case 'community.list': return success(page([summary, legacy], 'more'))
+      case 'community.post': return success(input.postId === summary.postId
+        ? taggedDetail
+        : { ...legacy, body: legacy.excerpt, revision: 1 })
+      case 'community.topicPosts': {
+        const topic = orderedTopics.find(topic => topic.topicId === input.topicId)
+        if (!topic) {
+          return failure('NOT_FOUND')
+        }
+        const items = topic.topicId === 'latency' ? [summary, broadband] : [summary]
+        return success({ ...page(items), topic: { ...topic, publicPostCount: items.length } })
+      }
+      default: throw new Error(op)
+    }
+  })
+  const { call } = createWechatCloudRuntime('test', f.host)
+  const client = createCommunityClient(call)
+  const topics = createCommunityTopicClient(call)
+  const communityUrl = '/pages/community/index'
+  const detailUrl = '/pages/community/detail?postId=tagged'
+  const stack = [communityUrl]
+  Object.defineProperties(globalThis, {
+    wx: {
+      configurable: true,
+      value: {
+        async navigateTo({ url }: { url: string }) { stack.push(url) },
+        async navigateBack({ delta }: { delta: number }) { stack.splice(-delta) },
+      },
+    },
+    getCurrentPages: { configurable: true, value: () => stack },
+  })
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'wx')
+    Reflect.deleteProperty(globalThis, 'getCurrentPages')
+  })
+
+  const legacyWithDefaults = { ...legacy, topics: [], moreTopics: false, imageCount: 0 }
+  const list = await client.list()
+  assert.deepEqual(list, page([summary, legacyWithDefaults], 'more'))
+  assert.deepEqual(await client.post({ postId: legacy.postId }), {
+    ...legacyWithDefaults,
+    body: legacy.excerpt,
+    revision: 1,
+    imageIds: [],
+  })
+
+  const listTopicId = list.items[0].topics[0].topicId
+  await openCommunityTopic(listTopicId)
+  assert.deepEqual(stack, [communityUrl, '/pages/community/topic?topicId=latency'])
+  const topicPage = await topics.topicPosts({ topicId: listTopicId })
+  assert.deepEqual(topicPage.items.map(item => item.category), ['networkExperience', 'broadbandPlan'])
+  assert.deepEqual(topicPage.items.map(item => item.publishedAtMs), [1000, 900])
+  await goBack('community')
+  assert.deepEqual(stack, [communityUrl])
+
+  await openPage({ path: 'pages/community/detail', query: { postId: summary.postId } })
+  const detail = await client.post({ postId: summary.postId }, 'local-fixture-session')
+  assert.deepEqual(detail, taggedDetail)
+  await openCommunityTopic(detail.topics[4].topicId)
+  assert.deepEqual(stack, [communityUrl, detailUrl, '/pages/community/topic?topicId=peak'])
+  const detailTopicPage = await topics.topicPosts({ topicId: detail.topics[4].topicId })
+  assert.equal(detailTopicPage.topic.name, '晚高峰掉速')
+  assert.equal(detailTopicPage.topic.publicPostCount, 1)
+  await goBack('community')
+  assert.deepEqual(stack, [communityUrl, detailUrl])
+  assert.deepEqual(f.calls.find(call => call.data.input.postId === 'tagged')?.data, {
+    v: 1,
+    op: 'community.post',
+    input: { postId: 'tagged' },
+    sessionToken: 'local-fixture-session',
+  })
+})
+
 test('严格校验社区 DTO、时间锚点、分类及详情 ID', async () => {
   let response: unknown
   const f = cloudHost(() => success(response))
@@ -64,6 +167,13 @@ test('严格校验社区 DTO、时间锚点、分类及详情 ID', async () => {
     page([summary], null, 999),
     page([{ ...summary, imageCount: 1 }]),
     page([{ ...summary, topics: ['测速'] }]),
+    page([{ ...summary, topics: null }]),
+    page([{ ...summary, topics: orderedTopics.slice(0, 3) }]),
+    page([{ ...summary, topics: [orderedTopics[0], orderedTopics[0]] }]),
+    page([{ ...summary, topics: [{ ...orderedTopics[0], name: '#网络延迟' }] }]),
+    page([{ ...summary, topics: [{ ...orderedTopics[0], ownerId: 'private' }] }]),
+    page([{ ...summary, topics: orderedTopics.slice(0, 1), moreTopics: 1 }]),
+    page([{ ...summary, topics: orderedTopics.slice(0, 2), moreTopics: 4 }]),
     page([{ ...summary, replyCount: '1' }]),
     page([{ ...summary, mine: false }]),
     page([{ ...summary, ownerId: 'private' }]),
@@ -78,10 +188,18 @@ test('严格校验社区 DTO、时间锚点、分类及详情 ID', async () => {
   await assert.rejects(client.list({ limit: 1 }), invalid)
   response = page([], 'next-visible')
   assert.deepEqual(await client.list(), response)
+  response = page([{ ...summary, topics: orderedTopics.slice(0, 2), moreTopics: 0 }])
+  assert.deepEqual(await client.list(), response)
+
+  response = { ...postDetail, topics: orderedTopics }
+  assert.deepEqual(await client.post({ postId: 'post-1' }), response)
 
   for (const value of [
     { ...postDetail, postId: 'different' },
     { ...postDetail, body: ' ' },
+    { ...postDetail, topics: [...orderedTopics, { topicId: 'extra', name: '新增话题' }] },
+    { ...postDetail, topics: orderedTopics, moreTopics: 2 },
+    { ...postDetail, topics: [orderedTopics[0], orderedTopics[0]] },
     { ...postDetail, imageIds: ['image'] },
     { ...postDetail, revision: 0 },
     { ...postDetail, attachment: {} },

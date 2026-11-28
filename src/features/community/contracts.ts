@@ -1,4 +1,5 @@
 import type { CloudPageV1 } from '../../../shared/cloud/index.ts'
+import type { TopicReference } from '../../../shared/cloud/topics.ts'
 
 export type CommunityCategory = 'networkExperience' | 'broadbandPlan'
 
@@ -15,8 +16,8 @@ export interface PostSummary {
   nickname: string
   publishedAtMs: number
   replyCount: number
-  topics: readonly []
-  moreTopics: false
+  topics: readonly TopicReference[]
+  moreTopics: number | false
   imageCount: 0
   mine?: true
 }
