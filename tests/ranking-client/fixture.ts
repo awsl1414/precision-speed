@@ -89,7 +89,7 @@ export function setupClient() {
   const cloud = createWechatCloud({ enabled: true, env: 'test-env' }, {
     cloud: {
       init: () => { initialized += 1 },
-      callFunction: ({ data }) => new Promise((resolve, reject) => {
+      callFunction: ({ data: { precisionBusinessRequest: data } }) => new Promise((resolve, reject) => {
         const requestId = `request-${++id}`
         calls.push({
           request: data,

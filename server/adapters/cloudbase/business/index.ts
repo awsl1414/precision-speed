@@ -18,7 +18,7 @@ import { handleCommunityRequest, isCommunityRequest } from './community.ts'
 import { handleMediaRequest, isMediaRequest } from './media.ts'
 import { handleModerationRequest, isModerationRequest } from './moderation.ts'
 import { handleRankingRequest, isRankingRequest } from './ranking.ts'
-import { parseRequest } from './request.ts'
+import { parseWechatRequest } from './request.ts'
 import { handleTopicRequest, isTopicRequest } from './topics.ts'
 
 export type { CommunityPort } from './community.ts'
@@ -155,7 +155,7 @@ export function createBusinessHandler({
         return failure('FORBIDDEN')
       }
 
-      const decoded = parseRequest(event)
+      const decoded = parseWechatRequest(event)
       if (!decoded.ok) {
         return failure(decoded.code, decoded.issue)
       }

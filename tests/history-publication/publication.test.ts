@@ -52,7 +52,7 @@ function rig(options: { configured?: boolean, catalog?: RankingPublicationCatalo
   const cloud = createWechatCloud({ enabled: options.configured !== false, env: 'injected' }, {
     cloud: {
       init() {},
-      async callFunction({ data: request }) {
+      async callFunction({ data: { precisionBusinessRequest: request } }) {
         calls.push(request)
         const override = await beforeCall?.(request)
         if (override !== undefined) {

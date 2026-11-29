@@ -38,8 +38,9 @@ function fixture() {
     cloud: {
       init() {},
       async callFunction({ data }) {
-        requests.push(structuredClone(data))
-        const failure = data.op === 'community.submitPost' ? lostWrite : undefined
+        const request = data.precisionBusinessRequest
+        requests.push(structuredClone(request))
+        const failure = request.op === 'community.submitPost' ? lostWrite : undefined
         if (failure) {
           lostWrite = undefined
         }

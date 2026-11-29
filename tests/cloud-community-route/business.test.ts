@@ -390,7 +390,7 @@ test('只返回已定义的审核和存储问题，通过客户端 typed call �
       async callFunction({ name, config, data }) {
         assert.equal(name, 'precision_business')
         assert.deepEqual(config, { env: environmentId })
-        return { result: await handler(data) }
+        return { result: await handler({ ...data, 'fixture-unrecognized-key': 'fixture-metadata' }) }
       },
     },
   })

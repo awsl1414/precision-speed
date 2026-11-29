@@ -43,7 +43,7 @@ export function failure(code: CloudErrorCode) {
 
 type CallOptions = Parameters<NonNullable<WechatCloudHost['cloud']>['callFunction']>[0]
 
-export function cloudHost(respond: (data: CallOptions['data']) => unknown) {
+export function cloudHost(respond: (data: CallOptions['data']['precisionBusinessRequest']) => unknown) {
   const inits: string[] = []
   const calls: CallOptions[] = []
   const storageReads: string[] = []
@@ -56,7 +56,7 @@ export function cloudHost(respond: (data: CallOptions['data']) => unknown) {
       init({ env }) { inits.push(env) },
       async callFunction(options) {
         calls.push(options)
-        return respond(options.data)
+        return respond(options.data.precisionBusinessRequest)
       },
     },
   }

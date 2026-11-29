@@ -39,7 +39,7 @@ function fixture(onCall: (request: CloudRequestV1) => unknown = () => success(op
       init({ env }) { inits.push(env) },
       async callFunction(options) {
         calls.push(options)
-        return onCall(options.data)
+        return onCall(options.data.precisionBusinessRequest)
       },
     },
     getStorageSync: key => hostStorage.get(key),
@@ -74,7 +74,7 @@ test('云端仅在明确启用且环境有效时初始化，并固定函数名�
   assert.deepEqual(f.calls, ['local-test', 'local-test', 'another-test', 'local-test'].map(env => ({
     name: 'precision_business',
     config: { env },
-    data: request,
+    data: { precisionBusinessRequest: request },
   })))
 })
 
@@ -151,7 +151,7 @@ test('环境之间隔离凭据，恢复时通过服务端核实会话后才提�
   assert.equal(restored.currentCredential(), null)
   assert.deepEqual(await restored.ensureSession('reply'), { status: 'ready', credential: savedCredential })
   assert.deepEqual(restored.currentSession(), { status: 'valid', identity })
-  assert.deepEqual(f.calls.map(call => call.data), [{ v: 1, op: 'identity.session', input: {}, sessionToken: savedCredential.sessionToken }])
+  assert.deepEqual(f.calls.map(call => call.data.precisionBusinessRequest), [{ v: 1, op: 'identity.session', input: {}, sessionToken: savedCredential.sessionToken }])
   assert.equal(restored.getSnapshot().prompt, null)
 })
 
@@ -176,7 +176,7 @@ test('先提示，用户点击才登录，结束先关弹窗再恢复原操作�
   const loggingIn = f.client.login()
   await f.client.login()
   assert.deepEqual(await f.client.ensureSession('publish-score'), { status: 'busy' })
-  assert.deepEqual(f.calls.map(call => call.data), [request])
+  assert.deepEqual(f.calls.map(call => call.data.precisionBusinessRequest), [request])
   assert.equal(f.client.currentCredential(), null)
   loginResult.resolve(success(openData))
   await loggingIn
@@ -205,7 +205,7 @@ test('登录失败保留原动作供重试或返回，取消后迟到的登录�
   late.resolve(success(openData))
   await retry
   assert.equal(f.cloud.readCredential(), null)
-  assert.deepEqual(f.calls.map(call => call.data), [request, request])
+  assert.deepEqual(f.calls.map(call => call.data.precisionBusinessRequest), [request, request])
 })
 
 test('重试登录成功后仍须再次确认原操作', async () => {
@@ -222,7 +222,7 @@ test('重试登录成功后仍须再次确认原操作', async () => {
   assert.equal(f.client.getSnapshot().prompt?.error?.retryable, true)
   await f.client.login()
   assert.deepEqual(await original, { status: 'confirm-again' })
-  assert.deepEqual(f.calls.map(call => call.data), [request, request])
+  assert.deepEqual(f.calls.map(call => call.data.precisionBusinessRequest), [request, request])
 })
 
 test('游客可稍后登录，空配置提供可重试失败，真实过期保持原动作并清除缓存', async () => {
@@ -252,7 +252,7 @@ test('游客可稍后登录，空配置提供可重试失败，真实过期保�
   client.cancelLogin()
   assert.deepEqual(await confirmation, { status: 'cancelled' })
   assert.deepEqual(client.currentSession(), { status: 'expired' })
-  assert.deepEqual(f.calls.map(call => call.data), [request])
+  assert.deepEqual(f.calls.map(call => call.data.precisionBusinessRequest), [request])
 })
 
 test('维护确认核对最新服务端角色，刷新合并且跨账号拒绝后回到登录提示', async () => {
@@ -272,7 +272,7 @@ test('维护确认核对最新服务端角色，刷新合并且跨账号拒绝�
   roleLookup.resolve(success({ ...identity, canModerate: false }))
   await refresh
   assert.deepEqual(await confirm, { status: 'failed', error: { code: 'FORBIDDEN', retryable: false } })
-  assert.equal(f.calls.filter(call => call.data.op === 'identity.session').length, 1)
+  assert.equal(f.calls.filter(call => call.data.precisionBusinessRequest.op === 'identity.session').length, 1)
   assert.deepEqual(f.client.currentSession(), { status: 'valid', identity: { ...identity, canModerate: false } })
 
   reply = failure('AUTH_REQUIRED')

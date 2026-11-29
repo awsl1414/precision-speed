@@ -162,7 +162,7 @@ test('client sends scoped requests and surfaces absent wiring and cursor failure
   const cloud = createWechatCloud({ enabled: true, env: 'test-only' }, {
     cloud: {
       init() {},
-      async callFunction({ data }) {
+      async callFunction({ data: { precisionBusinessRequest: data } }) {
         calls.push(data)
         const meta = { requestId: 'fixture', serverTimeMs: 1000 }
         if (data.op === 'moderation.reports') {

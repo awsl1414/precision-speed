@@ -62,7 +62,7 @@ test('三种社区请求使用 V1 游客信封并与共享身份复用同一个�
     { op: 'community.post', input: { postId: 'post-1' } },
     { op: 'identity.session', input: {}, sessionToken: 'local-fixture-session' },
     { op: 'community.replies', input: { postId: 'post-1', cursor: 'reply-page-2' } },
-  ].map(data => ({ name: 'precision_business', config: { env: 'test-env' }, data: { v: 1, ...data } })))
+  ].map(data => ({ name: 'precision_business', config: { env: 'test-env' }, data: { precisionBusinessRequest: { v: 1, ...data } } })))
 })
 
 test('公开列表兼容旧帖和有序摘要，详情末项也能打开聚合并沿页面栈返回', async (t) => {
@@ -149,7 +149,9 @@ test('公开列表兼容旧帖和有序摘要，详情末项也能打开聚合�
   assert.equal(detailTopicPage.topic.publicPostCount, 1)
   await goBack('community')
   assert.deepEqual(stack, [communityUrl, detailUrl])
-  assert.deepEqual(f.calls.find(call => call.data.input.postId === 'tagged')?.data, {
+  const detailRequest = f.calls.map(call => call.data.precisionBusinessRequest)
+    .find(request => 'postId' in request.input && request.input.postId === 'tagged')
+  assert.deepEqual(detailRequest, {
     v: 1,
     op: 'community.post',
     input: { postId: 'tagged' },

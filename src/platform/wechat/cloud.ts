@@ -1,5 +1,7 @@
 import type { CloudErrorCode, CloudFailureV1, CloudIssueV1, CloudRequestV1, CloudResponseV1, IdentityDataByOperation, IdentityOperation, IdentityRequestV1, IdentitySessionData } from '../../../shared/cloud/index.ts'
+import type { WechatBusinessEnvelope } from '../../../shared/cloud/wechat.ts'
 import type { IdentityCredential, IdentityPort } from '../../features/identity/contracts.ts'
+import { wechatBusinessRequestField } from '../../../shared/cloud/wechat.ts'
 
 export interface WechatCloudConfig {
   enabled?: boolean
@@ -9,7 +11,7 @@ export interface WechatCloudConfig {
 export interface WechatCloudHost {
   cloud?: {
     init: (config: { env: string }) => void
-    callFunction: (options: { name: string, config: { env: string }, data: CloudRequestV1 }) => Promise<unknown>
+    callFunction: (options: { name: string, config: { env: string }, data: WechatBusinessEnvelope }) => Promise<unknown>
   }
   getStorageSync?: (key: string) => unknown
   setStorageSync?: (key: string, value: IdentityCredential) => void
@@ -141,7 +143,11 @@ export function createWechatCloud(
         cloud.init({ env })
         initialized = true
       }
-      response = await cloud.callFunction({ name: 'precision_business', config: { env }, data: request })
+      response = await cloud.callFunction({
+        name: 'precision_business',
+        config: { env },
+        data: { [wechatBusinessRequestField]: request },
+      })
     }
     catch {
       throw new WechatCloudError('transport')

@@ -29,7 +29,9 @@
 
 ### V1 请求和响应
 
-业务调用使用 `{v:1,op,input,sessionToken?,mutation?}`。写入的 `mutation={requestId,startedAtMs}` 由客户端在确认后生成并保留到结果确定；`identity.open` 发放会话无需该对象。所有时间为 UTC Unix 整毫秒，速率为原始数值 bps，延迟为原始数值 ms。服务禁止隐式类型转换、非有限数值和未知键。
+业务调用使用 `{v:1,op,input,sessionToken?,mutation?}`。微信适配器用 `data.precisionBusinessRequest` 承载该对象，云入口验证微信 SDK 上下文后，将内层交给同一解析器。包装和旧平坦业务字段互斥。旧客户端仍可按原白名单发送平坦请求。兼容上线先更新业务函数，再启用包装客户端。 [信封规范](specs/mini-program-shell/spec.md#requirement-微信云调用隔离业务请求)
+
+写入的 `mutation={requestId,startedAtMs}` 由客户端在确认后生成并保留到结果确定；`identity.open` 发放会话无需该对象。所有时间为 UTC Unix 整毫秒，速率为原始数值 bps，延迟为原始数值 ms。服务禁止隐式类型转换、非有限数值和未知业务键。
 
 - 成功为 `{ok:true,data,requestId,serverTimeMs}`。服务端诊断 `requestId` 独立于客户端幂等键。集合响应为 `{items,nextCursor:null|string,asOfMs}`，需要时另带计数或主对象。
 - 失败为 `{ok:false,error:{code,retryable,issues?:[{field,index?,reason}]},requestId,serverTimeMs}`。`issues` 给草稿标记具体字段/图片/话题。HTTP、SDK、数据库及微信审核原始响应在适配层消化，客户端按下表映射。

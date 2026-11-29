@@ -40,7 +40,7 @@ function fixture(config: Partial<typeof buildConfig> = buildConfig, uploadUrl = 
   const cloud = createWechatCloud({ enabled: true, env: buildConfig.cloudEnv }, {
     cloud: {
       init() {},
-      async callFunction({ data: request }) {
+      async callFunction({ data: { precisionBusinessRequest: request } }) {
         requests.push(structuredClone(request))
         const wrap = (result: unknown) => ({ result: { requestId: 'cloud-response', serverTimeMs: now(), ...result as object } })
         const ok = (data: unknown) => wrap({ ok: true, data })

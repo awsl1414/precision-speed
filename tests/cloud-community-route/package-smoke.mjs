@@ -8,8 +8,10 @@ import { isDeepStrictEqual } from 'node:util'
 import { storageKey } from '../../server/adapters/cloudbase/business/media-records.ts'
 import { moderationCaseId } from '../../server/modules/moderation/cases.ts'
 import { smokeRichCommunity } from './rich-sdk-smoke.mjs'
+import { smokeWechatEnvelope } from './wechat-envelope-smoke.mjs'
 
 assert.equal(process.version, 'v24.11.1')
+assert.ok([2, 3, 6].includes(process.argv.length), 'Usage: package-smoke.mjs [candidate-directory [deployed-directory old-client-js new-client-js]]')
 const require = createRequire(process.argv[2]
   ? resolve(process.argv[2], 'index.js')
   : new URL('../../server/adapters/cloudbase/dist/precision_business/index.js', import.meta.url))
@@ -1082,6 +1084,21 @@ async function smoke() {
     cosObjects,
   })
   assert.equal(active.size, 0)
+  if (process.argv.length === 6) {
+    richSmoke = false
+    const [, , , deployedPath, oldClientPath, newClientPath] = process.argv
+    await smokeWechatEnvelope({
+      candidate: loadEntrypoint(),
+      deployedPath,
+      oldClientPath,
+      newClientPath,
+      databaseRequest: transport.request,
+      documents,
+      actions,
+      now: () => now,
+    })
+    assert.equal(active.size, 0)
+  }
   process.stdout.write('precision_business package smoke passed\n')
 }
 

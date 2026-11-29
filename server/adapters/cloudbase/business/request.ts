@@ -1,16 +1,14 @@
 import type { CloudIssueV1, CloudMutationV1, CloudRequestV1 } from '../../../../shared/cloud/index.ts'
+import { wechatBusinessRequestField } from '../../../../shared/cloud/wechat.ts'
 
 export type WireRequest = CloudRequestV1<string, Record<string, unknown>>
 type ParsedRequest
   = | { ok: true, request: WireRequest }
     | { ok: false, code: 'BAD_REQUEST' | 'UNSUPPORTED_VERSION', issue: CloudIssueV1 }
 
-const requestKeys = new Set([
-  'v',
-  'op',
-  'input',
-  'sessionToken',
-  'mutation',
+const businessKeys = new Set(['v', 'op', 'input', 'sessionToken', 'mutation'])
+const legacyRequestKeys = new Set([
+  ...businessKeys,
   'APPID',
   'OPENID',
   'ENV',
@@ -51,9 +49,17 @@ function isMutation(value: unknown): value is CloudMutationV1 {
     && value.startedAtMs >= 0
 }
 
-export function parseRequest(event: unknown): ParsedRequest {
+export function parseRequest(event: unknown, wrapped = false): ParsedRequest {
   if (!isRecord(event)) {
     return badField('request', 'expected_object')
+  }
+  if (wrapped) {
+    for (const key of businessKeys) {
+      const descriptor = Object.getOwnPropertyDescriptor(event, key)
+      if (descriptor && !Object.hasOwn(descriptor, 'value')) {
+        return badField(key, 'expected_data_property')
+      }
+    }
   }
   if (!Object.hasOwn(event, 'v') || !Number.isSafeInteger(event.v)) {
     return badField('v', 'expected_integer')
@@ -61,7 +67,8 @@ export function parseRequest(event: unknown): ParsedRequest {
   if (event.v !== 1) {
     return { ok: false, code: 'UNSUPPORTED_VERSION', issue: { field: 'v', reason: 'unsupported_version' } }
   }
-  if (Reflect.ownKeys(event).some(key => typeof key !== 'string' || !requestKeys.has(key))) {
+  const allowedKeys = wrapped ? businessKeys : legacyRequestKeys
+  if (Reflect.ownKeys(event).some(key => typeof key !== 'string' || !allowedKeys.has(key))) {
     return badField('request', 'unknown_field')
   }
   if (!Object.hasOwn(event, 'op') || !isNonEmptyString(event.op)) {
@@ -85,4 +92,21 @@ export function parseRequest(event: unknown): ParsedRequest {
     request.mutation = event.mutation
   }
   return { ok: true, request }
+}
+
+export function parseWechatRequest(event: unknown): ParsedRequest {
+  if (!isRecord(event)) {
+    return badField('request', 'expected_object')
+  }
+  const envelope = Object.getOwnPropertyDescriptor(event, wechatBusinessRequestField)
+  if (!envelope) {
+    return parseRequest(event)
+  }
+  if ([...businessKeys].some(key => Object.hasOwn(event, key))) {
+    return badField('request', 'mixed_envelope')
+  }
+  if (!Object.hasOwn(envelope, 'value')) {
+    return badField(wechatBusinessRequestField, 'expected_data_property')
+  }
+  return parseRequest(envelope.value, true)
 }

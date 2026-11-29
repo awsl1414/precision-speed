@@ -37,9 +37,10 @@ function fixture(reviewText?: Parameters<typeof memoryCommunity>[0]) {
       init({ env: currentEnv }) { assert.equal(currentEnv, env) },
       async callFunction({ data, name }) {
         assert.equal(name, 'precision_business')
-        requests.push(structuredClone(data))
+        const request = data.precisionBusinessRequest
+        requests.push(structuredClone(request))
         const next = async () => ({ result: await handler(data) })
-        return intercept ? intercept(data, next) : next()
+        return intercept ? intercept(request, next) : next()
       },
     },
   })

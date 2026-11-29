@@ -36,13 +36,14 @@ function fixture() {
       init({ env }) { assert.equal(env, accountA.environmentId) },
       async callFunction({ data, name }) {
         assert.equal(name, 'precision_business')
-        requests.push(structuredClone(data))
+        const request = data.precisionBusinessRequest
+        requests.push(structuredClone(request))
         const next = async () => ({
-          result: acceptAuthorReads && ['community.mine', 'community.myPost', 'community.draftStatus'].includes(data.op)
-            ? { ...await server.call(data, actor), requestId: 'author-read', serverTimeMs: server.now() }
+          result: acceptAuthorReads && ['community.mine', 'community.myPost', 'community.draftStatus'].includes(request.op)
+            ? { ...await server.call(request, actor), requestId: 'author-read', serverTimeMs: server.now() }
             : await handler(data),
         })
-        return intercept ? intercept(data, next) : next()
+        return intercept ? intercept(request, next) : next()
       },
     },
   })

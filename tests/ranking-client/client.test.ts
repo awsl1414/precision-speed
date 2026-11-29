@@ -84,7 +84,7 @@ it('只在旧服务拒绝本人投影参数后退回原 V1 列表', async () => 
   const cloud = createWechatCloud({ enabled: true, env: 'fixture' }, {
     cloud: {
       init() {},
-      async callFunction({ data }) {
+      async callFunction({ data: { precisionBusinessRequest: data } }) {
         inputs.push(data.input)
         const projection = data.input as { includeMineRevision?: true }
         return {
