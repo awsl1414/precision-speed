@@ -341,11 +341,16 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
   }
 
   async function selectHubNode(round: Round, networkType: SpeedTestNetworkType, requestCandidates: NonNullable<SpeedTestDependencies['fetchCandidates']>) {
-    showProgress(round, 'connecting', null)
+    checkTime(round)
+    publish({ status: 'running', roundId: round.id, phase: 'connecting', waitingForCandidates: true, reading: null, completed: round.completed })
     const candidates = await send(round, HUB_CANDIDATE_LIMIT_MS, context => requestCandidates(networkType, round.useIpHint, context))
     const weak = networkType === '2g' || networkType === '3g' || networkType === 'unknown'
     const windowMs = weak ? 2_000 : 1_200
     const applicable = applicableCandidates(candidates, networkType).slice(0, weak ? 2 : 3)
+    if (applicable.length === 0) {
+      throw new SpeedTestError('no-node')
+    }
+    showProgress(round, 'connecting', null)
     const responses = await probeNodes(round, applicable, windowMs, checkTime(round) + windowMs)
     let best: (typeof responses)[number] | undefined
     for (const response of responses) {

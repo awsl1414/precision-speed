@@ -26,7 +26,7 @@ export function createSpeedTestHome(session: SpeedTestSession, history?: History
   }
 
   function receiveState(state: SpeedTestState) {
-    if (state.status === 'running' && state.checkingConnection) {
+    if (state.status === 'running' && (state.checkingConnection || state.waitingForCandidates)) {
       publish({ state, display: snapshot.display ?? snapshot })
       return
     }

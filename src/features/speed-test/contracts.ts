@@ -141,6 +141,7 @@ export interface SpeedTestRunningState extends SpeedTestMeasurementDetails {
   readonly roundId: string
   readonly phase: SpeedTestPhase
   readonly checkingConnection?: true
+  readonly waitingForCandidates?: true
   readonly reading: number | null
   readonly completed: Partial<SpeedTestMetrics>
 }

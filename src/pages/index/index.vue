@@ -25,6 +25,8 @@ const unit = ref(speedUnitPreference.getUnit())
 const unitPickerOpen = ref(false)
 const displayedHome = computed(() => home.value.display ?? home.value)
 const homeState = computed(() => displayedHome.value.state)
+const waitingForCandidates = computed(() => home.value.state.status === 'running' && home.value.state.waitingForCandidates === true)
+const startDisabled = computed(() => unitPickerOpen.value || home.value.state.status === 'running')
 const animateStartRing = computed(() => pageVisible.value && !unitPickerOpen.value && home.value.state.status === 'idle')
 let stopUpdates: (() => void) | undefined
 let navigating = false
@@ -80,7 +82,7 @@ onUnload(disconnectPage)
 onResize(() => layout.value = readWindowLayout())
 
 function start(useIpHint = false) {
-  if (!unitPickerOpen.value && home.value.state.status !== 'running') {
+  if (!unitPickerOpen.value) {
     void speedTestHome.start({ useIpHint })
   }
 }
@@ -136,6 +138,8 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
             :unit="unit"
             :connection-type="connectionType"
             :animate-start-ring="animateStartRing"
+            :waiting-for-candidates="waitingForCandidates"
+            :start-disabled="startDisabled"
             @start="start()"
             @cancel="cancel"
             @retest="start()"
@@ -144,7 +148,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
 
           <view v-if="speedTestHubConfigured" class="speed-home__ip-hint">
             <text>如选择按归属推荐，节点服务会根据此连接的出口 IP 粗略判断省市和运营商，仅用于本次选站。</text>
-            <button class="speed-home__ip-hint-button" :disabled="unitPickerOpen || home.state.status === 'running'" @tap="start(true)">按出口归属推荐并测速</button>
+            <button class="speed-home__ip-hint-button" :disabled="startDisabled" @tap="start(true)">按出口归属推荐并测速</button>
           </view>
 
           <view class="speed-home__network" :class="{ 'speed-home__network--result': hasResult }">
@@ -244,8 +248,8 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
 
 <style scoped>
 .speed-home__ip-hint {
-  color: var(--ps-color-muted);
   font-size: 12px;
+  color: var(--ps-color-muted);
 }
 
 .speed-home__ip-hint-button {

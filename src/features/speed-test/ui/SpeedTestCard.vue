@@ -12,6 +12,8 @@ const props = defineProps<{
   unit: SpeedUnit
   connectionType: ConnectionType
   animateStartRing?: boolean
+  waitingForCandidates?: boolean
+  startDisabled?: boolean
   connectingStage?: SpeedTestConnectingStage
   resultFeedback?: SpeedTestResultFeedback
   publicationNote?: string
@@ -75,6 +77,10 @@ const hasAlert = computed(() => props.state.status === 'stopped'
   || (props.state.status === 'idle' && props.connectionType === 'offline'))
 
 const actionHint = computed(() => {
+  if (props.waitingForCandidates) {
+    return '正在连接测速服务'
+  }
+
   if (props.state.status === 'stopped') {
     return stoppedMessages[props.state.reason]
   }
@@ -148,10 +154,6 @@ const comparisonDetails = computed(() => {
 })
 
 function startOrRetest() {
-  if (activePhase.value) {
-    return
-  }
-
   if (props.state.status === 'idle') {
     emit('start')
   }
@@ -166,6 +168,14 @@ function startOrRetest() {
     <view class="speed-card__panel" :class="{ 'speed-card__panel--ready': !activePhase && !result }">
       <view class="speed-card__header">
         <text v-if="activePhase || result" class="speed-card__heading">本次测速</text>
+        <button
+          v-if="waitingForCandidates"
+          class="speed-card__button speed-card__cancel-wait"
+          aria-label="正在连接测速服务，取消测速"
+          @tap="emit('cancel')"
+        >
+          取消测速
+        </button>
         <button
           class="speed-card__button speed-card__unit"
           :aria-label="`测速单位 ${unit}，切换单位`"
@@ -196,7 +206,7 @@ function startOrRetest() {
         <text class="speed-card__metadata">{{ resultMetadata }}</text>
       </view>
       <view v-else class="speed-card__ready">
-        <button class="speed-card__button speed-card__start" @tap="startOrRetest">
+        <button class="speed-card__button speed-card__start" :disabled="startDisabled" @tap="startOrRetest">
           <image
             class="speed-card__start-ring"
             :class="{ 'speed-card__start-ring--animated': animateStartRing }"
@@ -211,7 +221,7 @@ function startOrRetest() {
           <text class="speed-card__hint-line speed-card__hint--info speed-card__hint-line--reserve" aria-hidden="true">{{ noNodeHint }}</text>
           <text
             class="speed-card__hint-line"
-            :class="{ 'speed-card__hint--alert': hasAlert && !hasNoNodes, 'speed-card__hint--info': hasNoNodes }"
+            :class="{ 'speed-card__hint--alert': hasAlert && !hasNoNodes && !waitingForCandidates, 'speed-card__hint--info': hasNoNodes && !waitingForCandidates }"
           >
             {{ actionHint }}
           </text>
@@ -255,7 +265,7 @@ function startOrRetest() {
 
     <view v-if="result" class="speed-card__result-footer">
       <view class="speed-card__result-actions">
-        <button class="speed-card__button speed-card__result-button speed-card__result-button--primary" @tap="startOrRetest">
+        <button class="speed-card__button speed-card__result-button speed-card__result-button--primary" :disabled="startDisabled" @tap="startOrRetest">
           再测一次
         </button>
         <button
@@ -266,7 +276,7 @@ function startOrRetest() {
           {{ feedback.publicationAction === 'withdraw' ? '撤回公开' : retryPublication ? '重试公开' : '公开成绩' }}
         </button>
       </view>
-      <text class="speed-card__result-note" aria-live="polite">{{ publicationNote || '结果反映当前设备到测速服务的连接。' }}</text>
+      <text class="speed-card__result-note" aria-live="polite">{{ waitingForCandidates ? actionHint : (publicationNote || '结果反映当前设备到测速服务的连接。') }}</text>
       <text v-if="feedback?.history === 'failed'" class="speed-card__history-warning">本次成绩未存入测速历史。</text>
     </view>
   </view>
@@ -333,6 +343,10 @@ function startOrRetest() {
   font-size: 13px;
   font-weight: 400;
   border-color: var(--ps-color-outline);
+}
+
+.speed-card__cancel-wait {
+  min-height: 44px;
 }
 
 .speed-card__chevron {
