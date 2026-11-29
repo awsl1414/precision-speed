@@ -4,14 +4,14 @@
 
 ## 执行结果
 
-| 检查 | 结果 |
-| --- | --- |
-| `node --test tests/speed-test*/*.test.ts tests/network-info/*.test.ts tests/history/*.test.ts tests/speed-units/*.test.ts` | 95 通过、0 失败。 |
-| `pnpm typecheck` | 通过。 |
-| `pnpm spec` | 严格校验 5 通过、0 失败，未勾选任务。 |
-| `pnpm exec eslint src/features/speed-test src/platform/speed-test src/platform/wechat/speed-test-runtime.ts src/platform/wechat/network.ts src/pages/index/index.vue tests/speed-test tests/speed-test-http tests/speed-test-home tests/network-info/wechat-network.test.ts` | 通过；第三方插件仍输出现有样式规则弃用提示，未改 lint 配置。 |
-| C1 的两条 `pnpm build --outDir …` | 空配置与合成配置均通过，主包约 1.22 MB。两个产物均生成首页；只在合成构建找到合成 Hub 地址，包内无旧 UAPI 域名或旧清单配置入口。构建后未启动 IDE 或网络测试。 |
-| `git diff --check` | 通过。 |
+| 检查                                                                                                                                                                                                                                                                         | 结果                                                                                                                                                         |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `node --test tests/speed-test*/*.test.ts tests/network-info/*.test.ts tests/history/*.test.ts tests/speed-units/*.test.ts`                                                                                                                                                   | 95 通过、0 失败。                                                                                                                                            |
+| `pnpm typecheck`                                                                                                                                                                                                                                                             | 通过。                                                                                                                                                       |
+| `pnpm spec`                                                                                                                                                                                                                                                                  | 严格校验 5 通过、0 失败，未勾选任务。                                                                                                                        |
+| `pnpm exec eslint src/features/speed-test src/platform/speed-test src/platform/wechat/speed-test-runtime.ts src/platform/wechat/network.ts src/pages/index/index.vue tests/speed-test tests/speed-test-http tests/speed-test-home tests/network-info/wechat-network.test.ts` | 通过；第三方插件仍输出现有样式规则弃用提示，未改 lint 配置。                                                                                                 |
+| C1 的两条 `pnpm build --outDir …`                                                                                                                                                                                                                                            | 空配置与合成配置均通过，主包约 1.22 MB。两个产物均生成首页；只在合成构建找到合成 Hub 地址，包内无旧 UAPI 域名或旧清单配置入口。构建后未启动 IDE 或网络测试。 |
+| `git diff --check`                                                                                                                                                                                                                                                           | 通过。                                                                                                                                                       |
 
 ## 替身证据
 
