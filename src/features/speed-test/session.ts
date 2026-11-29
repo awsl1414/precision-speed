@@ -8,6 +8,7 @@ import type {
   SpeedTestLatencySample,
   SpeedTestListener,
   SpeedTestMeasuredResult,
+  SpeedTestMeasurementDetails,
   SpeedTestMetrics,
   SpeedTestNetworkType,
   SpeedTestOutcome,
@@ -15,6 +16,7 @@ import type {
   SpeedTestRequest,
   SpeedTestRequestContext,
   SpeedTestSession,
+  SpeedTestStartOptions,
   SpeedTestState,
   SpeedTestStopReason,
   SpeedTestThroughputSample,
@@ -46,11 +48,18 @@ interface Round {
   lastTime: number
   seq: number
   sealed: boolean
+  readonly hub: boolean
+  readonly useIpHint: boolean
+  phase?: SpeedTestPhase
+  probeMs?: number
+  budgetLimited?: SpeedTestMeasurementDetails['budgetLimited']
   completed: Partial<SpeedTestMetrics>
   clearDeadline?: () => void
   unsubscribeConnection?: () => void
 }
 
+const HUB_CANDIDATE_LIMIT_MS = 2_000
+const DIRECTION_LIMIT_MS = 6_000
 const EGRESS_LIMIT_MS = 1_200
 const NODE_PING_LIMIT_MS = 1_200
 const NODE_PROBE_WINDOW_MS = 3_000
@@ -115,8 +124,27 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
     }
   }
 
+  function measurementDetails(round: Round): SpeedTestMeasurementDetails {
+    return {
+      ...(round.probeMs !== undefined && { probeMs: round.probeMs }),
+      ...(round.budgetLimited && { budgetLimited: round.budgetLimited }),
+    }
+  }
+
   function stop(round: Round, reason: SpeedTestStopReason): void {
-    finish(round, { status: 'stopped', roundId: round.id, reason, completed: round.completed })
+    const { phase } = round
+    const failedPhase = round.hub && phase && phase !== 'connecting'
+      && reason !== 'cancelled' && reason !== 'offline' && reason !== 'network-changed' && reason !== 'background'
+      ? phase
+      : undefined
+    finish(round, {
+      status: 'stopped',
+      roundId: round.id,
+      reason,
+      completed: round.completed,
+      ...measurementDetails(round),
+      ...(failedPhase && { failedPhase }),
+    })
   }
 
   function checkTime(round: Round): number {
@@ -243,8 +271,9 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
     completed = round.completed,
   ): void {
     checkTime(round)
+    round.phase = phase
     round.completed = completed
-    publish({ status: 'running', roundId: round.id, phase, reading, completed })
+    publish({ status: 'running', roundId: round.id, phase, reading, completed, ...measurementDetails(round) })
   }
 
   function send<T>(
@@ -259,6 +288,25 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
       seq: ++round.seq,
       timeoutMs,
     }), onTimeout, until)
+  }
+
+  async function probeNodes<T extends { channel: SpeedTestChannel }>(
+    round: Round,
+    candidates: readonly T[],
+    timeoutMs: number,
+    deadline: number,
+  ) {
+    const responses = await Promise.all(candidates.map(async (candidate) => {
+      try {
+        const { elapsedMs } = await send(round, timeoutMs, context => candidate.channel.ping(context), 'fallback', deadline)
+        return Number.isFinite(elapsedMs) && elapsedMs >= 0 ? { candidate, elapsedMs } : undefined
+      }
+      catch {
+        return undefined
+      }
+    }))
+    checkTime(round)
+    return responses.filter(response => response !== undefined)
   }
 
   async function selectNode(
@@ -281,17 +329,8 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
 
     for (let offset = 0; offset < ranked.length && checkTime(round) < probeDeadline; offset += NODE_PROBE_BATCH_SIZE) {
       const batch = ranked.slice(offset, offset + NODE_PROBE_BATCH_SIZE)
-      const responses = await Promise.all(batch.map(async (candidate) => {
-        try {
-          const { elapsedMs } = await send(round, NODE_PING_LIMIT_MS, context => candidate.channel.ping(context), 'fallback', probeDeadline)
-          return Number.isFinite(elapsedMs) && elapsedMs >= 0 ? { candidate, elapsedMs } : undefined
-        }
-        catch {
-          return undefined
-        }
-      }))
-      checkTime(round)
-      const best = responses.filter(response => response !== undefined).sort((a, b) =>
+      const responses = await probeNodes(round, batch, NODE_PING_LIMIT_MS, probeDeadline)
+      const best = responses.sort((a, b) =>
         a.candidate.priority - b.candidate.priority || a.elapsedMs - b.elapsedMs || compareNodeIds(a.candidate.nodeId, b.candidate.nodeId),
       )[0]
       if (best) {
@@ -299,6 +338,26 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
       }
     }
     throw new SpeedTestError('no-node')
+  }
+
+  async function selectHubNode(round: Round, networkType: SpeedTestNetworkType, requestCandidates: NonNullable<SpeedTestDependencies['fetchCandidates']>) {
+    showProgress(round, 'connecting', null)
+    const candidates = await send(round, HUB_CANDIDATE_LIMIT_MS, context => requestCandidates(networkType, round.useIpHint, context))
+    const weak = networkType === '2g' || networkType === '3g' || networkType === 'unknown'
+    const windowMs = weak ? 2_000 : 1_200
+    const applicable = applicableCandidates(candidates, networkType).slice(0, weak ? 2 : 3)
+    const responses = await probeNodes(round, applicable, windowMs, checkTime(round) + windowMs)
+    let best: (typeof responses)[number] | undefined
+    for (const response of responses) {
+      if (!best || response.elapsedMs < best.elapsedMs) {
+        best = response
+      }
+    }
+    if (!best) {
+      throw new SpeedTestError('no-node')
+    }
+    round.probeMs = best.elapsedMs
+    return best.candidate
   }
 
   async function measureLatency(round: Round, channel: SpeedTestChannel): Promise<number> {
@@ -319,15 +378,20 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
     phase: 'download' | 'upload',
     probeBytes: number,
     totalBytes: number,
-    open: (bytes: number, context: SpeedTestRequestContext) => SpeedTestRequest<SpeedTestThroughputSample>,
+    open: (bytes: number, context: SpeedTestRequestContext & { remainingBytes: number }) => SpeedTestRequest<SpeedTestThroughputSample>,
   ): Promise<number> {
-    const probe = await send(round, PROBE_LIMIT_MS, context => open(probeBytes, context))
+    const directionDeadline = round.hub ? checkTime(round) + DIRECTION_LIMIT_MS : round.deadline
+    const probe = await send(round, PROBE_LIMIT_MS, context => open(probeBytes, { ...context, remainingBytes: totalBytes }), 'stop', directionDeadline)
     showProgress(round, phase, throughputSampleMbps(probe, probeBytes))
 
-    const bytes = formalSampleBytes(probe, totalBytes - probeBytes)
-    const sample = await send(round, FORMAL_SAMPLE_LIMIT_MS, context => open(bytes, context))
+    const remainingBytes = totalBytes - probeBytes
+    const bytes = formalSampleBytes(probe, remainingBytes)
+    const sample = await send(round, FORMAL_SAMPLE_LIMIT_MS, context => open(bytes, { ...context, remainingBytes }), 'stop', directionDeadline)
     throughputSampleMbps(sample, bytes)
     const mbps = throughputMbps([probe, sample])
+    if (round.hub && bytes === remainingBytes && probe.elapsedMs + sample.elapsedMs < 1_000) {
+      round.budgetLimited = { ...round.budgetLimited, [phase]: true }
+    }
     showProgress(round, phase, mbps)
     return mbps
   }
@@ -343,7 +407,9 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
       let candidates: readonly SpeedTestCandidate[] = []
       let configurationFailure: SpeedTestStopReason | undefined
       try {
-        candidates = snapshotCandidates(deps.readCandidates())
+        if (deps.readCandidates) {
+          candidates = snapshotCandidates(deps.readCandidates())
+        }
       }
       catch (error) {
         configurationFailure = failureReason(error, 'unconfigured')
@@ -375,7 +441,10 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
         stop(round, configurationFailure)
         return
       }
-      const { channel, nodeId, label: nodeLabel, methodId } = await selectNode(round, candidates, networkType)
+      const { fetchCandidates } = deps
+      const { channel, nodeId, label: nodeLabel, methodId } = await (fetchCandidates
+        ? selectHubNode(round, networkType, fetchCandidates)
+        : selectNode(round, candidates, networkType))
       const channelId = channel.id
       const limits = getSpeedTestTrafficLimits(networkType)
       const latencyMs = await measureLatency(round, channel)
@@ -414,14 +483,14 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
         completedAt,
         networkType,
       }
-      finish(round, { status: 'succeeded', roundId: round.id, result })
+      finish(round, { status: 'succeeded', roundId: round.id, result, ...measurementDetails(round) })
     }
     catch (error) {
       stop(round, failureReason(error, 'network'))
     }
   }
 
-  function start(): Promise<SpeedTestOutcome> {
+  function start(options?: SpeedTestStartOptions): Promise<SpeedTestOutcome> {
     if (active) {
       return active.outcome
     }
@@ -437,6 +506,8 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
       deadline: startedAt + ROUND_LIMIT_MS,
       seq: 0,
       sealed: false,
+      hub: !!deps.fetchCandidates,
+      useIpHint: options?.useIpHint === true,
       completed: {},
       pending: new Map(),
       outcome,

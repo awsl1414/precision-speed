@@ -2,11 +2,12 @@ import type {
   SpeedTestChannelFailureKind,
   SpeedTestClock,
   SpeedTestRequest,
+  SpeedTestStopReason,
 } from '../../features/speed-test/index.ts'
 import type { WechatRequest, WechatResponseHeaders } from '../wechat/request.ts'
 import type { HttpResponsePolicy } from './http-response.ts'
 import { requestWechat } from '../wechat/request.ts'
-import { failRequest, HttpRequestFailure, verifyResponseHeaders } from './http-response.ts'
+import { acceptsStatus, failRequest, HttpRequestFailure, verifyResponseHeaders } from './http-response.ts'
 
 export interface HttpRequestDependencies {
   readonly clock: Pick<SpeedTestClock, 'now' | 'schedule'>
@@ -26,7 +27,7 @@ export function rejectedRequest<T>(kind: SpeedTestChannelFailureKind): SpeedTest
 export function requestBinary<T>(
   { clock, request = requestWechat }: HttpRequestDependencies,
   exchange: Exchange,
-  result: (data: ArrayBuffer, elapsedMs: number) => T,
+  result: (data: ArrayBuffer, elapsedMs: number, response: WechatResponseHeaders & { statusCode: number }) => T,
 ): SpeedTestRequest<T> {
   const { url, method, timeoutMs, policy } = exchange
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1) {
@@ -57,18 +58,22 @@ export function requestBinary<T>(
       try {
         detach()
       }
-      catch {}
+      catch {
+        // 部分宿主在任务结束时已移除监听，仍须尝试中止句柄。
+      }
     }
     if (abortPending && task) {
       abortPending = false
       try {
         task.abort()
       }
-      catch {}
+      catch {
+        // 宿主拒绝重复中止时，已封存的回调仍不能改变结果。
+      }
     }
   }
 
-  function stop(kind: SpeedTestChannelFailureKind, abort: boolean) {
+  function stop(kind: SpeedTestStopReason, abort: boolean) {
     if (settled) {
       return
     }
@@ -132,15 +137,16 @@ export function requestBinary<T>(
           return
         }
         try {
-          if (response.statusCode !== policy.status) {
+          if (!acceptsStatus(policy, response.statusCode)) {
             failRequest('http')
           }
           const bytes = verifyResponseHeaders(response, policy)
-          if ((declaredBytes !== undefined && bytes !== declaredBytes)
-            || !(response.data instanceof ArrayBuffer) || response.data.byteLength !== bytes) {
+          if ((declaredBytes !== undefined && bytes !== declaredBytes) || !(response.data instanceof ArrayBuffer)
+            || response.data.byteLength < 1 || response.data.byteLength > policy.maxResponseBytes
+            || (bytes !== undefined && response.data.byteLength !== bytes)) {
             failRequest('protocol')
           }
-          const value = result(response.data, elapsedMs)
+          const value = result(response.data, elapsedMs, response)
           settled = true
           cleanup()
           resolve(value)

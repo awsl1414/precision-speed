@@ -1,4 +1,4 @@
-import type { SpeedTestChannelFailureKind } from '../../features/speed-test/index.ts'
+import type { SpeedTestStopReason } from '../../features/speed-test/index.ts'
 import type { WechatResponseHeaders } from '../wechat/request.ts'
 
 const CACHE_HEADERS = ['cache-status', 'x-cache', 'x-cache-status', 'cf-cache-status', 'x-proxy-cache']
@@ -16,31 +16,36 @@ const RESPONSE_HEADERS = new Set([
 ])
 
 export interface HttpResponsePolicy {
-  readonly status: number
+  readonly status: number | readonly number[]
   readonly mediaType: 'application/octet-stream' | 'text/plain' | 'application/json'
   readonly maxResponseBytes: number
   readonly exactBytes?: number
+  readonly allowUnknownLength?: true
 }
 
 export class HttpRequestFailure extends Error {
-  readonly kind: SpeedTestChannelFailureKind
+  readonly kind: SpeedTestStopReason
 
-  constructor(kind: SpeedTestChannelFailureKind) {
+  constructor(kind: SpeedTestStopReason) {
     super(kind)
     this.kind = kind
   }
 }
 
-export function failRequest(kind: SpeedTestChannelFailureKind): never {
+export function failRequest(kind: SpeedTestStopReason): never {
   throw new HttpRequestFailure(kind)
+}
+
+export function acceptsStatus(policy: HttpResponsePolicy, status: number): boolean {
+  return typeof policy.status === 'number' ? policy.status === status : policy.status.includes(status)
 }
 
 export function verifyResponseHeaders(
   { statusCode, header }: WechatResponseHeaders,
   policy: HttpResponsePolicy,
-): number {
+): number | undefined {
   // 开发者工具的响应头事件可能不带状态码，完成回调仍需验证状态和头。
-  if (statusCode !== undefined && statusCode !== policy.status) {
+  if (statusCode !== undefined && !acceptsStatus(policy, statusCode)) {
     failRequest('http')
   }
 
@@ -61,7 +66,9 @@ export function verifyResponseHeaders(
     failRequest('http')
   }
   const encoding = headers.get('content-encoding')?.toLowerCase()
-  if ((encoding !== undefined && encoding !== 'identity') || headers.has('transfer-encoding')) {
+  const transferEncoding = headers.get('transfer-encoding')?.toLowerCase()
+  if ((encoding !== undefined && encoding !== 'identity')
+    || (transferEncoding !== undefined && (!policy.allowUnknownLength || transferEncoding !== 'chunked' || headers.has('content-length')))) {
     failRequest('protocol')
   }
   const age = headers.get('age')
@@ -84,8 +91,10 @@ export function verifyResponseHeaders(
     failRequest('protocol')
   }
 
-  // 本协议使用可在头事件中核验的长度约束轻量响应和下载。
   const length = headers.get('content-length')
+  if (length === undefined && policy.allowUnknownLength && policy.exactBytes === undefined) {
+    return undefined
+  }
   const bytes = Number(length)
   if (!length || !/^[1-9]\d*$/.test(length) || !Number.isSafeInteger(bytes)
     || bytes > policy.maxResponseBytes || (policy.exactBytes !== undefined && bytes !== policy.exactBytes)) {

@@ -36,6 +36,8 @@ export function failureReason(error: unknown, fallback: SpeedTestStopReason): Sp
       case 'http':
       case 'protocol':
       case 'unconfigured':
+      case 'rate-limited':
+      case 'no-node':
         return error.kind
     }
   }

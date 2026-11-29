@@ -201,6 +201,41 @@ export function createWechatNetwork(getHost: () => NetworkHost, verifyCellularSi
   return { readConnection, subscribeConnection, readWifiSignal, readSignal, readLocalIp, copyText }
 }
 
+export function createWechatSpeedTestConnection(getHost: () => Pick<NetworkHost, 'getNetworkType' | 'onNetworkStatusChange' | 'offNetworkStatusChange'>) {
+  let revision = 0
+  let latest: ConnectionType = 'unknown'
+  return {
+    async readConnection(): Promise<ConnectionType> {
+      const initialRevision = revision
+      const sample = await readNetworkSample(getHost())
+      return revision === initialRevision ? normalizeConnection(sample?.networkType) : latest
+    },
+    subscribeConnection(listener: ConnectionListener): () => void {
+      const host = getHost()
+      if (!host.onNetworkStatusChange || !host.offNetworkStatusChange) {
+        return () => {}
+      }
+      let active = true
+      const onChange = (event: WechatMiniprogram.OnNetworkStatusChangeListenerResult | WechatMiniprogram.GeneralCallbackResult) => {
+        if (active && event && 'isConnected' in event && typeof event.isConnected === 'boolean') {
+          latest = event.isConnected ? normalizeConnection(event.networkType) : 'offline'
+          revision++
+          listener(latest)
+        }
+      }
+      host.onNetworkStatusChange(onChange)
+      return () => {
+        if (active) {
+          active = false
+          host.offNetworkStatusChange?.(onChange)
+        }
+      }
+    },
+  }
+}
+
+export const wechatSpeedTestConnection = createWechatSpeedTestConnection(() => wx)
+
 const wechatNetwork = createWechatNetwork(() => wx)
 
 export const { readConnection, subscribeConnection, readWifiSignal, readLocalIp } = wechatNetwork

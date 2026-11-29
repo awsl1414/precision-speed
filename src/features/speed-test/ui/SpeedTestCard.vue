@@ -40,6 +40,7 @@ const stoppedMessages: Record<SpeedTestStopReason, string> = {
   'protocol': '未获得有效的测速读数，请重试。',
   'unconfigured': '测速服务暂不可用，请稍后重试。',
   'no-node': noNodeHint,
+  'rate-limited': '测速选站请求过于频繁，请稍后重试。',
   'timing': '本次测量计时异常，请重试。',
 }
 
@@ -97,12 +98,27 @@ function metric(name: string, formatted: string, unit: string) {
     : { value: formatted, ariaLabel: `${name}：${formatted}` }
 }
 
+const showPartial = computed(() => props.state.status === 'stopped' && (props.state.failedPhase !== undefined))
+const probeLabel = computed(() => props.state.status !== 'idle' && props.state.probeMs !== undefined
+  ? `HTTP 选点探测 ${formatLatency(props.state.probeMs)}`
+  : '')
+
 const metrics = computed(() => {
-  const values = result.value ?? (props.state.status === 'running' ? props.state.completed : undefined)
+  const { state } = props
+  const values = result.value ?? (state.status === 'running' || state.status === 'stopped' ? state.completed : undefined)
+  const status = (phase: 'latency' | 'download' | 'upload', formatted: string) => {
+    if (state.status === 'stopped' && state.failedPhase === phase) {
+      return state.reason === 'timeout' ? '无响应' : '失败'
+    }
+    if (state.status !== 'idle' && phase !== 'latency' && state.budgetLimited?.[phase] && formatted !== '—') {
+      return `${formatted}（受预算限制）`
+    }
+    return formatted
+  }
   return {
-    download: metric('下载', formatSpeed(values?.downloadMbps, props.unit), props.unit),
-    upload: metric('上传', formatSpeed(values?.uploadMbps, props.unit), props.unit),
-    latency: metric('延迟', formatLatency(values?.latencyMs), 'ms'),
+    download: metric('下载', status('download', formatSpeed(values?.downloadMbps, props.unit)), props.unit),
+    upload: metric('上传', status('upload', formatSpeed(values?.uploadMbps, props.unit)), props.unit),
+    latency: metric('延迟', status('latency', formatLatency(values?.latencyMs)), 'ms'),
   }
 })
 
@@ -196,13 +212,18 @@ function startOrRetest() {
           <text
             class="speed-card__hint-line"
             :class="{ 'speed-card__hint--alert': hasAlert && !hasNoNodes, 'speed-card__hint--info': hasNoNodes }"
-          >{{ actionHint }}</text>
+          >
+            {{ actionHint }}
+          </text>
         </view>
         <view class="speed-card__divider" />
       </view>
 
       <view class="speed-card__metrics" :class="{ 'speed-card__metrics--result': result }">
-        <SpeedMetrics :download="metrics.download" :upload="metrics.upload" :latency="metrics.latency" :show-values="!!activePhase || !!result" />
+        <text v-if="probeLabel" class="speed-card__metadata">
+          {{ probeLabel }}
+        </text>
+        <SpeedMetrics :download="metrics.download" :upload="metrics.upload" :latency="metrics.latency" :show-values="!!activePhase || !!result || showPartial" />
       </view>
 
       <view v-if="comparison" class="speed-card__comparison">

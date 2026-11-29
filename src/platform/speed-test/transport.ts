@@ -3,7 +3,7 @@ import type { HttpRequestDependencies } from './http-request.ts'
 import type { HttpSpeedTestCandidate, SpeedTestMethod, SpeedTestQualification } from './manifest.ts'
 import { rejectedRequest, requestBinary } from './http-request.ts'
 import { failRequest, readAscii } from './http-response.ts'
-import { DEFAULT_SPEED_TEST_MANIFEST, readEnabledNodes, SPEED_TEST_METHODS } from './manifest.ts'
+import { DEFAULT_SPEED_TEST_MANIFEST, LIGHT_RESPONSE_LIMIT_BYTES, readEnabledNodes, SPEED_TEST_METHODS } from './manifest.ts'
 
 type ValidatedNode = ReturnType<typeof readEnabledNodes>[number]
 type Endpoint = ValidatedNode['endpoints'][keyof ValidatedNode['endpoints']]
@@ -39,23 +39,13 @@ function uploadPayload(bytes: number): ArrayBuffer {
 }
 
 function createChannel(
-  { nodeId, origin, endpoints }: Pick<ValidatedNode, 'nodeId' | 'origin' | 'endpoints'>,
+  nodeId: string,
+  endpoints: ValidatedNode['endpoints'],
   method: SampleLimits,
   deps: HttpRequestDependencies,
-  nonce: () => string,
+  url: (endpoint: Endpoint, bytes?: number) => string,
   observe?: (sample: QualificationSample) => void,
 ): SpeedTestChannel {
-  function url(endpoint: Endpoint, bytes?: number): string {
-    const params: string[] = []
-    if (bytes !== undefined) {
-      params.push(`size=${bytes}`)
-    }
-    if (endpoint.cacheBusterParam) {
-      params.push(`${endpoint.cacheBusterParam}=${nonce()}`)
-    }
-    return `${origin}${endpoint.path}${params.length ? `?${params.join('&')}` : ''}`
-  }
-
   return Object.freeze<SpeedTestChannel>({
     id: nodeId,
     ping(context) {
@@ -126,6 +116,56 @@ function createChannel(
   })
 }
 
+const HUB_ENDPOINTS = {
+  ping: { path: '/hello', status: 200, maxResponseBytes: LIGHT_RESPONSE_LIMIT_BYTES, body: 'hello\n' },
+  download: { path: '/download', status: 200, mediaType: 'application/octet-stream' },
+  upload: { path: '/upload', status: 201, maxResponseBytes: LIGHT_RESPONSE_LIMIT_BYTES, receipt: 'size=<N>', lineEnding: 'lf' },
+} as const
+
+export function createHubNodeProfiles(
+  deps: HttpRequestDependencies,
+  nodeId: string,
+  urls: Readonly<Record<keyof typeof HUB_ENDPOINTS, string>>,
+) {
+  const endpoints = new Map<Endpoint, string>([
+    [HUB_ENDPOINTS.ping, urls.ping],
+    [HUB_ENDPOINTS.download, urls.download],
+    [HUB_ENDPOINTS.upload, urls.upload],
+  ])
+  const url = (endpoint: Endpoint, bytes?: number) => {
+    const base = endpoints.get(endpoint)
+    if (!base) {
+      failRequest('protocol')
+    }
+    return bytes === undefined ? base : `${base}?size=${bytes}`
+  }
+  const profile = (method: SpeedTestMethod) => ({
+    methodId: method.methodId,
+    channel: createChannel(nodeId, HUB_ENDPOINTS, method, deps, url),
+  })
+  return { wifi: profile(SPEED_TEST_METHODS.wifi), conservative: profile(SPEED_TEST_METHODS.conservative) }
+}
+
+function createLegacyChannel(
+  { nodeId, origin, endpoints }: Pick<ValidatedNode, 'nodeId' | 'origin' | 'endpoints'>,
+  method: SampleLimits,
+  deps: HttpRequestDependencies,
+  nonce: () => string,
+  observe?: (sample: QualificationSample) => void,
+) {
+  function url(endpoint: Endpoint, bytes?: number): string {
+    const params: string[] = []
+    if (bytes !== undefined) {
+      params.push(`size=${bytes}`)
+    }
+    if (endpoint.cacheBusterParam) {
+      params.push(`${endpoint.cacheBusterParam}=${nonce()}`)
+    }
+    return `${origin}${endpoint.path}${params.length ? `?${params.join('&')}` : ''}`
+  }
+  return createChannel(nodeId, endpoints, method, deps, url, observe)
+}
+
 function createNonce(random: () => number) {
   let counter = 0
   return () => {
@@ -146,13 +186,13 @@ export function createHttpSpeedTestTransport(
       ...(node.profiles.wifi && {
         wifi: Object.freeze({
           methodId: node.profiles.wifi.methodId,
-          channel: createChannel(node, node.profiles.wifi, deps, nonce),
+          channel: createLegacyChannel(node, node.profiles.wifi, deps, nonce),
         }),
       }),
       ...(node.profiles.conservative && {
         conservative: Object.freeze({
           methodId: node.profiles.conservative.methodId,
-          channel: createChannel(node, node.profiles.conservative, deps, nonce),
+          channel: createLegacyChannel(node, node.profiles.conservative, deps, nonce),
         }),
       }),
     })
@@ -175,10 +215,10 @@ export function createQualificationTransport(
     province,
     carrier,
     profiles: {
-      [profile]: { methodId: method.methodId, channel: createChannel(node, method, deps, nonce, observe) },
+      [profile]: { methodId: method.methodId, channel: createLegacyChannel(node, method, deps, nonce, observe) },
     },
   }]
-  const smallSamples = createChannel(node, {
+  const smallSamples = createLegacyChannel(node, {
     downloadStepBytes: 1024,
     uploadStepBytes: 1024,
     maxDownloadBytes: 2048,

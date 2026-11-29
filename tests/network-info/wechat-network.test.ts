@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 用项目指定的 Node 版本运行测试，避免增加测试依赖。
 import { test } from 'node:test'
 import { formatSignalStrength } from '../../src/features/network-info/index.ts'
-import { createWechatNetwork } from '../../src/platform/wechat/network.ts'
+import { createWechatNetwork, createWechatSpeedTestConnection } from '../../src/platform/wechat/network.ts'
 
 type NetworkHost = ReturnType<Parameters<typeof createWechatNetwork>[0]>
 
@@ -62,6 +62,32 @@ function fixture(verify?: Parameters<typeof createWechatNetwork>[1]) {
     setWifiSample: (strength: number, identity?: string) => { sample = wifiSample(strength, identity) },
   }
 }
+
+test('测速专用订阅只读制式，独立处理宿主事件、晚回调和解绑', async () => {
+  const { host, registered, networkChanged, isListening } = fixture()
+  let reply: WechatMiniprogram.GetNetworkTypeOption['success']
+  host.getNetworkType = ({ success }) => {
+    reply = success
+  }
+  host.startWifi = () => assert.fail('测速不得开启 Wi-Fi 读取')
+  host.getConnectedWifi = () => assert.fail('测速不得读取 Wi-Fi 身份')
+  host.getLocalIPAddress = () => assert.fail('测速不得读取局域网地址')
+  const connection = createWechatSpeedTestConnection(() => host as unknown as NetworkHost)
+  const events: ConnectionType[] = []
+  const unsubscribe = connection.subscribeConnection(type => events.push(type))
+  const reading = connection.readConnection()
+  networkChanged('wifi', false)
+  reply?.(networkSample('wifi') as WechatMiniprogram.GetNetworkTypeSuccessCallbackResult)
+  assert.equal(await reading, 'offline')
+  networkChanged('wifi')
+  networkChanged('wifi')
+  assert.deepEqual(events, ['offline', 'wifi', 'wifi'])
+  unsubscribe()
+  unsubscribe()
+  registered[0]({ networkType: '4g', isConnected: true })
+  assert.deepEqual(events, ['offline', 'wifi', 'wifi'])
+  assert.equal(isListening(), false)
+})
 
 test('一次原生监听向所有订阅者报告断网、重连及相同制式事件', async () => {
   const { network, networkChanged, isListening, registered, setNetworkSample } = fixture()

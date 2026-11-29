@@ -2,15 +2,15 @@
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createContext, runInContext } from 'node:vm'
 import { buildTestArtifact } from 'weapp-vite/test'
-import { harness, ORIGIN, responseHeaders, textBytes, transportManifest } from '../speed-test-http/fixture.ts'
+import { harness, responseHeaders, textBytes } from '../speed-test-http/fixture.ts'
+import { FIRST_NODE, HUB_APP, HUB_ORIGIN, HUB_ROUTE, hubFixture, hubNode, jsonFixture } from '../speed-test-http/hub-fixture.ts'
 
 const pagePath = 'pages/index/index'
 const cardPath = 'features/speed-test/ui/SpeedTestCard'
@@ -18,10 +18,13 @@ const noNode = 'ready:当前无可用测速节点，请稍后重试。'
 const cancelled = 'ready:本次测速已取消'
 const searching = 'running:connecting:searching'
 
-async function buildHome(t: TestContext, manifest: object) {
-  const directory = await mkdtemp(join(tmpdir(), 'precision-speed-home-'))
+async function buildHome(t: TestContext, enabled = false) {
+  await mkdir('.tmp', { recursive: true })
+  const directory = await mkdtemp(resolve('.tmp', 'precision-speed-home-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const original = new Map([
+    'VITE_PRECISION_SPEED_HUB_ORIGIN',
+    'VITE_PRECISION_SPEED_HUB_APP',
     'VITE_PRECISION_SPEED_TEST_MANIFEST',
     'VITE_PRECISION_SPEED_TEST_EGRESS',
     'VITE_PRECISION_SPEED_TEST_QUALIFICATION',
@@ -32,7 +35,8 @@ async function buildHome(t: TestContext, manifest: object) {
   for (const key of original.keys()) {
     process.env[key] = ''
   }
-  process.env.VITE_PRECISION_SPEED_TEST_MANIFEST = JSON.stringify(manifest)
+  process.env.VITE_PRECISION_SPEED_HUB_ORIGIN = enabled ? HUB_ORIGIN : ''
+  process.env.VITE_PRECISION_SPEED_HUB_APP = enabled ? HUB_APP : ''
   try {
     const artifact = await buildTestArtifact({ outDir: directory })
     return artifact.miniprogramRootPath
@@ -176,6 +180,11 @@ async function renderHome(directory: string, connection: Connection, visible = t
       assert.ok(handler)
       page.__weapp_vite_inline({ type: 'close', currentTarget: { dataset: { wd: 1, wi: handler } } })
     },
+    tapIpHint() {
+      const handler = pageWxml.match(/<button class="[^"]*speed-home__ip-hint-button[^"]*"[^>]+data-wi-tap="([^"]+)"/)?.[1]
+      assert.ok(handler)
+      page.__weapp_vite_inline({ type: 'tap', currentTarget: { dataset: { wd: 1, wi: handler } } })
+    },
     tap(button: 'start' | 'cancel' | 'unit') {
       const handler = cardWxml.match(new RegExp(`<button class="[^"]*speed-card__${button}\\b[^"]*"[^>]+data-wi-tap="([^"]+)"`))?.[1]
       assert.ok(handler)
@@ -214,7 +223,7 @@ async function renderHome(directory: string, connection: Connection, visible = t
 }
 
 test('待测速圆环只在首页可见且可操作时循环，开始确认或显示无节点时恢复静态', async (t) => {
-  const directory = await buildHome(t, { ...transportManifest(), nodes: [] })
+  const directory = await buildHome(t)
   const css = readFileSync(join(directory, `${cardPath}.wxss`), 'utf8')
   const mediaRule = css.match(/@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.speed-card__start-ring--animated[^{}]*\{\s*animation:\s*([\w-]+)\s+2\.5s ease-in-out infinite;?\s*\}\s*\}/)
   assert.ok(mediaRule)
@@ -240,81 +249,46 @@ test('待测速圆环只在首页可见且可操作时循环，开始确认或�
   assert.equal(await home.frame(), 'ready:测速会消耗流量')
   assert.equal(await home.ringIsAnimated(), false)
   home.connections[0]('wifi')
-  assert.equal(await home.frame(), noNode)
+  assert.equal(await home.frame(), 'ready:测速服务暂不可用，请稍后重试。')
   assert.equal(await home.ringIsAnimated(), false)
+  assert.equal(home.calls.length, 0)
 })
 
-test('空清单和当前档位无候选时，编译后的首页从待测直接显示无节点提示', async (t) => {
-  const manifest = transportManifest()
-  const [node] = manifest.nodes
-  for (const [name, nodes, connection, ready] of [
-    ['空清单', [], 'wifi', 'ready:测速会消耗流量'],
-    ['仅 Wi-Fi 档的清单遇到蜂窝网络', [{ ...node, profiles: { wifi: node.profiles.wifi } }], '4g', 'ready:测速会消耗流量，请留意流量套餐'],
-  ] as const) {
-    await t.test(name, async (t) => {
-      const home = await renderHome(await buildHome(t, { ...manifest, nodes }), connection)
-      const sequence = [await home.frame()]
-      home.tap('start')
-      home.tap('start')
-      assert.equal(home.connections.length, 1)
-      sequence.push(await home.frame())
-      home.connections[0](connection)
-      sequence.push(await home.frame())
-      home.tap('start')
-      sequence.push(await home.frame())
-      home.connections[1](connection)
-      sequence.push(await home.frame())
-      assert.deepEqual(sequence, [ready, ready, noNode, noNode, noNode])
-      assert.deepEqual(home.calls, [])
-      assert.deepEqual(home.navigation, [])
-    })
-  }
-})
-
-test('探测失败仅显示一次选点，取消后的回执不覆盖重试，找到节点后进入正式测量', async (t) => {
-  const home = await renderHome(await buildHome(t, transportManifest()), 'wifi')
-  const sequence = [await home.frame()]
+test('编译后的首页等待连接不闪现测量，失败可重试，前台切页继续同一轮', async (t) => {
+  const home = await renderHome(await buildHome(t, true), 'wifi')
+  const ready = 'ready:测速会消耗流量'
+  assert.equal(await home.frame(), ready)
+  assert.equal(home.calls.length, 0)
   home.tap('start')
+  home.tap('start')
+  assert.equal(home.connections.length, 1)
+  assert.equal(await home.frame(), ready)
   home.connections[0]('wifi')
-  sequence.push(await home.frame())
-  assert.equal(await home.ringIsAnimated(), false)
-  assert.ok(home.calls[0].options.url.startsWith(`${ORIGIN}/hello?`))
-  home.calls[0].options.fail({ errMsg: 'request:fail fixture unreachable' })
-  home.calls[0].options.complete()
-  sequence.push(await home.frame())
+  assert.equal(await home.frame(), searching)
+  assert.equal(home.calls[0].options.url, `${HUB_ROUTE}?network_type=wifi`)
+  const unavailable = jsonFixture({ code: 'service_unavailable', message: 'fixture', details: null })
+  home.calls[0].success(unavailable.data, unavailable.headers, 503)
+  assert.equal(await home.frame(), noNode)
 
-  home.tap('start')
+  home.tapIpHint()
   home.connections[1]('wifi')
-  sequence.push(await home.frame())
-  home.tap('cancel')
-  sequence.push(await home.frame())
-  assert.equal(await home.ringIsAnimated(), false)
-  assert.equal(home.calls[1].aborts, 1)
-
-  home.tap('start')
+  assert.equal(await home.frame(), searching)
+  assert.equal(home.calls[1].options.url, `${HUB_ROUTE}?network_type=wifi&use_ip_hint=true`)
+  home.hide()
+  await home.show()
+  assert.equal(await home.frame(), searching)
+  assert.equal(home.calls.length, 2)
+  const fixture = jsonFixture(hubFixture(hubNode(FIRST_NODE, 'node-a')))
+  home.calls[1].success(fixture.data, fixture.headers)
+  assert.equal(await home.frame(), searching)
+  assert.equal(home.calls[2].options.url, `${FIRST_NODE}/hello`)
   const bytes = textBytes('hello\n')
   const headers = responseHeaders(bytes.byteLength, 'text/plain')
-  home.calls[1].success(bytes, headers)
-  sequence.push(await home.frame())
-  home.connections[2]('wifi')
-  sequence.push(await home.frame())
   home.advance(100)
   home.calls[2].success(bytes, headers)
-  sequence.push(await home.frame())
+  assert.equal(await home.frame(), 'running:latency:')
   home.tap('cancel')
-  sequence.push(await home.frame())
-  assert.equal(home.calls.length, 4)
-  assert.ok(home.calls.every(call => call.options.url.startsWith(`${ORIGIN}/hello?`)))
-  assert.deepEqual(sequence, [
-    'ready:测速会消耗流量',
-    searching,
-    noNode,
-    searching,
-    cancelled,
-    cancelled,
-    searching,
-    'running:latency:',
-    cancelled,
-  ])
+  assert.equal(await home.frame(), cancelled)
+  assert.equal(home.calls[3].aborts, 1)
   assert.deepEqual(home.navigation, [])
 })

@@ -26,7 +26,7 @@ export interface SpeedTestThroughputSample extends SpeedTestLatencySample {
   readonly bytes: number
 }
 
-export type SpeedTestChannelFailureKind = 'timeout' | 'aborted' | 'network' | 'http' | 'protocol' | 'unconfigured'
+export type SpeedTestChannelFailureKind = 'timeout' | 'aborted' | 'network' | 'http' | 'protocol' | 'unconfigured' | 'rate-limited'
 
 export interface SpeedTestChannelFailure {
   readonly kind: SpeedTestChannelFailureKind
@@ -68,12 +68,28 @@ export interface SpeedTestCandidate {
   readonly profiles: Readonly<Partial<Record<SpeedTestTrafficProfile, SpeedTestCandidateProfile>>>
 }
 
-export interface SpeedTestDependencies {
+export interface SpeedTestStartOptions {
+  readonly useIpHint?: boolean
+}
+
+type SpeedTestCandidateSource = {
+  readonly fetchCandidates: (
+    networkType: SpeedTestNetworkType,
+    useIpHint: boolean,
+    context: SpeedTestRequestContext,
+  ) => SpeedTestRequest<readonly SpeedTestCandidate[]>
+  readonly readCandidates?: never
+  readonly lookupEgress?: never
+} | {
+  readonly fetchCandidates?: never
+  readonly readCandidates: () => readonly SpeedTestCandidate[]
+  readonly lookupEgress?: (context: SpeedTestRequestContext) => SpeedTestRequest<EgressHint>
+}
+
+export type SpeedTestDependencies = SpeedTestCandidateSource & {
   readonly clock: SpeedTestClock
   // 业务上报使用同一轮次 ID 去重，装配层负责提供跨会话唯一的标识。
   readonly createRoundId: () => string
-  readonly readCandidates: () => readonly SpeedTestCandidate[]
-  readonly lookupEgress?: (context: SpeedTestRequestContext) => SpeedTestRequest<EgressHint>
   readonly readConnection: () => Promise<ConnectionType>
   // 由平台层识别连接变化。同一网络类型的切换也会中止本轮，初始快照通过 readConnection 提供。
   readonly subscribeConnection: (onChange: (type: ConnectionType) => void) => () => void
@@ -114,7 +130,13 @@ export type SpeedTestStopReason
 
 export type SpeedTestPhase = 'connecting' | 'latency' | 'download' | 'upload'
 
-export interface SpeedTestRunningState {
+export interface SpeedTestMeasurementDetails {
+  readonly probeMs?: number
+  readonly failedPhase?: Exclude<SpeedTestPhase, 'connecting'>
+  readonly budgetLimited?: Readonly<Partial<Record<'download' | 'upload', true>>>
+}
+
+export interface SpeedTestRunningState extends SpeedTestMeasurementDetails {
   readonly status: 'running'
   readonly roundId: string
   readonly phase: SpeedTestPhase
@@ -123,13 +145,13 @@ export interface SpeedTestRunningState {
   readonly completed: Partial<SpeedTestMetrics>
 }
 
-export interface SpeedTestSucceeded {
+export interface SpeedTestSucceeded extends SpeedTestMeasurementDetails {
   readonly status: 'succeeded'
   readonly roundId: string
   readonly result: SpeedTestMeasuredResult
 }
 
-export interface SpeedTestStopped {
+export interface SpeedTestStopped extends SpeedTestMeasurementDetails {
   readonly status: 'stopped'
   readonly roundId: string
   readonly reason: SpeedTestStopReason
@@ -143,7 +165,7 @@ export type SpeedTestListener = (state: SpeedTestState) => void
 export interface SpeedTestSession {
   readonly getState: () => SpeedTestState
   readonly subscribe: (listener: SpeedTestListener) => () => void
-  readonly start: () => Promise<SpeedTestOutcome>
+  readonly start: (options?: SpeedTestStartOptions) => Promise<SpeedTestOutcome>
   readonly cancel: () => void
   readonly onAppHide: () => void
 }

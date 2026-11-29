@@ -1,5 +1,5 @@
 import type { createSpeedHistory } from '../../history/index.ts'
-import type { SpeedTestSession, SpeedTestState } from '../index.ts'
+import type { SpeedTestSession, SpeedTestStartOptions, SpeedTestState } from '../index.ts'
 import type { SpeedTestResultFeedback } from '../ui/result-feedback.ts'
 
 interface SpeedTestHomeView {
@@ -13,7 +13,7 @@ interface SpeedTestHomeSnapshot extends SpeedTestHomeView {
 
 type History = Pick<ReturnType<typeof createSpeedHistory>, 'saveSuccessfulResult' | 'onDeleted'>
 
-export function createSpeedTestHome(session: SpeedTestSession, history: History) {
+export function createSpeedTestHome(session: SpeedTestSession, history?: History) {
   const listeners = new Set<(snapshot: SpeedTestHomeSnapshot) => void>()
   let snapshot: SpeedTestHomeSnapshot = { state: { status: 'idle' } }
   let lastSuccessfulRound: string | undefined
@@ -30,7 +30,7 @@ export function createSpeedTestHome(session: SpeedTestSession, history: History)
       publish({ state, display: snapshot.display ?? snapshot })
       return
     }
-    if (state.status !== 'succeeded') {
+    if (state.status !== 'succeeded' || !history) {
       publish({ state })
       return
     }
@@ -47,7 +47,7 @@ export function createSpeedTestHome(session: SpeedTestSession, history: History)
 
   session.subscribe(receiveState)
   receiveState(session.getState())
-  history.onDeleted((id) => {
+  history?.onDeleted((id) => {
     const { state: displayed } = snapshot.display ?? snapshot
     if (displayed.status === 'succeeded' && displayed.result.id === id) {
       publish(snapshot.display
@@ -62,7 +62,7 @@ export function createSpeedTestHome(session: SpeedTestSession, history: History)
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    start: () => session.start(),
+    start: (options?: SpeedTestStartOptions) => session.start(options),
     cancel: () => session.cancel(),
     onAppHide: () => session.onAppHide(),
   }

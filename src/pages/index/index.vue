@@ -5,21 +5,12 @@ import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
-import HistoryPublicationSheet from '../../features/history/components/HistoryPublicationSheet.vue'
-import { formatHistoryTime } from '../../features/history/format'
-import { speedHistory, speedUnitPreference } from '../../features/history/runtime'
-import IdentityLogin from '../../features/identity/IdentityLogin.vue'
+import { speedUnitPreference } from '../../features/history/runtime'
 import { formatNetworkSummary, initialNetworkDetails } from '../../features/network-info'
-import { RANKING_WINDOW_MS } from '../../features/ranking/index.ts'
-import { toResultComparison } from '../../features/ranking/presentation.ts'
-import { rankingRuntime } from '../../features/ranking/ranking-runtime.ts'
-import { rankingPublication } from '../../features/ranking/ranking-services.ts'
-import { useRankingConfirmation } from '../../features/ranking/use-confirmation.ts'
 import SpeedTestCard from '../../features/speed-test/ui/SpeedTestCard.vue'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
 import { openPage, syncTabBar } from '../../platform/wechat/navigation'
 import { networkInformation } from '../../platform/wechat/network'
-import { speedTestHome } from '../../platform/wechat/speed-test-runtime'
+import { speedTestHome, speedTestHubConfigured } from '../../platform/wechat/speed-test-runtime'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
 definePageJson({ navigationBarTitleText: '精准测速', disableScroll: true })
@@ -34,67 +25,7 @@ const unit = ref(speedUnitPreference.getUnit())
 const unitPickerOpen = ref(false)
 const displayedHome = computed(() => home.value.display ?? home.value)
 const homeState = computed(() => displayedHome.value.state)
-const result = computed(() => homeState.value.status === 'succeeded' ? homeState.value.result : undefined)
-const resultRanking = rankingRuntime.createResultState(() => result.value)
-const resultComparison = shallowRef(resultRanking.getSnapshot().comparison)
-const publication = shallowRef<ReturnType<typeof rankingPublication.getSnapshot> | undefined>(undefined)
-const publishFailedRound = ref<string>()
-const confirmation = useRankingConfirmation()
-const { action, prompt, busy, feedback, blocked } = confirmation
-const animateStartRing = computed(() => pageVisible.value && !unitPickerOpen.value && !action.value && home.value.state.status === 'idle')
-let comparedRound: string | undefined
-let publicationGeneration = 0
-let expiryTimer: ReturnType<typeof setTimeout> | undefined
-
-const publicationAction = computed<'publish' | 'withdraw' | undefined>(() => {
-  const state = publication.value
-  if (state?.publication.status === 'published') {
-    return 'withdraw'
-  }
-  return state?.eligibility === 'ready' ? 'publish' : undefined
-})
-const retryPublication = computed(() => publishFailedRound.value !== undefined && publishFailedRound.value === result.value?.id)
-const publicationNote = computed(() => {
-  const state = publication.value
-  if (state?.unknown) {
-    return '上次公开操作的结果待核对。'
-  }
-  switch (state?.publication.status) {
-    case 'published': return `已公开至 ${formatHistoryTime(state.publication.expiresAt)} · 可在排行查看`
-    case 'withdrawn': return '已撤回公开成绩。'
-    case 'expired': return `公开已于 ${formatHistoryTime(state.publication.expiresAt)} 结束`
-    default:
-      if (retryPublication.value) {
-        return displayedHome.value.resultFeedback?.history === 'saved' ? '公开失败，本次成绩已保存。' : '公开失败，请重试。'
-      }
-      return ''
-  }
-})
-
-const comparisonEligibility = computed(() => {
-  const state = resultComparison.value
-  const record = result.value
-  if (!record) {
-    return undefined
-  }
-  if (state.status === 'empty' || state.status === 'idle') {
-    return rankingRuntime.resultEligibility(record)
-  }
-  return 'eligible'
-})
-const resultFeedback = computed(() => {
-  const record = result.value
-  if (!record) {
-    return undefined
-  }
-  return {
-    ...displayedHome.value.resultFeedback,
-    roundId: record.id,
-    comparison: toResultComparison(resultComparison.value, record.id),
-    canOpenPublicPreview: !!publicationAction.value,
-    publicationAction: publicationAction.value,
-  }
-})
+const animateStartRing = computed(() => pageVisible.value && !unitPickerOpen.value && home.value.state.status === 'idle')
 let stopUpdates: (() => void) | undefined
 let navigating = false
 
@@ -119,74 +50,13 @@ const {
   operationActive,
   runOperation,
   restoreScroll,
-} = useInlineAdPlacement('speedTest', '.speed-home__scroll', () => [
-  speedStatus.value,
-  resultFeedback.value,
-  comparisonEligibility.value,
-  publicationNote.value,
-  summary.value,
-])
+} = useInlineAdPlacement('speedTest', '.speed-home__scroll', () => [speedStatus.value, summary.value])
 
 function disconnectPage() {
   pageVisible.value = false
   stopUpdates?.()
   stopUpdates = undefined
   unitPickerOpen.value = false
-  confirmation.close()
-  publicationGeneration++
-  clearTimeout(expiryTimer)
-}
-
-function syncPublication() {
-  clearTimeout(expiryTimer)
-  const record = result.value
-  const state = record ? rankingPublication.getSnapshot(record) : undefined
-  publication.value = state
-  if (state?.expiresAtMs !== undefined && state.expiresAtMs > state.asOfMs) {
-    expiryTimer = setTimeout(syncPublication, Math.min(state.expiresAtMs - state.asOfMs, RANKING_WINDOW_MS))
-  }
-}
-
-async function refreshPublication() {
-  const generation = ++publicationGeneration
-  syncPublication()
-  const record = result.value
-  const state = publication.value
-  if (!record || !(state?.eligibility === 'ready' || state?.publication.status === 'published'
-    || state?.publication.status === 'withdrawn' || state?.unknown)) {
-    return
-  }
-  await cloudRuntime.identity.refreshSession()
-  if (generation !== publicationGeneration) {
-    return
-  }
-  if (cloudRuntime.identity.currentCredential()) {
-    try {
-      await rankingPublication.read(record)
-    }
-    catch {}
-  }
-  if (generation === publicationGeneration) {
-    syncPublication()
-  }
-}
-
-function closePublication() {
-  confirmation.close()
-  syncTabBar()
-}
-
-function updateResult() {
-  const round = result.value?.id
-  if (round !== comparedRound) {
-    publishFailedRound.value = undefined
-    comparedRound = round
-    if (action.value) {
-      closePublication()
-    }
-    void resultRanking.refreshComparison()
-    void refreshPublication()
-  }
 }
 
 onShow(() => {
@@ -195,27 +65,13 @@ onShow(() => {
   syncTabBar()
   home.value = speedTestHome.getSnapshot()
   unit.value = speedUnitPreference.getUnit()
-  const stopRanking = resultRanking.subscribe((snapshot) => {
-    resultComparison.value = snapshot.comparison
-    syncPublication()
-  })
-  const stopHome = speedTestHome.subscribe((snapshot) => {
-    home.value = snapshot
-    updateResult()
-  })
-  if (result.value?.id === comparedRound) {
-    void refreshPublication()
-  }
-  else {
-    updateResult()
-  }
+  const stopHome = speedTestHome.subscribe(snapshot => home.value = snapshot)
   const stopNetwork = networkInformation.subscribeSummary(snapshot => network.value = snapshot)
   const stopUnit = speedUnitPreference.subscribe(() => unit.value = speedUnitPreference.getUnit())
   stopUpdates = () => {
     stopHome()
     stopNetwork()
     stopUnit()
-    stopRanking()
   }
   pageVisible.value = true
 })
@@ -223,62 +79,19 @@ onHide(disconnectPage)
 onUnload(disconnectPage)
 onResize(() => layout.value = readWindowLayout())
 
-function retryComparison(roundId: string) {
-  if (result.value?.id === roundId && home.value.state.status !== 'running' && !unitPickerOpen.value && !action.value) {
-    void resultRanking.refreshComparison()
-  }
-}
-
-function openPublicPreview(roundId: string) {
-  const record = result.value
-  if (record?.id !== roundId || home.value.state.status === 'running' || unitPickerOpen.value || action.value) {
-    return
-  }
-  syncPublication()
-  const next = publicationAction.value
-  if (next) {
-    const stored = speedHistory.getRecord(record.id)
-    const resultSaved = stored.status === 'ready' && !!stored.value
-    confirmation.open(next, rankingPublication.createConfirmation(record, next === 'publish' ? 'publish-score' : 'withdraw-score', { resultSaved }))
-    syncTabBar(true)
-  }
-}
-
-async function confirmPublication() {
-  const publishedRound = action.value === 'publish' ? result.value?.id : undefined
-  const outcome = await confirmation.confirm()
-  if (outcome) {
-    if (publishedRound && publishedRound === result.value?.id) {
-      if (outcome.status === 'failed') {
-        publishFailedRound.value = publishedRound
-      }
-      else if (outcome.status === 'complete') {
-        publishFailedRound.value = undefined
-      }
-    }
-    syncPublication()
-    if (outcome.status === 'complete') {
-      syncTabBar()
-    }
-  }
-}
-
-function start() {
-  if (!unitPickerOpen.value && !action.value) {
-    void speedTestHome.start()
+function start(useIpHint = false) {
+  if (!unitPickerOpen.value && home.value.state.status !== 'running') {
+    void speedTestHome.start({ useIpHint })
   }
 }
 
 function cancel() {
-  if (!unitPickerOpen.value && !action.value) {
+  if (!unitPickerOpen.value) {
     speedTestHome.cancel()
   }
 }
 
 function setUnitPicker(open: boolean) {
-  if (action.value) {
-    return
-  }
   unitPickerOpen.value = open
   syncTabBar(open)
 }
@@ -291,7 +104,7 @@ function chooseUnit(next: SpeedUnit) {
 }
 
 async function openTool(path: 'pages/network-info/index' | 'pages/history/index') {
-  if (unitPickerOpen.value || action.value || navigating) {
+  if (unitPickerOpen.value || navigating) {
     return
   }
   navigating = true
@@ -309,43 +122,30 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
 
 <template>
   <view class="ps-theme speed-home" :style="{ paddingBottom: `calc(var(--ps-tab-bar-height) + ${layout.bottomInset}px)` }">
-    <view class="speed-home__main" :aria-hidden="unitPickerOpen || !!action">
+    <view class="speed-home__main" :aria-hidden="unitPickerOpen">
       <AppHeader title="精准测速" :layout="layout">
         <template #subtitle>
           <text>快速了解当前网络表现</text>
         </template>
       </AppHeader>
 
-      <scroll-view class="speed-home__scroll" :scroll-y="!unitPickerOpen && !action" enhanced :show-scrollbar="false" :bindscroll="scrollEvent">
+      <scroll-view class="speed-home__scroll" :scroll-y="!unitPickerOpen" enhanced :show-scrollbar="false" :bindscroll="scrollEvent">
         <view class="speed-home__content">
           <SpeedTestCard
             :state="homeState"
             :unit="unit"
             :connection-type="connectionType"
             :animate-start-ring="animateStartRing"
-            :result-feedback="resultFeedback"
-            :publication-note="publicationNote"
-            :retry-publication="retryPublication"
-            @retry-comparison="retryComparison"
-            @open-public-preview="openPublicPreview"
-            @start="start"
+            @start="start()"
             @cancel="cancel"
-            @retest="start"
+            @retest="start()"
             @open-unit-picker="setUnitPicker(true)"
           />
 
-          <text v-if="comparisonEligibility === 'unavailable'" class="speed-home__comparison-note">
-            本次成绩无法对比或公开，可重新测速。
-          </text>
-          <text v-else-if="comparisonEligibility === 'expired'" class="speed-home__comparison-note">
-            本次成绩已过 7 天，可重新测速后对比。
-          </text>
-          <text
-            v-else-if="resultFeedback?.comparison?.status === 'ready' || resultFeedback?.comparison?.status === 'insufficient'"
-            class="speed-home__comparison-note"
-          >
-            百分比基于同节点、同口径的近 7 天用户分享成绩，仅供参考。
-          </text>
+          <view v-if="speedTestHubConfigured" class="speed-home__ip-hint">
+            <text>如选择按归属推荐，节点服务会根据此连接的出口 IP 粗略判断省市和运营商，仅用于本次选站。</text>
+            <button class="speed-home__ip-hint-button" :disabled="unitPickerOpen || home.state.status === 'running'" @tap="start(true)">按出口归属推荐并测速</button>
+          </view>
 
           <view class="speed-home__network" :class="{ 'speed-home__network--result': hasResult }">
             <button
@@ -401,7 +201,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
             page="speedTest"
             :ad-unit-ids="adUnitIds"
             :content-ready="speedStatus === 'idle' || speedStatus === 'succeeded'"
-            :operation-active="operationActive || unitPickerOpen || !!action || !!prompt || busy"
+            :operation-active="operationActive || unitPickerOpen"
             :speed-test-active="speedTestActive"
             :viewport="viewport"
             :layout-revision="layoutRevision"
@@ -439,27 +239,21 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
       </view>
       <text class="speed-home__unit-note">1 MB/s = 8 Mbps</text>
     </ActionOverlay>
-
-    <HistoryPublicationSheet
-      v-if="action"
-      :action="action"
-      :preview="publication?.preview ?? null"
-      :withdrawal-time="result?.completedAt"
-      :unit="unit"
-      :busy="busy"
-      :covered="!!prompt"
-      :bottom-inset="layout.bottomInset"
-      :feedback="feedback || (action === 'publish' && publication?.eligibility === 'expired' ? '已到公开截止时间。' : '')"
-      :can-publish="publication?.eligibility === 'ready'"
-      :confirm-disabled="blocked"
-      @close="closePublication"
-      @confirm="confirmPublication"
-    />
-    <IdentityLogin :prompt="prompt" @login="confirmation.login()" @cancel="confirmation.cancelLogin()" />
   </view>
 </template>
 
 <style scoped>
+.speed-home__ip-hint {
+  color: var(--ps-color-muted);
+  font-size: 12px;
+}
+
+.speed-home__ip-hint-button {
+  min-height: 44px;
+  margin-top: 4px;
+  font-size: 14px;
+}
+
 .speed-home {
   box-sizing: border-box;
   height: 100vh;
