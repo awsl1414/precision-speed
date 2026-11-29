@@ -104,7 +104,7 @@ Precision Speed 是使用 weapp-vite、wevu 和 Vue SFC 的微信网络测速小
 
 ## Figma Desktop Bridge
 
-- Figma 操作使用项目的 `figma-console` MCP，先调用 `figma_get_status` 确认 Desktop Bridge 已连接。Figma 文件应在桌面端打开并运行插件。
+- Figma 操作使用项目的 `figma-console` MCP。同一台机器上的协调者和 worker 共用 `pnpm figma:start` 按需启动的实例，不各自启动 stdio 服务。派发 Figma 工位前确认共享服务可用；工位写入前用 `figma_get_status({ probe: true })` 核对 Desktop Bridge 和目标文件。插件未连接时先恢复连接，不改用 Figma 官方 MCP 或 REST API。见 [本机启动与排障](README.md#本机-figma-mcp)。
 - Southleft 技能的 Plugin API 脚本通过 Console MCP 的 `figma_execute` 运行。用于读取截图、节点和变量的步骤分别使用 `figma_take_screenshot`、`figma_get_file_data` 和 `figma_get_variables`。
 
 ## Wevu Authoring

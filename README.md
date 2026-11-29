@@ -58,9 +58,21 @@ MCP 源配置在 `.rulesync/mcp.jsonc`。`pnpm rulesync` 为 Codex、Claude Code
 - `weapp-vite` 用于检查小程序项目、构建产物和微信开发者工具。需要操作 IDE 的工具依赖已登录的微信开发者工具和已启用的服务端口。
 - `vue-devtools` 随 `pnpm dev:web` 启动的 Vite DevTools 工作，仅发现当前工作树的开发服务。Vue 组件树依赖标准 Vue 应用实例，当前小程序 Web 预览的页面由 Wevu 运行时挂载。 [Vue DevTools 文档](https://devtools.vuejs.org/guide/agents)
 - `better-icons` 用于从 Iconify 搜索并获取图标。项目同时提供 `better-icons` 技能和 MCP，终端中可运行 `npx -y better-icons@latest search download --prefix lucide`。 [Better Icons](https://github.com/better-auth/better-icons)
-- `figma-console` 通过本机 Desktop Bridge 连接 Figma，启动配置将 Figma REST Token 置空。在 Figma Desktop 中打开设计文件，运行已配置的 Desktop Bridge，再用 `figma_get_status` 查看连接。项目技能包含可用 Plugin API 执行的设计工作流。 [Figma Console MCP](https://github.com/southleft/figma-console-mcp) · [Southleft 技能](https://github.com/southleft/figma-console-mcp-skills)
+- `figma-console` 供本机协调者和 Orca worker 共用，见下方启动说明。 [Figma Console MCP](https://github.com/southleft/figma-console-mcp) · [Southleft 技能](https://github.com/southleft/figma-console-mcp-skills)
 
 微信开发者工具冷启动修复随 `pnpm install` 应用。macOS 使用官方 `cli auto` 建立 WebSocket，按 CLI 返回的实际端口连接，并等待 AppService 就绪后登记会话。等待监听和校验服务进程各有独立的时限。使用相同依赖版本的其他项目可复用 `patchedDependencies` 声明的三个补丁。 [pnpm 配置](pnpm-workspace.yaml)
+
+### 本机 Figma MCP
+
+1. 安装项目依赖并运行 `pnpm rulesync`。从旧版 stdio 迁移时，正常退出仍运行旧实例的客户端，释放 `9223`；不要结束不明进程。
+2. 需要派发 Figma 任务时运行 `pnpm figma:start`，无需保留终端，也不设置登录自启动。`localhost:9223` 供 Desktop Bridge 插件连接；`http://127.0.0.1:9300/mcp` 供同机客户端连接。协调者与 worker 共用一个实例，worker 不单独启动。
+3. 在 Figma Desktop 打开设计文件并运行 Desktop Bridge。运行 `pnpm figma:status` 查看桌面桥状态和当前文件。重新加载客户端的 MCP 配置（Pi 可用 `/reload`，其他客户端可重启）。在协调者和 worker 分别调用 `figma_get_status({ probe: true })`，确认探针成功且文件是 `precision-speed`（文件键 `h5kEfXMxmHn6mYVNgOKEPl`）。
+
+4. 这批 Figma 任务结束后运行 `pnpm figma:stop`，只停止项目启动的后台实例。后台日志在 `~/.precision-speed/figma-mcp/service.log`；`9301` 是本机管理端口，不供 agent 使用。排障可用 `pnpm figma:serve` 前台运行，按 `Ctrl+C` 停止。
+
+`9300` 是本机 MCP 客户端入口，不是 Figma 官方 API。启动脚本清空继承的 `FIGMA_ACCESS_TOKEN`，因此不会用 REST Token 回退；桌面桥未连接时先恢复插件，不配置官方 API 作为替代。
+
+端口占用时，先确认是否已运行共享服务；如果是，直接复用。工具未出现时，先用 Pi 的 `/mcp` 查看 HTTP 连接；工具可用但探针失败时，再检查桌面插件及当前文件。端点仅监听本机，不供远端 worker 使用；默认无认证，同一台机器上的其他进程也可访问，只在信任的开发机上运行。
 
 ## 技术文档
 
