@@ -28,6 +28,7 @@ const units: readonly SpeedUnit[] = ['Mbps', 'MB/s']
 const unitDescriptions: Record<SpeedUnit, string> = { 'Mbps': '兆比特每秒', 'MB/s': '兆字节每秒' }
 const layout = ref(readWindowLayout())
 const home = shallowRef(speedTestHome.getSnapshot())
+const pageVisible = ref(false)
 const network = shallowRef(initialNetworkDetails.summary)
 const unit = ref(speedUnitPreference.getUnit())
 const unitPickerOpen = ref(false)
@@ -40,6 +41,7 @@ const publication = shallowRef<ReturnType<typeof rankingPublication.getSnapshot>
 const publishFailedRound = ref<string>()
 const confirmation = useRankingConfirmation()
 const { action, prompt, busy, feedback, blocked } = confirmation
+const animateStartRing = computed(() => pageVisible.value && !unitPickerOpen.value && !action.value && home.value.state.status === 'idle')
 let comparedRound: string | undefined
 let publicationGeneration = 0
 let expiryTimer: ReturnType<typeof setTimeout> | undefined
@@ -126,6 +128,7 @@ const {
 ])
 
 function disconnectPage() {
+  pageVisible.value = false
   stopUpdates?.()
   stopUpdates = undefined
   unitPickerOpen.value = false
@@ -214,6 +217,7 @@ onShow(() => {
     stopUnit()
     stopRanking()
   }
+  pageVisible.value = true
 })
 onHide(disconnectPage)
 onUnload(disconnectPage)
@@ -318,6 +322,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
             :state="homeState"
             :unit="unit"
             :connection-type="connectionType"
+            :animate-start-ring="animateStartRing"
             :result-feedback="resultFeedback"
             :publication-note="publicationNote"
             :retry-publication="retryPublication"

@@ -11,6 +11,7 @@ const props = defineProps<{
   state: SpeedTestState
   unit: SpeedUnit
   connectionType: ConnectionType
+  animateStartRing?: boolean
   connectingStage?: SpeedTestConnectingStage
   resultFeedback?: SpeedTestResultFeedback
   publicationNote?: string
@@ -182,6 +183,7 @@ function startOrRetest() {
         <button class="speed-card__button speed-card__start" @tap="startOrRetest">
           <image
             class="speed-card__start-ring"
+            :class="{ 'speed-card__start-ring--animated': animateStartRing }"
             src="/assets/speed-test/start-ring.png"
             mode="aspectFit"
             :aria-hidden="true"
@@ -340,6 +342,25 @@ function startOrRetest() {
   inset: 0;
   width: 100%;
   height: 100%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .speed-card__start-ring--animated {
+    animation: speed-card-ring-breathe 2.5s ease-in-out infinite;
+  }
+}
+
+@keyframes speed-card-ring-breathe {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.74;
+    transform: scale(0.96);
+  }
 }
 
 .speed-card__play {

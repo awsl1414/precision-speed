@@ -52,21 +52,22 @@ async function buildHome(t: TestContext, manifest: object) {
 function readBuild(directory: string) {
   const read = (path: string) => readFileSync(join(directory, path), 'utf8')
   const cardWxml = read(`${cardPath}.wxml`)
-  const pageCard = read(`${pagePath}.wxml`).match(/<speed-test-card [^>]+>/)?.[0]
+  const pageWxml = read(`${pagePath}.wxml`)
+  const pageCard = pageWxml.match(/<speed-test-card [^>]+>/)?.[0]
   assert.ok(pageCard)
   const statePath = pageCard.match(/\bstate="\{\{([\w.]+)\}\}"/)?.[1].split('.')
   assert.ok(statePath)
   const branches = [...cardWxml.matchAll(/<block wx:(?:if|elif|else)(?:="\{\{(\w+)\}\}")?><view class="speed-card__(running|result|ready)(?=[ "])/g)]
   assert.deepEqual(branches.map(branch => branch[2]), ['running', 'result', 'ready'])
 
-  return { directory, cardWxml, pageCard, statePath, branches }
+  return { pageWxml, cardWxml, pageCard, statePath, branches }
 }
 
 type Connection = 'wifi' | '4g' | 'none'
 type Data = Record<string, any>
 
-async function renderHome(directory: string, connection: Connection) {
-  const { cardWxml, pageCard, statePath, branches } = readBuild(directory)
+async function renderHome(directory: string, connection: Connection, visible = true) {
+  const { pageWxml, cardWxml, pageCard, statePath, branches } = readBuild(directory)
   const host = harness()
   const connections: ((connection: Connection) => void)[] = []
   const navigation: string[] = []
@@ -142,8 +143,18 @@ async function renderHome(directory: string, connection: Connection) {
   }
   const pageDefinition = register(pagePath)
   const page = mount(pageDefinition, {})
-  pageDefinition.onShow.call(page)
-  await setImmediate()
+  async function show() {
+    holdNetworkType = false
+    pageDefinition.onShow.call(page)
+    await setImmediate()
+    holdNetworkType = true
+  }
+  if (visible) {
+    await show()
+  }
+  else {
+    await setImmediate()
+  }
   const getCardState = () => structuredClone(statePath.reduce((data, key) => data[key], page.data))
   const cardDefinition = register(cardPath)
   const card = mount(cardDefinition, { state: getCardState(), unit: 'Mbps', connectionType: connection }, (name, detail) => {
@@ -152,15 +163,40 @@ async function renderHome(directory: string, connection: Connection) {
     page.__weapp_vite_inline({ type: name, detail, currentTarget: { dataset: { wd: 1, wi: handler } } })
   })
   holdNetworkType = true
+  const currentBranch = () => branches.find(([, condition]) => !condition || card.data[condition])?.[2]
 
   return {
     ...host,
     connections,
     navigation,
-    tap(button: 'start' | 'cancel') {
+    show,
+    hide: () => pageDefinition.onHide.call(page),
+    closeUnitPicker() {
+      const handler = pageWxml.match(/<action-overlay [^>]*title="测速单位"[^>]*data-wi-close="([^"]+)"/)?.[1]
+      assert.ok(handler)
+      page.__weapp_vite_inline({ type: 'close', currentTarget: { dataset: { wd: 1, wi: handler } } })
+    },
+    tap(button: 'start' | 'cancel' | 'unit') {
       const handler = cardWxml.match(new RegExp(`<button class="[^"]*speed-card__${button}\\b[^"]*"[^>]+data-wi-tap="([^"]+)"`))?.[1]
       assert.ok(handler)
       card.__weapp_vite_inline({ type: 'tap', currentTarget: { dataset: { wiTap: handler } } })
+    },
+    async ringIsAnimated() {
+      await setImmediate()
+      if (currentBranch() !== 'ready') {
+        return false
+      }
+      const ringProp = pageCard.match(/animate-start-ring="\{\{(\w+)\}\}"/)?.[1]
+      const readyMarkup = cardWxml.slice(branches[2].index)
+      const ringClass = readyMarkup.match(/<image class="\{\{(\w+)\}\}[^">]*"[^>]+src="\/assets\/speed-test\/start-ring\.png"/)?.[1]
+      assert.ok(ringProp && ringClass)
+      const enabled = page.data[ringProp]
+      card.data.animateStartRing = card.properties.animateStartRing = enabled
+      cardDefinition.observers.animateStartRing.call(card, enabled)
+      await setImmediate()
+      const classes = card.data[ringClass].split(/\s+/)
+      assert.ok(classes.includes('speed-card__start-ring'))
+      return classes.includes('speed-card__start-ring--animated')
     },
     async frame() {
       await setImmediate()
@@ -168,7 +204,7 @@ async function renderHome(directory: string, connection: Connection) {
       cardDefinition.observers.state.call(card, card.properties.state)
       await setImmediate()
       assert.equal(card.data.__wevuSetupReady, true)
-      const [, , branch] = branches.find(([, condition]) => !condition || card.data[condition])!
+      const branch = currentBranch()
       if (branch === 'ready') {
         return `ready:${card.data.actionHint}`
       }
@@ -176,6 +212,37 @@ async function renderHome(directory: string, connection: Connection) {
     },
   }
 }
+
+test('待测速圆环只在首页可见且可操作时循环，开始确认或显示无节点时恢复静态', async (t) => {
+  const directory = await buildHome(t, { ...transportManifest(), nodes: [] })
+  const css = readFileSync(join(directory, `${cardPath}.wxss`), 'utf8')
+  const mediaRule = css.match(/@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.speed-card__start-ring--animated[^{}]*\{\s*animation:\s*([\w-]+)\s+2\.5s ease-in-out infinite;?\s*\}\s*\}/)
+  assert.ok(mediaRule)
+  const [, animation] = mediaRule
+  assert.equal([...css.matchAll(new RegExp(`\\banimation:\\s*${animation}\\b`, 'g'))].length, 1)
+  const keyframes = css.match(new RegExp(`@keyframes\\s+${animation}\\s*\\{((?:[^{}]*\\{[^{}]*\\}\\s*)+)\\}`))?.[1]
+  assert.ok(keyframes)
+  assert.deepEqual(new Set(Array.from(keyframes.matchAll(/([\w-]+)\s*:/g), ([, name]) => name)), new Set(['opacity', 'transform']))
+
+  const home = await renderHome(directory, 'wifi', false)
+  assert.equal(await home.ringIsAnimated(), false)
+  await home.show()
+  assert.equal(await home.ringIsAnimated(), true)
+  home.tap('unit')
+  assert.equal(await home.ringIsAnimated(), false)
+  home.closeUnitPicker()
+  assert.equal(await home.ringIsAnimated(), true)
+  home.hide()
+  assert.equal(await home.ringIsAnimated(), false)
+  await home.show()
+  assert.equal(await home.ringIsAnimated(), true)
+  home.tap('start')
+  assert.equal(await home.frame(), 'ready:测速会消耗流量')
+  assert.equal(await home.ringIsAnimated(), false)
+  home.connections[0]('wifi')
+  assert.equal(await home.frame(), noNode)
+  assert.equal(await home.ringIsAnimated(), false)
+})
 
 test('空清单和当前档位无候选时，编译后的首页从待测直接显示无节点提示', async (t) => {
   const manifest = transportManifest()
@@ -210,6 +277,7 @@ test('探测失败仅显示一次选点，取消后的回执不覆盖重试，�
   home.tap('start')
   home.connections[0]('wifi')
   sequence.push(await home.frame())
+  assert.equal(await home.ringIsAnimated(), false)
   assert.ok(home.calls[0].options.url.startsWith(`${ORIGIN}/hello?`))
   home.calls[0].options.fail({ errMsg: 'request:fail fixture unreachable' })
   home.calls[0].options.complete()
@@ -220,6 +288,7 @@ test('探测失败仅显示一次选点，取消后的回执不覆盖重试，�
   sequence.push(await home.frame())
   home.tap('cancel')
   sequence.push(await home.frame())
+  assert.equal(await home.ringIsAnimated(), false)
   assert.equal(home.calls[1].aborts, 1)
 
   home.tap('start')
