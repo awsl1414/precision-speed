@@ -64,15 +64,16 @@ MCP 源配置在 `.rulesync/mcp.jsonc`。`pnpm rulesync` 为 Codex、Claude Code
 
 ### 本机 Figma MCP
 
-1. 安装项目依赖并运行 `pnpm rulesync`。从旧版 stdio 迁移时，正常退出仍运行旧实例的客户端，释放 `9223`；不要结束不明进程。
+1. 安装项目依赖并运行 `pnpm rulesync`。升级前用旧版 `pnpm figma:stop` 停旧后台，在原终端按 `Ctrl+C` 停旧前台，或正常退出运行旧 stdio 实例的客户端。新版不会接管旧实例；回退前先用新版 `pnpm figma:stop` 停新版实例。
 2. 需要派发 Figma 任务时运行 `pnpm figma:start`，无需保留终端，也不设置登录自启动。`localhost:9223` 供 Desktop Bridge 插件连接；`http://127.0.0.1:9300/mcp` 供同机客户端连接。协调者与 worker 共用一个实例，worker 不单独启动。
-3. 在 Figma Desktop 打开设计文件并运行 Desktop Bridge。运行 `pnpm figma:status` 查看桌面桥状态和当前文件。重新加载客户端的 MCP 配置（Pi 可用 `/reload`，其他客户端可重启）。在协调者和 worker 分别调用 `figma_get_status({ probe: true })`，确认探针成功且文件是 `precision-speed`（文件键 `h5kEfXMxmHn6mYVNgOKEPl`）。
-
-4. 这批 Figma 任务结束后运行 `pnpm figma:stop`，只停止项目启动的后台实例。后台日志在 `~/.precision-speed/figma-mcp/service.log`；`9301` 是本机管理端口，不供 agent 使用。排障可用 `pnpm figma:serve` 前台运行，按 `Ctrl+C` 停止。
+3. 在 Figma Desktop 打开设计文件并运行 Desktop Bridge。任一项目终端均可运行 `pnpm figma:status`，查看服务的起停阶段、前后台模式，以及 Desktop Bridge 是否连通；探针通过时显示当前文件。重新加载客户端的 MCP 配置（Pi 可用 `/reload`，其他客户端可重启）。在协调者和 worker 分别调用 `figma_get_status({ probe: true })`，确认探针成功且文件是 `precision-speed`（文件键 `h5kEfXMxmHn6mYVNgOKEPl`）。
+4. 任务结束后，从任一项目终端运行 `pnpm figma:stop`；它可正常停止新版前台或后台实例，只有三个端口均空闲才报告成功。重复运行也可以。后台日志在 `~/.precision-speed/figma-mcp/service.log`，排障可用 `pnpm figma:serve` 在前台查看日志，仍可按 `Ctrl+C` 正常退出。`9301` 仅供本机管理命令使用。
 
 `9300` 是本机 MCP 客户端入口，不是 Figma 官方 API。启动脚本清空继承的 `FIGMA_ACCESS_TOKEN`，因此不会用 REST Token 回退；桌面桥未连接时先恢复插件，不配置官方 API 作为替代。
 
-端口占用时，先确认是否已运行共享服务；如果是，直接复用。工具未出现时，先用 Pi 的 `/mcp` 查看 HTTP 连接；工具可用但探针失败时，再检查桌面插件及当前文件。端点仅监听本机，不供远端 worker 使用；默认无认证，同一台机器上的其他进程也可访问，只在信任的开发机上运行。
+`pnpm figma:start` 会复用已验证的共享服务。端口归属不明时，按输出中的本机查询提示确认占用，从对应终端或客户端正常退出；不要终止不明进程。工具未出现时，先用 Pi 的 `/mcp` 查看 HTTP 连接；工具可用但探针失败时，再检查桌面插件及当前文件。端点仅监听本机，不供远端 worker 使用；默认无认证，同一台机器上的其他进程也可访问，只在信任的开发机上运行。
+
+升级 `figma-console-mcp` 时，核对 `scripts/figma-mcp-upstream.mjs` 的锁定版本与入口适配，并重跑 `node --test tests/figma-mcp/*.test.mjs`，确认没有自动换端口和清理外部进程行为，同时验证固定端口就绪和释放。
 
 ## 技术文档
 
