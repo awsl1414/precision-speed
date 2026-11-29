@@ -7,6 +7,8 @@ status: completed
 
 # 中国大陆免费测速节点调研
 
+> 历史调研记录（2026-11-28）。旧清单、出口自查、优先分组与原型建议保留为当时的验证环境，不是 Hub 接入步骤或上线许可。当前客户端只从 Hub 获取候选，不启用或回退到测速 UAPI；网络详情独立行为不变。实际接线与发布门槛见[现行传输裁决](transport-decision.md)。
+
 ## Overview
 
 **建议先验证 `speedtest.cn-CN-ID` 的节点直连方案。** 本次从 GitHub 的大陆清单确认了 15 个省级地区的节点记录。小流量探测验证了太原联通、绥化广电和昆山教育网的双向传输及上传字节回执。微信小程序真机和电信、移动线路的完成率仍需验证。
@@ -19,7 +21,7 @@ status: completed
 
 ## Background
 
-[测速规格](specs/network-speed-test/spec.md)定义了同一轮使用同一测速服务，整轮在 30 秒内完成，下载按有效数据计算，上传按服务确认收到的有效数据计算。报告为[测速技术设计](design.md)提供接入证据。结果表示用户设备到当轮节点的连接表现。
+[测速规格](specs/network-speed-test/spec.md)定义了同一轮使用同一测速服务，整轮在 30 秒内完成，下载按有效数据计算，上传按服务确认收到的有效数据计算。报告为[测速技术设计](design.md)提供历史可行性证据。结果表示用户设备到当轮节点的连接表现。
 
 ## Approach
 
@@ -106,7 +108,7 @@ status: completed
 - **已验证｜公开联系途径。** 昆山杜克大学 IT Service Desk 公布了 `service-desk@dukekunshan.edu.cn` 和 `0512-3665-7100`，可请其转接节点实际维护人。校方学生 FAQ 推荐通过 `speedtest.net` 自测网速，未指明该入口。测速网官网提供微信小程序集成 SDK 的商务咨询 `bd@speedtest.cn`，可用于确认 `412835` 是否使用其服务以及谁有权批准直接调用。 [校方 IT 支持](https://it.dukekunshan.edu.cn/information-technology-3/) · [校方学生 FAQ](https://news.dukekunshan.edu.cn/faqs-online-course-information-for-students/) · [测速网 SDK](https://b.speedtest.cn/speedtest-sdk/)
 - **待外部确认｜用途范围和授权。** 公开资料未确认该 origin 的实际维护主体、服务对象、与测速网的合作范围、对第三方小程序直接使用三个原始端点的许可或可接受额度。SDK 的公开集成说明适用于其 SDK 方案。`412835` 保留为优先核实的候选。
 
-### UAPI 出口自查
+### 旧测速方案调研：UAPI 出口自查（不适用 Hub 模式）
 
 - **已验证｜标准数据源。** `GET https://uapis.cn/api/v1/network/myip` 文档说明接口返回调用方这一跳所见的公网 IP 和归属，标准查询省略 `source`，示例含 `ip`、`region`、`isp`、`asn`。标准字段足以接入既定归一化规则，具体用户出口的字段完整度、时延和响应大小仍需验收。`source=commercial` 为另一数据源，与购买「标准包」无关。 [接口文档](https://uapis.cn/docs/api-reference/get-network-myip)
 - **已验证｜匿名政策与额度口径。** 接口文档示例可匿名调用，标示标准自查 1 积分/次。FAQ Q1–Q5、Q13 和 Q40 给出访客按公网出口 IP 共享每月 1,500 积分、默认 4 QPS，触发速率或月额度时可返回 429，并明确不建议生产使用访客额度。如按 1 积分计，同一出口完全用于此接口也仅约 1,500 次/月，实际还会与其他调用及当前网络页刷新共享。官方定价页和定价 Markdown 又将同一端点列为无 Key、0 积分的免费层。公开文档的计费口径不一致，公平使用政策同时说明限速可动态调整。当前无法据此承诺免费次数、并发或生产容量。 [接口文档](https://uapis.cn/docs/api-reference/get-network-myip) · [FAQ](https://uapis.cn/docs/api-reference/faq) · [定价页](https://uapis.cn/pricing) · [定价 Markdown](https://uapis.cn/pricing.md) · [公平使用政策](https://uapis.cn/docs/getting-started/fair-use-and-rate-limiting)
@@ -122,7 +124,7 @@ status: completed
 - **M-Lab NDT7** 允许第三方集成，规范定义了应用层字节计数。计量通过 TLS WebSocket 的可选测量消息传递，且平台要求公开测量数据并在测试前取得知情同意。当前 `wx.request` HTTPS 请求与逐样本回执契约无法直接接入。 [M-Lab 开发者指引](https://www.measurementlab.net/develop/) · [NDT7 协议](https://github.com/m-lab/ndt-server/blob/master/spec/ndt7-protocol.md#measurement-message)
 - **speedtest.doctor** 公开说明其浏览器引擎可请求指定长度的下载，上传接口报告吞吐量。公开说明未给出独立微信小程序直接使用引擎的许可或其上传实收字节回执。 [运营方接口文档](https://speedtest.doctor/docs/)
 
-### 待外部确认与最小验收顺序
+### 当时拟定的外部确认与最小验收顺序（历史）
 
 1. **先取得节点运营方的一次合并答复。** 通过校方 IT 确认 `412835` 的维护人与审批方，需要平台批准时转测速网商务。一次问清该 origin 和三条路径是否允许 Precision Speed 微信体验版小流量联调及用户主动触发的正式测速。提供单轮 30 秒的范围及 Wi-Fi 12.09375 MiB、蜂窝或未知 3.09375 MiB 的吞吐负载上限，确认允许的单请求/单轮流量、频率、并发和支持期限。请同时确认 `size=<N>` 是否按原始请求体实收字节计数及可提供的核对方式。若只能提供 SDK，可同次询问其同等回执和预算。未获明确许可时继续停用该入口。
 2. **向 UAPI 合并核对匿名生产条件。** 请服务方确认正式小程序从设备直连标准自查时，微信请求来源是否可以匿名访问，有无无需包内 Key 的生产方式，以及实际扣费、共享出口限速和月额度。收到答复后按上线预估的共享出口峰值与月调用量核算，计入当前网络页刷新。获准联调时记录状态、耗时及 `X-Request-ID`、`RateLimit-Policy`、`RateLimit`、`UAPI-Credits-Charged` 等可用响应头，避免记录用户原始公网 IP。条件不符时维持未知归属降级，另找符合当轮直连约束的自查服务。
