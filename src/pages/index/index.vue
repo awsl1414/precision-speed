@@ -370,6 +370,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
                 <text class="speed-home__field-label">公网出口 IP</text>
                 <text class="speed-home__field-value">{{ summary.publicIp }}</text>
               </view>
+              <view class="speed-home__network-divider" aria-hidden="true" />
             </view>
           </view>
 
@@ -472,6 +473,8 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
 }
 
 .speed-home__content {
+  --speed-home-summary-text-inset: 47px;
+
   padding: 10px var(--ps-page-gutter) 12px;
 }
 
@@ -551,6 +554,14 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
   min-width: 0;
 }
 
+.speed-home__network:not(.speed-home__network--result) .speed-home__tool-text {
+  margin-left: calc(var(--speed-home-summary-text-inset) - 16px - 30px - 10px);
+}
+
+.speed-home__history:not(.speed-home__history--result) .speed-home__tool-text {
+  margin-left: calc(var(--speed-home-summary-text-inset) - 16px - 20px - 10px);
+}
+
 .speed-home__chevron {
   flex: none;
   width: 16px;
@@ -574,9 +585,9 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
 }
 
 .speed-home__network-fields {
+  position: relative;
   display: flex;
-  align-items: stretch;
-  padding: 5px 0 7px;
+  padding: 5px calc(var(--speed-home-summary-text-inset) - 14px - 11px) 6px;
   margin: 0 14px;
   border-top: 1px solid var(--ps-color-line);
 }
@@ -584,16 +595,23 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
 .speed-home__network-field {
   flex: 1;
   min-width: 0;
-  padding: 0 2px;
+  padding: 0 11px;
+  text-align: left;
 }
 
-.speed-home__network-field + .speed-home__network-field {
-  padding-left: 14px;
-  border-left: 1px solid var(--ps-color-line);
+.speed-home__network-divider {
+  position: absolute;
+  top: 11px;
+  left: 50%;
+  width: 1px;
+  height: 26px;
+  background: var(--ps-color-line);
+  transform: translateX(-50%);
 }
 
 .speed-home__field-value {
   display: block;
+  margin-top: 1px;
   font-size: 16px;
   font-weight: 600;
   line-height: 20px;
