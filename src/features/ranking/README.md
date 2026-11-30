@@ -1,6 +1,8 @@
 # 排行客户端接入
 
-页面通过 `index.ts` 使用排行模块。用已有的 `createWechatCloud(config)` 实例创建 `createRankingClient(cloud)`。同一云环境中的排行、测速结果和历史共用该客户端，从 `getClockOffsetMs()` 读取最近已校验回执估计的偏移，或用 `serverNowMs()` 直接取得服务端时间估计。首次回执到达前以本机时间为准。
+`ranking-services.ts` 用共用的 `cloudRuntime` 装配 `rankingClient` 和 `rankingPublication`。排行页通过 `ranking-runtime.ts` 使用客户端和本机历史，历史详情也使用同一个发布服务。用 `getClockOffsetMs()` 读取最近已校验回执估计的偏移，或用 `serverNowMs()` 直接取得服务端时间估计。首次回执到达前以本机时间为准。
+
+Hub 测速页不接排行客户端。当次结果不生成成绩报告，不查询对比、不提供公开操作，也不作为社区附件。同名或同 ID 的 Hub 候选不继承既有登记，原有历史和公开记录不重写、不重新定级。见[排行规格](../../../openspec/changes/add-mini-program-experience/specs/speed-test-ranking/spec.md#scenario-hub-当次结果不参与排行)。
 
 ## 最近记录与我的对比
 
@@ -10,7 +12,7 @@
 
 ## 成绩、公开和历史
 
-- `toScoreReport(record, catalog)` 投影成功测量或本机历史。用当前环境已签收的节点和测量口径实现 `catalog.getCombination(pair)`，提供是否接收、网络类型及速率上限。映射返回 `null` 时保留本机记录。映射仅使用本机历史模型中的成绩字段，当前历史模型没有设备型号字段。
+- 仅将既有本机记录交给 `toScoreReport(record, catalog)`；不要把 Hub 当次结果传给它。`catalog.getCombination(pair)` 从当前环境的既有成绩登记查找该节点和口径是否可接收报告，以及允许的网络类型和速率上限。映射返回 `null` 时记录仍可留在本机。映射仅使用本机历史模型中的成绩字段，不带设备型号。
 - `compare(report)` 支持游客。`status(roundId, sessionToken)` 返回本人当前的公开状态和版本，可用 `toHistoryPublication(data, client.serverNowMs())` 转为历史状态。查询失败时由历史接入方保留待核对状态。
 - 榜单只在已验证的会话中请求 `includeMineRevision: true`。使用 `getWithdrawalSession(item)` 核对该项仍属于当前列表和会话，再打开撤回确认。即使该设备没有本机历史，也可用榜单返回的 `recordId` 和 `mineRevision` 撤回。会话变更或版本冲突后，从刷新后的本人记录重新确认。
 - `publish(report, expectedRevision, sessionToken, mutation)` 和 `withdraw(recordId, expectedRevision, sessionToken, mutation)` 使用调用方确认时保存的操作参数。失败结果的 `error` 保留业务错误码、可重试标记和字段信息。`outcome: 'unknown'` 表示写入结果未确认，先查询当前状态，重试同一确认时复用原请求号、时间、版本和负载。

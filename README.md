@@ -2,9 +2,7 @@
 
 Precision Speed 是一个微信网络测速小程序，首版规划包括测速、历史记录、当前网络信息、公开排行和社区讨论。
 
-项目使用 `weapp-vite`、`wevu` 和 Vue SFC。开发版已接入测速、历史、身份、排行和社区的主要流程。测速由用户设备直连第三方节点，正式清单保持为空，等待运营方许可和微信真机签收。 [OpenSpec 验收任务](openspec/changes/) · [测速接入与验收](openspec/changes/add-network-speed-test/transport-decision.md)
-
-正式 AppID 的体验版可按操作说明采集首个节点的小样本和全轮证据。 [微信测速发布与真机验收](src/platform/speed-test/README.md)
+项目使用 `weapp-vite`、`wevu` 和 Vue SFC。开发版已接入测速、历史、身份、排行和社区的主要流程。开发版可通过 Hub 选择测速节点，测速流量由设备直连节点，Hub 模式默认关闭。发布前须取得节点运营方许可，并按[微信测速发布与真机验收](src/platform/speed-test/README.md)及[测速 OpenSpec](openspec/changes/add-network-speed-test/)对至少两个符合条件的节点完成微信真机签收。
 
 首版功能、字段和流程图统一见[精准测速产品文档](docs/product/precision-speed.md)。界面与交互见 [Figma 正式设计](https://www.figma.com/design/h5kEfXMxmHn6mYVNgOKEPl/precision-speed?node-id=12-2749)。
 
@@ -47,7 +45,7 @@ pnpm open
 项目命令使用 PATH 中的 RuleSync 和 OpenSpec CLI。
 
 - 修改 `.rulesync/rules/` 后，运行 `pnpm rulesync` 生成 `AGENTS.md` 和 Claude Code 的规则入口。`pnpm rulesync:check` 检查配置和生成结果。 [项目规则源文件](.rulesync/rules/overview.md)
-- `docs/` 放开发者指南、项目产品文档和产品文案。规划、迭代、技术设计、任务和验收使用 OpenSpec。目前有[单轮测速变更](openspec/changes/add-network-speed-test/)和[小程序配套功能变更](openspec/changes/add-mini-program-experience/)。用 `pnpm spec:list` 查看变更，用 `pnpm spec` 校验。实施并验证后归档变更，并同步行为规格至 `openspec/specs/`。
+- `docs/` 放开发者指南、项目产品文档和产品文案。规划、迭代、技术设计、任务和验收使用 OpenSpec。用 `pnpm spec:list` 查看进行中的变更，用 `pnpm spec` 校验。实施并验证后归档变更，并同步行为规格至 `openspec/specs/`。
 - 所有项目技能在 `rulesync.jsonc` 的 `sources` 声明，`rulesync.lock` 固定上游提交和内容哈希。运行 `pnpm rulesync:install` 从锁文件恢复技能。Pi 和 Codex 共用 `.agents/skills/`，Claude Code 从 `.claude/skills/` 加载。 [技能来源](rulesync.jsonc) · [Pi 技能文档](https://docs.pi.dev/latest/skills)
 - Orca 从主工作树按 `.worktreeinclude` 将共享技能和 RuleSync 下载缓存复制到新 worktree。 [同步清单](.worktreeinclude) · [Orca worktree 文档](https://orca.dev/docs/model/worktrees)
 
