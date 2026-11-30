@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   '@weapp-vite/miniprogram-automator@1.5.7': e9cbfc18e4996325a66b07dde8cdc305db321c98ab898e93af37fb60cf297db6
-  weapp-ide-cli@6.4.7: 4b05a09ace3092cc20b71748b727b8804c298b5ed1040b331a6a91380b203671
+  weapp-ide-cli@6.4.7: 61eb63268d1ae6216d5223357fd6eac417ac6715e6d25efa488357aee8b7e756
   weapp-vite@7.12.2: 97db5141a75ff29e6568c2d1d71ed26257647145c1ee22d3b3aef8221c90ada3
 
 importers:
@@ -9350,7 +9350,7 @@ snapshots:
       '@weapp-core/constants': 0.6.3
       '@weapp-vite/acceptance': 0.2.7
       '@weapp-vite/devtools-runtime': 0.7.7(@types/node@26.6.11)
-      weapp-ide-cli: 6.4.7(patch_hash=4b05a09ace3092cc20b71748b727b8804c298b5ed1040b331a6a91380b203671)(@types/node@26.6.11)
+      weapp-ide-cli: 6.4.7(patch_hash=61eb63268d1ae6216d5223357fd6eac417ac6715e6d25efa488357aee8b7e756)(@types/node@26.6.11)
       zod: 4.6.7
     transitivePeerDependencies:
       - '@types/node'
@@ -12419,7 +12419,7 @@ snapshots:
     dependencies:
       xml-name-validator: 5.0.0
 
-  weapp-ide-cli@6.4.7(patch_hash=4b05a09ace3092cc20b71748b727b8804c298b5ed1040b331a6a91380b203671)(@types/node@26.6.11):
+  weapp-ide-cli@6.4.7(patch_hash=61eb63268d1ae6216d5223357fd6eac417ac6715e6d25efa488357aee8b7e756)(@types/node@26.6.11):
     dependencies:
       '@modelcontextprotocol/server': 2.4.0
       '@weapp-core/logger': 3.2.7
@@ -12566,7 +12566,7 @@ snapshots:
       vue: 3.5.46(typescript@6.0.3)
       vue-eslint-parser: 10.4.2(eslint@10.15.0(jiti@2.7.0)(supports-color@7.2.0))(supports-color@7.2.0)
       vue-tsc: 3.3.14(typescript@6.0.3)
-      weapp-ide-cli: 6.4.7(patch_hash=4b05a09ace3092cc20b71748b727b8804c298b5ed1040b331a6a91380b203671)(@types/node@26.6.11)
+      weapp-ide-cli: 6.4.7(patch_hash=61eb63268d1ae6216d5223357fd6eac417ac6715e6d25efa488357aee8b7e756)(@types/node@26.6.11)
       weapp-tailwindcss: 5.7.5(@oxc-project/types@0.160.0)(jiti@2.7.0)(lightningcss@1.33.0)(rolldown@1.2.16)(supports-color@7.2.0)(tailwindcss@4.3.5)(vite@8.3.5)
       wevu: 7.12.2(rolldown@1.2.16)(rollup@4.68.8)(typescript@6.0.3)
       zod: 4.6.7
