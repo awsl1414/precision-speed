@@ -459,6 +459,20 @@
         "impeccable"
       ],
       "skillsPath": ".agents/skills"
+    },
+    "mblode/agent-skills": {
+      "requestedRef": "main",
+      "resolvedRef": "56bf97e8f6078bfada4c91c23fcf7c14b6e84a07",
+      "resolvedAt": "2026-11-29T17:36:53.320Z",
+      "skills": {
+        "agents-md": {
+          "integrity": "sha256-77f78cd7de8d762a68280d16dc2191f2475782a42903c8b6e4ecaac2765743de"
+        }
+      },
+      "skillSelection": [
+        "agents-md"
+      ],
+      "skillsPath": "skills"
     }
   }
 }

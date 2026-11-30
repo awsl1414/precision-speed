@@ -51,6 +51,12 @@
       "skills": ["rulesync"]
     },
     {
+      "source": "https://github.com/mblode/agent-skills.git",
+      "transport": "git",
+      "path": "skills",
+      "skills": ["agents-md"]
+    },
+    {
       "source": "https://github.com/blader/humanizer.git",
       "transport": "git",
       "path": ".",
