@@ -23,6 +23,26 @@ export function formatHistoryTime(timestamp: number, separator = ' '): string {
   return `${datePrefix}${date.getMonth() + 1} 月 ${date.getDate()} 日${separator}${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}`
 }
 
+// 上榜状态只用于展示；资格、动作与截止判断都在成绩行权模块，不从这里推断。
+export const publicationStateLabels: Record<'notPublished' | 'published' | 'withdrawn' | 'expired', string> = {
+  notPublished: '未上榜',
+  published: '已上榜',
+  withdrawn: '已撤回',
+  expired: '已过期',
+}
+
+// Hub 私存以原始 bit/s 上报；展示时只在这里换单位，不参与任何资格或版本判断。
+export function formatOwnResultMetrics(summary: { readonly downloadBps: number, readonly uploadBps: number, readonly latencyMs: number }, unit: SpeedUnit) {
+  const download = formatSpeed(summary.downloadBps / 1_000_000, unit)
+  const upload = formatSpeed(summary.uploadBps / 1_000_000, unit)
+  const latency = formatLatency(summary.latencyMs)
+  return {
+    download: { value: download, ariaLabel: `下载 ${download}` },
+    upload: { value: upload, ariaLabel: `上传 ${upload}` },
+    latency: { value: latency, ariaLabel: `请求延迟 ${latency}` },
+  }
+}
+
 export function formatHistoryMetrics(record: SpeedHistoryRecord, unit: SpeedUnit) {
   const download = formatSpeed(record.downloadMbps, unit)
   const upload = formatSpeed(record.uploadMbps, unit)

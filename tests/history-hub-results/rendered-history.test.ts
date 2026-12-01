@@ -1,0 +1,443 @@
+/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器。 */
+import type { TestContext } from 'node:test'
+import type { HubHttpResponse } from '../../src/platform/hub/transport.ts'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import process from 'node:process'
+import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import { createContext, runInContext } from 'node:vm'
+import { buildTestArtifact } from 'weapp-vite/test'
+
+// 编译真实历史页入口，只在测试配置里注入合成绑定；固定发行装配保持闭锁。
+const paths = { list: 'pages/history/index', detail: 'pages/history/detail' }
+const COMPLETED_AT = 1796083199000
+const NOW = 1796083200000
+const RESULT_ID = 'd0000000-0000-4000-8000-000000000003'
+const ACTION_KEY = 'd0000000-0000-4000-8000-000000000002'
+const SECOND_RESULT_ID = 'd0000000-0000-4000-8000-000000000005'
+const PUBLICATION_ID = 'e0000000-0000-4000-8000-000000000001'
+const WINDOW = 168 * 60 * 60 * 1000
+
+type Data = Record<string, any>
+const snapshot = (value: unknown) => JSON.parse(JSON.stringify(value))
+
+function summary(overrides: Data = {}) {
+  return { nodeId: 'fixture-site-a', methodId: 'fixture-method-a', completedAtMs: COMPLETED_AT, downloadBps: 10000000, uploadBps: 4000000, latencyMs: 28, ...overrides }
+}
+
+function privateResult(resultId = RESULT_ID, overrides: Data = {}) {
+  return {
+    resultId,
+    roundId: 'd0000000-0000-4000-8000-000000000001',
+    revision: 'fixture-result-rev-3',
+    summary: summary(),
+    savedAtMs: COMPLETED_AT + 500,
+    retainedUntilMs: COMPLETED_AT + 1209600000,
+    publication: { state: 'notPublished', publicationId: null, publicationRevision: null, expiresAtMs: null },
+    comparisonKey: 'fixture-comparison-key',
+    ...overrides,
+  }
+}
+
+function page(items: unknown[], nextCursor: string | null = null) {
+  return { items, nextCursor, asOfMs: NOW }
+}
+
+function publishedResult() {
+  return privateResult(RESULT_ID, {
+    publication: { state: 'published', publicationId: PUBLICATION_ID, publicationRevision: 'fixture-publication-rev-9', expiresAtMs: COMPLETED_AT + WINDOW },
+  })
+}
+
+function publicationPreview(overrides: Data = {}) {
+  return {
+    resultId: RESULT_ID,
+    publicationRevision: 'fixture-publication-rev-9',
+    state: 'notPublished',
+    publicItem: {
+      publicationId: PUBLICATION_ID,
+      nodeId: 'fixture-site-a',
+      nodeLabel: '合成节点',
+      methodId: 'fixture-method-a',
+      completedAtMs: COMPLETED_AT,
+      downloadBps: 10000000,
+      uploadBps: 4000000,
+      latencyMs: 28,
+      publishedAtMs: COMPLETED_AT + 1000,
+      expiresAtMs: COMPLETED_AT + WINDOW,
+      source: 'userShare',
+    },
+    eligible: true,
+    expiresAtMs: COMPLETED_AT + WINDOW,
+    ...overrides,
+  }
+}
+
+function localRecord() {
+  return {
+    id: 'local-v1-fixture-1',
+    source: 'v1-local',
+    nodeId: 'fixture-site-a',
+    nodeLabel: '合成节点',
+    networkType: 'wifi',
+    completedAt: COMPLETED_AT,
+    latencyMs: 28,
+    downloadMbps: 10,
+    uploadMbps: 4,
+  }
+}
+
+async function artifact(t: TestContext, fixture = false) {
+  if (!fixture && process.env.PS_HISTORY_WECHAT_DIST) {
+    return resolve(process.env.PS_HISTORY_WECHAT_DIST)
+  }
+  await mkdir('.tmp', { recursive: true })
+  const directory = await mkdtemp(resolve('.tmp', 'precision-history-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const result = await buildTestArtifact({ outDir: directory, ...(fixture ? { configFile: resolve('tests/history-hub-results/history-render.config.ts') } : {}) })
+  return result.miniprogramRootPath
+}
+
+interface Call {
+  readonly channel: string
+  readonly request: Data
+  reply: (body: unknown, status?: number, headers?: Record<string, string>) => void
+}
+
+function host(directory: string, options: { readonly history?: unknown[] } = {}) {
+  const navigation: string[] = []
+  const toast: string[] = []
+  const forbiddenCalls: string[] = []
+  const cancellations: string[] = []
+  const calls: Call[] = []
+  const storage = new Map<string, unknown>([['precision-speed:speed-history:v1', options.history ?? [localRecord()]]])
+  let currentReads = 0
+  let controls: Data = {}
+  let definition: Data | undefined
+  function forbid(api: string): never {
+    forbiddenCalls.push(api)
+    return assert.fail(`未准入调用：${api}`)
+  }
+  const context = createContext({
+    App: (options: Data) => options.onLaunch({}),
+    Component: (options: Data) => definition = options,
+    Page: (options: Data) => definition = options,
+    Behavior: (options: Data) => options,
+    getCurrentPages: () => [],
+    console,
+    setTimeout,
+    clearTimeout,
+    Date,
+    __historyFixture: {
+      expose: (value: Data) => controls = value,
+      readSession() {
+        currentReads++
+      },
+      forbidden: () => forbid('stale-scope-request'),
+      cancel: (channel: string) => cancellations.push(channel),
+      request(channel: string, request: Data) {
+        const { promise, resolve: done } = Promise.withResolvers<HubHttpResponse>()
+        calls.push({
+          channel,
+          request,
+          reply: (body, status = 200, extra) => done({
+            body,
+            status,
+            headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-request-id': 'fixture', ...extra },
+          }),
+        })
+        return promise
+      },
+    },
+    wx: {
+      getWindowInfo: () => ({ windowWidth: 375, screenHeight: 700, windowHeight: 700, statusBarHeight: 20 }),
+      getMenuButtonBoundingClientRect: () => null,
+      getStorageSync: (key: string) => storage.get(key) ?? '',
+      setStorageSync: (key: string, value: unknown) => storage.set(key, snapshot(value)),
+      request: () => forbid('request'),
+      login: () => forbid('login'),
+      uploadFile: () => forbid('uploadFile'),
+      get cloud() { return forbid('cloud') },
+      navigateTo: ({ url }: { url: string }) => navigation.push(url),
+      switchTab: ({ url }: { url: string }) => navigation.push(url),
+      redirectTo: ({ url }: { url: string }) => navigation.push(url),
+      reLaunch: ({ url }: { url: string }) => navigation.push(url),
+      navigateBack: () => navigation.push('back'),
+      showToast: ({ title }: { title: string }) => toast.push(title),
+    },
+  })
+  const modules = new Map<string, { exports: unknown }>()
+  function load(file: string) {
+    const cached = modules.get(file)
+    if (cached) {
+      return cached.exports
+    }
+    const module = { exports: {} }
+    modules.set(file, module)
+    const evaluate = runInContext(`(function(require, module, exports){${readFileSync(file, 'utf8')}\n})`, context, { filename: file })
+    evaluate((dependency: string) => load(resolve(dirname(file), dependency)), module, module.exports)
+    return module.exports
+  }
+  const definitions = new Map<string, Data>()
+  function mount(path: string, properties: Data, options?: Data) {
+    const file = join(directory, `${path}.js`)
+    definition = undefined
+    load(file)
+    const component: Data | undefined = definition ?? definitions.get(file)
+    assert.ok(component)
+    definitions.set(file, component)
+    const emitted: [string, unknown][] = []
+    const instance = {
+      ...component.methods,
+      properties,
+      data: { ...component.data, ...properties },
+      triggerEvent: (name: string, detail: unknown) => emitted.push([name, detail]),
+      // 微信 setData 返回 Promise；返回 undefined 会让 wevu 的提交计数悬空，后续刷新不再落盘。
+      setData(patch: Data, callback?: () => void) {
+        for (const [key, value] of Object.entries(patch)) {
+          const keys = key.replace(/\[(\d+)\]/g, '.$1').split('.')
+          const last = keys.pop()!
+          const target = keys.reduce((data, part) => data[part] ??= {}, this.data)
+          target[last] = value
+        }
+        callback?.()
+        return Promise.resolve()
+      },
+    }
+    component.lifetimes.created?.call(instance)
+    component.lifetimes.attached.call(instance)
+    if (options) {
+      component.onLoad.call(instance, options)
+    }
+    component.onShow.call(instance)
+    const wxml = readFileSync(join(directory, `${path}.wxml`), 'utf8')
+    // 页面真实反应式状态在 wevu setupState 里；宿主 setData 快照只是编译产物的一帧终态。
+    function state(name: string): any {
+      const holder = instance.__wevu?.setupState?.[name]
+      const value = holder && typeof holder === 'object' && 'value' in holder ? holder.value : holder
+      return value
+    }
+    return {
+      data: instance.data,
+      state,
+      emitted,
+      wxml,
+      tap(label: string, type = 'tap', detail: unknown = {}) {
+        const tag = wxml.split('><').find(item => item.includes(label) && item.includes(`data-wi-${type}=`))
+        const wi = tag?.match(new RegExp(`data-wi-${type}="([^"]+)"`))?.[1]
+        assert.ok(wi, `${path}: ${label}`)
+        instance.__weapp_vite_inline({ type, detail, currentTarget: { dataset: { wi } } })
+      },
+      close: () => {
+        component.onUnload?.call(instance)
+        component.lifetimes.detached?.call(instance)
+      },
+    }
+  }
+  load(join(directory, 'app.js'))
+  return { calls, mount, navigation, toast, storage, controls, forbiddenCalls, cancellations, currentReads: () => currentReads }
+}
+
+const tick = () => setImmediate()
+
+test('真实编译默认闭锁：历史页显示远端暂不可用，本机历史照常可用且零远端请求', async (t) => {
+  const f = host(await artifact(t))
+  const list = f.mount(paths.list, {})
+  t.after(list.close)
+  await tick()
+  assert.equal(f.calls.length, 0)
+  assert.match(list.wxml, /远端本人成绩/)
+  assert.equal(list.state('remoteStatus'), 'unavailable')
+  assert.equal(snapshot(list.state('rows')).length, 1)
+
+  const detail = f.mount(paths.detail, {}, { resultId: RESULT_ID })
+  t.after(detail.close)
+  await tick()
+  assert.equal(f.calls.length, 0)
+  assert.equal(detail.state('remoteStatus'), 'unavailable')
+  assert.equal(detail.state('remoteLabel'), '远端暂不可用')
+
+  const local = f.mount(paths.detail, {}, { id: localRecord().id })
+  t.after(local.close)
+  await tick()
+  assert.equal(f.calls.length, 0)
+  assert.equal(local.state('mode'), 'local')
+  local.tap('删除本机记录')
+  local.tap('history-publication-sheet', 'confirm')
+  await tick()
+  assert.deepEqual(f.storage.get('precision-speed:speed-history:v1'), [])
+  assert.equal(local.state('localDeleted'), true)
+  assert.equal(f.calls.length, 0)
+  assert.deepEqual(f.forbiddenCalls, [])
+})
+
+test('实际 SFC 接合成端口：分页、保留旧列表的刷新失败、换号清空与详情 404 分开', async (t) => {
+  const f = host(await artifact(t, true))
+  const list = f.mount(paths.list, {})
+  t.after(list.close)
+  await tick()
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.calls[0].channel, 'results')
+  assert.equal(f.calls[0].request.method, 'GET')
+  assert.equal(f.calls[0].request.path, 'https://fixture.invalid/api/v1/apps/ps-a/precision-speed/me/results')
+  assert.deepEqual(snapshot(f.calls[0].request.query), [['limit', '20']])
+  assert.equal(f.calls[0].request.headers['Cache-Control'], 'no-store')
+  f.calls[0].reply(page([privateResult(), privateResult(SECOND_RESULT_ID)], 'cursor-one'))
+  await tick()
+  assert.equal(list.state('remoteStatus'), 'ready')
+  assert.equal(snapshot(list.state('remoteRows')).length, 2)
+  assert.equal(list.state('remoteNextCursor'), 'cursor-one')
+
+  list.tap('加载更早的远端成绩')
+  assert.deepEqual(snapshot(f.calls[1].request.query), [['limit', '20'], ['cursor', 'cursor-one']])
+  f.calls[1].reply({ code: 'service_unavailable', message: 'fixture', details: null }, 503)
+  await tick()
+  assert.equal(snapshot(list.state('remoteRows')).length, 2)
+  assert.match(String(list.state('remoteFeedback')), /暂时未能加载更早/)
+
+  f.controls.switchAccount('aabbccdd-1234-4321-a123-000000000009')
+  await tick()
+  assert.equal(f.calls.length, 3)
+  assert.equal(f.calls[2].request.path.endsWith('/me/results'), true)
+  assert.equal(f.calls[2].request.query.length, 1)
+  assert.deepEqual(snapshot(list.state('remoteRows')), [])
+  f.calls[2].reply(page([privateResult(SECOND_RESULT_ID)]))
+  await tick()
+  assert.deepEqual(snapshot(list.state('remoteRows')).map((row: Data) => row.resultId), [SECOND_RESULT_ID])
+
+  const missing = f.mount(paths.detail, {}, { resultId: RESULT_ID })
+  t.after(missing.close)
+  assert.equal(f.calls[3].request.path, `https://fixture.invalid/api/v1/apps/ps-a/precision-speed/me/results/${RESULT_ID}`)
+  f.calls[3].reply({ code: 'not_found', message: 'fixture', details: null }, 404)
+  await tick()
+  assert.equal(missing.state('remoteStatus'), 'not-found')
+  assert.match(String(missing.state('remoteNote')), /当前账号下未查到这条成绩/)
+  assert.deepEqual(f.forbiddenCalls, [])
+})
+
+test('详情两段确认：预览上榜带期望公开版本，撤回带期望公开版本，失败保留原状态', async (t) => {
+  const f = host(await artifact(t, true))
+  const detail = f.mount(paths.detail, {}, { resultId: RESULT_ID })
+  t.after(detail.close)
+  f.calls[0].reply(privateResult())
+  await tick()
+  assert.equal(detail.state('remoteStatus'), 'ready')
+  assert.equal(detail.state('remoteLabel'), '未上榜')
+
+  detail.tap('预览并上榜')
+  assert.match(f.calls[1].request.path, /\/publication-preview$/)
+  f.calls[1].reply(publicationPreview())
+  await tick()
+  assert.equal(detail.state('sheet'), 'publish')
+  assert.equal(detail.state('sheetPreview')?.publicItem, undefined)
+  assert.equal(detail.state('sheetPreview')?.downloadBps, 10000000)
+  detail.tap('history-publication-sheet', 'confirm')
+  assert.equal(f.calls[2].request.method, 'PUT')
+  assert.deepEqual(snapshot(f.calls[2].request.body), { expectedPublicationRevision: 'fixture-publication-rev-9' })
+  assert.equal(f.calls[2].request.headers['Idempotency-Key'], ACTION_KEY)
+  f.calls[2].reply({
+    action: 'publish',
+    key: ACTION_KEY,
+    outcome: 'applied',
+    appliedAtMs: NOW,
+    result: { resultId: RESULT_ID, publicationRevision: 'fixture-publication-rev-10', state: 'published', expiresAtMs: COMPLETED_AT + WINDOW },
+  })
+  await tick()
+  assert.equal(f.calls[3].request.path.endsWith(`/me/results/${RESULT_ID}`), true)
+  f.calls[3].reply(publishedResult())
+  await tick()
+  assert.equal(detail.state('remoteLabel'), '已上榜')
+
+  detail.tap('撤回上榜成绩')
+  f.calls[4].reply(publicationPreview({ state: 'published', eligible: false, publicItem: null }))
+  await tick()
+  assert.equal(detail.state('sheet'), 'withdraw')
+  detail.tap('history-publication-sheet', 'confirm')
+  assert.equal(f.calls[5].request.method, 'DELETE')
+  assert.equal(f.calls[5].request.headers['X-Expected-Publication-Revision'], 'fixture-publication-rev-9')
+  f.calls[5].reply({ code: 'service_unavailable', message: 'fixture', details: null }, 503)
+  await tick()
+  assert.equal(detail.state('pending')?.action, 'unpublish')
+  assert.match(String(detail.state('feedback')), /待核对/)
+
+  // 每一次动作都换新键；核对必须沿原动作自己的键，不能复用上一枚。
+  const unpublishKey = String(f.calls[5].request.headers['Idempotency-Key'])
+  assert.notEqual(unpublishKey, ACTION_KEY)
+  detail.tap('核对上次操作')
+  detail.tap('history-publication-sheet', 'confirm')
+  assert.match(String(f.calls[6].request.path), new RegExp(`/receipts/unpublish/${unpublishKey}$`))
+  f.calls[6].reply({ action: 'unpublish', key: unpublishKey, outcome: 'unresolved' })
+  await tick()
+  assert.equal(detail.state('pending')?.action, 'unpublish')
+  assert.deepEqual(f.forbiddenCalls, [])
+})
+
+test('删除远端与本机独立：删除须确认并带私存版本，本机历史不被连带改动', async (t) => {
+  const f = host(await artifact(t, true))
+  const detail = f.mount(paths.detail, {}, { resultId: RESULT_ID })
+  t.after(detail.close)
+  f.calls[0].reply(privateResult())
+  await tick()
+  detail.tap('删除远端成绩')
+  assert.match(f.calls[1].request.path, new RegExp(`/me/results/${RESULT_ID}$`))
+  f.calls[1].reply(privateResult())
+  await tick()
+  assert.equal(detail.state('sheet'), 'delete-remote')
+  detail.tap('history-publication-sheet', 'confirm')
+  assert.equal(f.calls[2].request.method, 'DELETE')
+  assert.equal(f.calls[2].request.headers['X-Expected-Revision'], 'fixture-result-rev-3')
+  f.calls[2].reply({ action: 'delete', key: ACTION_KEY, outcome: 'applied', appliedAtMs: NOW, result: { resultId: RESULT_ID } })
+  await tick()
+  assert.equal(detail.state('remoteStatus'), 'deleted')
+  assert.equal((f.storage.get('precision-speed:speed-history:v1') as unknown[]).length, 1)
+  assert.deepEqual(f.forbiddenCalls, [])
+})
+
+test('认领只在双证作用域出现，预览与确认分开且不自动上榜', async (t) => {
+  const f = host(await artifact(t, true))
+  const detail = f.mount(paths.detail, {}, { resultId: RESULT_ID })
+  t.after(detail.close)
+  f.calls[0].reply(privateResult())
+  await tick()
+  assert.equal(detail.state('remote')?.claimable, false)
+
+  f.controls.allowClaim()
+  await tick()
+  f.calls[1].reply(privateResult())
+  await tick()
+  assert.equal(detail.state('remote')?.claimable, true)
+  assert.match(detail.wxml, /认领到当前账号/)
+
+  detail.tap('认领到当前账号')
+  assert.equal(f.calls[2].request.method, 'POST')
+  f.calls[2].reply({
+    claimToken: 'fixture-claim-token-1',
+    expiresAtMs: Date.now() + 60000,
+    resultId: RESULT_ID,
+    revision: 'fixture-result-rev-3',
+    summary: summary(),
+    retainedUntilMs: COMPLETED_AT + 1209600000,
+  }, 201)
+  await tick()
+  assert.equal(detail.state('sheet'), 'claim')
+  assert.equal(f.calls.length, 3)
+  detail.tap('history-publication-sheet', 'confirm')
+  assert.equal(f.calls[3].request.method, 'PUT')
+  assert.deepEqual(snapshot(f.calls[3].request.body), { claimToken: 'fixture-claim-token-1' })
+  f.calls[3].reply({
+    action: 'claim',
+    key: ACTION_KEY,
+    outcome: 'applied',
+    appliedAtMs: NOW,
+    result: { resultId: RESULT_ID, revision: 'fixture-result-rev-claimed', retainedUntilMs: COMPLETED_AT + 1209600000, comparisonKey: 'fixture-comparison-key' },
+  })
+  await tick()
+  assert.equal(f.calls[4].request.method, 'GET')
+  f.calls[4].reply(privateResult())
+  await tick()
+  assert.equal(detail.state('remoteLabel'), '未上榜')
+  assert.deepEqual(f.forbiddenCalls, [])
+})
