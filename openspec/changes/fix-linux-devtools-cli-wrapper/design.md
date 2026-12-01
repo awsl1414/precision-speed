@@ -12,7 +12,7 @@
 
 ## Decisions
 
-1. **仅为已知 Linux 布局增加候选。** 保留现有的相邻应用探测。对于规范化后恰为 `/usr/bin/wechat-devtools-cli` 的入口，使用已核实的 Arch 打包路径 `/opt/wechat-devtools-linux`；对于规范化后位于该安装布局 `bin/` 下的同名 CLI，使用其父安装目录。校验启动所需脚本、可执行文件和资源属于所选安装，再从 ASAR 索引指定的 unpacked `package.json` 确认应用身份；这也是启动脚本实际读取的元数据文件。相比解析任意 Shell 脚本、扫描磁盘或把所有同名 CLI 都绑定到 `/opt`，这个分支范围明确，且不会因模糊匹配而接管其他安装。
+1. **仅为已知 Linux 布局增加候选。** 保留现有的相邻应用探测。对于规范化后恰为 `/usr/bin/wechat-devtools-cli` 的入口，使用已核实的 Arch 打包路径 `/opt/wechat-devtools-linux`；对于规范化后位于该安装布局 `bin/` 下的同名 CLI，使用其父安装目录。校验启动依赖存在且可执行（`2.02.2609250_2-2` 起 `bin/wechat-devtools` 指向 `/usr/bin`），应用资源、Electron 可执行文件和 unpacked `package.json` 必须落在所选安装内；这也是启动脚本实际读取的元数据文件。相比解析任意 Shell 脚本、扫描磁盘或把所有同名 CLI 都绑定到 `/opt`，这个分支范围明确，且不会因模糊匹配而接管其他安装。
 2. **不替换执行入口，也不另建安装 ID。** 启动继续使用所选 CLI，不能用 `/opt` 下的脚本替换 `/usr/bin` 的封装逻辑；两个入口使用同一个真实 `app.asar` 路径，沿用现有安装 ID 与安装根推导，保证真实 Electron 位于受校验的安装内。元数据缺失或不匹配时仍报错，不合成版本和渠道，也不跳过校验。
 3. **按已识别布局确定配置目录。** 仅对该布局按启动脚本使用非空 `XDG_CONFIG_HOME`，否则使用 `$HOME/.config`；读取应用包名，并按启动脚本同样的规则校验其为安全目录名。以包名目录作为 `profileDir`，不使用 `<中文应用名>/<appPath 哈希>` 或内部的 `app/Default`，因为实机 `SingletonLock` 位于包名目录；不检查共享 XDG 配置根的锁。已选社区版从 `app/WeappLocalData` 读取服务端口设置，不在该目录写入项目信任配置。其余平台和布局沿用原逻辑。
 4. **扩充现有 pnpm 补丁。** 将变更合并到 `patches/weapp-ide-cli@6.4.7.patch`，保留原有的等待端口修复，同步锁文件。相比在 `weapp-vite.config.ts` 中注入改写路径，补丁覆盖共享安装检查，且不影响项目构建配置。

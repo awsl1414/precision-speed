@@ -9,9 +9,9 @@
 ## 2. 集成验收
 
 - [x] 2.1 运行 `pnpm build` 和 `pnpm spec`，确认构建和规范检查通过。
-- [ ] 2.2 确认真实微信开发者工具已登录且服务端口已开启后，使用原 `/usr/bin/wechat-devtools-cli` 配置运行 `pnpm dev:open`，验证不再触发安装识别错误并成功打开项目。若 IDE 不满足前置条件，明确记录阻塞状态。
+- [x] 2.2 确认真实微信开发者工具已登录且服务端口已开启后，使用原 `/usr/bin/wechat-devtools-cli` 配置运行 `pnpm dev:open`，验证不再触发安装识别错误并成功打开项目。若 IDE 不满足前置条件，明确记录阻塞状态。
 
-验收状态：`pnpm wv ide devtools list --json` 已识别原系统入口；最近一次 `pnpm wv ide doctor --json` 的原生 CLI 查询已接通服务端口，但返回 `login: false`。重新登录前未运行 `pnpm dev:open`。
+验收状态：`pnpm open` 使用原 `/usr/bin/wechat-devtools-cli` 配置打开项目成功；随后 `pnpm wv ide doctor --json` 返回 `automator: ok`、`tool: ok`、`login: true`，确认真实 IDE 已完成打开和 automator 会话。软件包 `2.02.2609250_2-2` 把 `bin/wechat-devtools` 改为指向 `/usr/bin` 的软链接后，启动依赖校验曾误判为跨安装，已按「启动依赖只校验存在且可执行」修正并补充回归用例。
 
 ## Workflow follow-up
 
