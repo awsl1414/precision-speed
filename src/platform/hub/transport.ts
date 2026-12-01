@@ -7,7 +7,7 @@ export interface HubHttpRequest {
   readonly url: string
   readonly method: 'POST' | 'GET' | 'DELETE'
   readonly headers: Readonly<Record<string, string>>
-  readonly body?: { readonly code: string }
+  readonly body?: Readonly<Record<string, string | number>>
   readonly cache: 'no-store'
   readonly redirect: 'error'
   readonly retries: 0
@@ -50,11 +50,12 @@ export function appBase(origin: unknown, app: unknown): string | undefined {
 export type SessionCall = { readonly kind: 'login', readonly code: string }
   | { readonly kind: 'me' | 'revoke', readonly token: string }
 
+export const requestPolicy = Object.freeze({ cache: 'no-store', redirect: 'error', retries: 0, credentials: 'omit' } as const)
+
 export function sessionRequest(base: string, call: SessionCall): HubHttpRequest {
-  const policy = { cache: 'no-store', redirect: 'error', retries: 0, credentials: 'omit' } as const
   if (call.kind === 'login') {
     return {
-      ...policy,
+      ...requestPolicy,
       url: `${base}/sessions`,
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
@@ -62,7 +63,7 @@ export function sessionRequest(base: string, call: SessionCall): HubHttpRequest 
     }
   }
   return {
-    ...policy,
+    ...requestPolicy,
     url: `${base}${call.kind === 'me' ? '/me' : '/sessions/current'}`,
     method: call.kind === 'me' ? 'GET' : 'DELETE',
     headers: { 'Authorization': `Bearer ${call.token}`, 'Cache-Control': 'no-store' },

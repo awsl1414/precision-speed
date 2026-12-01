@@ -1,6 +1,6 @@
 # Hub 传输与会话内核
 
-本模块只实现 Hub `miniapp-sessions` 的 `POST /api/v1/apps/{app}/sessions`、`GET /api/v1/apps/{app}/me` 和 `DELETE /api/v1/apps/{app}/sessions/current`。应用、页面及现有云端调用没有引用这里；不新增环境变量、配置开关、持久化或替代认证。社区、成绩和测速的产品端点不属于本模块。
+本模块实现 Hub `miniapp-sessions` 的 `POST /api/v1/apps/{app}/sessions`、`GET /api/v1/apps/{app}/me` 和 `DELETE /api/v1/apps/{app}/sessions/current`，并给内部组合层提供可选的同代社区请求出口。应用、页面及现有云端调用没有引用这里；不新增环境变量、配置开关、持久化或替代认证。产品端点表及 DTO 仍由产品契约负责。
 
 ## 下游接口
 
@@ -14,6 +14,15 @@
 
 兑换每个码最多发起一次（即使发送失败或结果未知也不释放）。进程内共享一次性码账本，不存储到磁盘，也不按 origin/app 重发。达到 4096 次提交后在该模块实例剩余生命周期内拒绝新兑换，不淘汰旧码；重启后的新鲜码由宿主负责，服务端仍执行真正的一次性校验。这是有界且不依赖宿主验码能力的保守限制，不是服务端配额。
 
+## 同代社区出口（仅组合层）
+
+`createHubSessionClient(target, host, now, binding)` 用可信 `binding` 固定 `environment`、应用根下的 `pathPrefix` 及 `access` 范围策略。省略或无效则不提供出口；缺合格传输则即使配置有效也闭锁。`client.community` 结构兼容 R7 的 `CommunitySessionPort`：组合时 R7 必须匹配 `appBase` 和 `environment`。不要把 `binding`、`client` 或 `client.community` 交给页面；页面只消费 R7 的领域操作。配置改变时先失效并撤下原实例，不转移授权或在途动作。
+
+- 平台固定 HTTPS origin、应用根和注册前缀，检查规范路径、查询、HTTP 方法及保留头，只接受已知传输策略；用校验后的数据构造单次请求。唯一 Bearer 在最终核对代次之后才由 B6 加入；不允许传入认证、Cookie 或环境头。产品范围策略只看方法、相对路径、查询及 JSON 快照，必须显式限定方法/路径/查询/负载及是否仅成员。合成装配允许新 R7 和 B2 `GET /topics/{topicId}/posts`，不允许 B2 搜索、旧路径、媒体、举报或其它产品。范围策略是可信组合配置，不是业务调用者可注册的回调。
+- 冷启动、显式登录开始、换号待确认、宿主未知（调用 `invalidate()`）、退出、到期和当前代 401 都不是游客。只有组合方获得独立、明确的本地无会话决策，才传入最新原始 `community.current()` 快照调用 `confirmGuest()`；旧快照、登录或撤销仍在途、换号待确认或传输关停时都不能采用。不要在 401、404、依赖故障或丢失凭据后自动调用它。
+- 代次在模块实例内不会在不同客户端之间复用。状态变更同步发布新快照，并取消旧任务一次；到期（含等号）在访问或结算时检查，不新增后台计时器。当前社区 401 由内核先失效并通知订阅方，旧响应不交付，R7 在途任务按会话变化结束；旧 401 不清新代。404 和依赖故障仍交给产品解析，不降为游客或重发。取消句柄抛错则关闭实例。
+- [合成测试](../../../tests/hub-session/session.test.ts)是当前唯一的 R7 + B6 装配示例；[R7 接线说明](../../features/community/hub-r7-integration.md)中的生产接线约束仍适用。这不是注册真实端口的证据。
+
 ## 宿主接线门槛
 
 `HubSessionHost` 是受信任的注入边界，不是对 `wx.request` 或 `wx.login` 的能力声明。`requestOnce` 必须在发送前保证：只访问给定 URL，HTTPS 正常校验，拒绝任何跳转（含同源），不借用 Cookie 或自动附加凭据，不缓存、不自动重试/重放，有有限请求时限，并返回真正取消原生任务的句柄。还需提供解码后的 JSON、无正文 204 和可辨认的响应头，且不把凭据写入日志、埋点或错误。**事后观察到 3xx、抑制 Promise 回调或设置同名选项都不能证明这些特性。** `requestLoginCode` 一个调用只启动一次取码，不能用缓存码或静默重试；若目标宿主不能取消实际取码任务，同样不能把忽略回调当作满足端口。这个模块只额外防御迟到回调。生产路径未注册，无可证实端口就保持关闭。
@@ -23,8 +32,8 @@
 ## 本地验证与契约基线
 
 ```sh
-node --test tests/hub-session/session.test.ts
-tsc --ignoreConfig --noEmit --strict --target ES2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --lib ES2022 src/platform/hub/*.ts
+node --test tests/hub-session/session.test.ts tests/community-hub-r7/client.test.ts
+tsc --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --noUnusedLocals --noUnusedParameters --target ES2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --lib ES2022 src/platform/hub/*.ts src/features/community/hub-r7-*.ts src/features/community-author/hub-r7-author.ts
 ```
 
 测试只使用合成宿主，不连接微信或 Hub。前端基线 `dev` 为 `6865ea3aebac498e31776fd14485d4cf461085c6`（`openspec/specs` 树 `d564d0bc3dd917926892c55e3706cc116d5b165e`）；Hub 读自 `dev` 的 `f045c4d6e3175130f2d76e297a39abb35c3f20e6`（`openspec/specs` 树 `e2a9539e3215f09a0be7553b859021982d39aa1f`，`miniapp-sessions/spec.md` blob `1a5b7887e67f8436a4da0ec39098a26f4fe92092`）。本切片未改变两仓主规格，也未执行宿主验收或两仓联调。

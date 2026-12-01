@@ -1,6 +1,8 @@
-import type { HubHttpRequest, HubHttpResponse, HubResult, HubTask } from '../../src/platform/hub/index.ts'
+import type { CommunitySessionPort } from '../../src/features/community/hub-r7-session.ts'
+import type { HubCommunityBinding, HubHttpRequest, HubHttpResponse, HubResult, HubTask } from '../../src/platform/hub/index.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createHubR7Community } from '../../src/features/community/hub-r7-client.ts'
 import { createHubSessionClient } from '../../src/platform/hub/index.ts'
 
 const target = { origin: 'HTTPS://HUB.example:443/', app: 'precision-speed' }
@@ -23,7 +25,7 @@ function controlled<T>() {
   return { task: { result, cancel: () => { cancelled++ } }, resolve, reject, get cancelled() { return cancelled } }
 }
 
-function fixture() {
+function fixture(binding?: HubCommunityBinding) {
   let now = Date.parse(expires) - 60_000
   const codes: ReturnType<typeof controlled<string>>[] = []
   const calls: { request: HubHttpRequest, response: ReturnType<typeof controlled<HubHttpResponse>> }[] = []
@@ -39,9 +41,9 @@ function fixture() {
       return response.task
     },
   }
-  const connect = (configuration = target) => createHubSessionClient(configuration, host, () => now)
+  const connect = (configuration = target) => createHubSessionClient(configuration, host, () => now, binding)
   const client = connect()
-  return { calls, codes, host, connect, client, expire: () => { now = Date.parse(expires) } }
+  return { calls, codes, host, connect, client, now: () => now, expire: () => { now = Date.parse(expires) } }
 }
 
 function response(status: number, body?: unknown, headers?: Record<string, string>): HubHttpResponse {
@@ -85,8 +87,8 @@ function fails(kind: string) {
 test('仅构建正式路由，启动和匿名查询不触发登录，凭据不离开固定 origin/app', async () => {
   const f = fixture()
   assert.deepEqual(await f.client.getMe().result, fails('signed-out'))
-  assert.deepEqual(f.codes, [])
-  assert.deepEqual(f.calls, [])
+  assert.equal(f.codes.length, 0)
+  assert.equal(f.calls.length, 0)
   const task = f.client.loginFromIntent()
   const code = await startCode(f)
   assert.deepEqual(f.calls[0].request, {
@@ -293,4 +295,264 @@ test('异常取消使实例关闭，不降级到其他宿主或继续发码', as
   assert.deepEqual(await task.result, fails('cancelled'))
   assert.deepEqual(await f.loginFromIntent().result, fails('unavailable'))
   assert.equal(codes, 1)
+})
+
+const binding: HubCommunityBinding = {
+  environment: 'synthetic',
+  pathPrefix: '/precision-speed/community',
+  access: ({ method, path, query, body }) => {
+    const queryKeys = query ? query.split('&').map(pair => pair.split('=')[0]) : []
+    const page = (...keys: string[]) => queryKeys.every(key => ['limit', 'cursor', ...keys].includes(key))
+    const fields = (...keys: string[]) => !!body && Object.keys(body).every(key => keys.includes(key))
+    if (method === 'GET') {
+      if ((path === '/posts' && page('category'))
+        || (/^\/posts\/[^/]+$/.test(path) && !query)
+        || (/^\/(?:posts\/[^/]+\/replies|topics\/[^/]+\/posts)$/.test(path) && page()))
+        return 'public'
+      if ((path === '/me/posts' && page())
+        || (/^\/me\/(?:posts\/[^/]+|drafts\/[^/]+\/submission|context)$/.test(path) && !query))
+        return 'member'
+    }
+    if (method === 'POST' && !query) {
+      if ((path === '/posts' && fields('draftId', 'category', 'title', 'body'))
+        || (/^\/posts\/[^/]+\/submissions$/.test(path) && fields('mode', 'expectedRevision', 'category', 'title', 'body'))
+        || (/^\/posts\/[^/]+\/replies$/.test(path) && fields('body')))
+        return 'member'
+    }
+    if (method === 'DELETE' && ((/^\/posts\/[^/]+$/.test(path) && /^expectedRevision=[1-9]\d*(?:&unpublishedOnly=true)?$/.test(query))
+      || (/^\/replies\/[^/]+$/.test(path) && !query)))
+      return 'member'
+  },
+}
+const root = `${base}${binding.pathPrefix}`
+const readRequest: HubHttpRequest = {
+  url: `${root}/posts?limit=20`, method: 'GET', headers: { 'Cache-Control': 'no-store' },
+  cache: 'no-store', redirect: 'error', retries: 0, credentials: 'omit',
+}
+
+function composition() {
+  const f = fixture(binding)
+  const port: CommunitySessionPort | undefined = f.client.community
+  assert.ok(port)
+  const options = { ...target, environment: binding.environment, session: port, now: f.now, capabilities: () => ({ read: true, write: true }) }
+  return { ...f, port, options, r7: createHubR7Community(options) }
+}
+
+test('启动闭锁；只有明确的无会话决策才允许 R7 游客，与失效状态分离', async () => {
+  const f = composition()
+  const initial = f.port.current()
+  assert.equal(initial.kind, 'unavailable')
+  assert.equal((await f.r7.list().result).ok, false)
+  assert.equal(f.calls.length, 0)
+  assert.equal(f.codes.length, 0)
+  assert.equal(f.client.confirmGuest({ ...initial }), false)
+  assert.equal(f.client.confirmGuest(initial), true)
+  const guest = f.port.current()
+  assert.equal(guest.kind, 'guest')
+  const task = f.r7.list()
+  assert.deepEqual(last(f.calls).request, readRequest)
+  last(f.calls).response.resolve(response(200, { items: [], nextCursor: null, asOfMs: f.now() }))
+  assert.deepEqual(await task.result, { ok: true, value: { items: [], nextCursor: null, asOfMs: f.now() } })
+  await assert.rejects(f.port.requestOnce(guest, { ...readRequest, url: `${root}/me/context` }).result)
+  assert.equal(f.calls.length, 1)
+  f.client.invalidate()
+  assert.equal(f.client.confirmGuest(initial), false)
+  assert.equal(f.port.current().kind, 'unavailable')
+  await assert.rejects(f.port.requestOnce(guest, readRequest).result)
+})
+
+test('R7 本人读写与 B2 话题帖同代出站，只有 B6 添加唯一授权头，无隐式补发', async () => {
+  const f = composition()
+  assert.equal(success(await login(f)).kind, 'signed-in')
+  const member = f.port.current()
+  assert.deepEqual(member, { kind: 'member', generation: member.generation, userId: firstUser })
+  const context = f.r7.context()
+  assert.deepEqual(last(f.calls).request, { ...readRequest, url: `${root}/me/context`, headers: { ...readRequest.headers, Authorization: `Bearer ${token}` } })
+  last(f.calls).response.resolve(response(200, { nickname: null, canModerate: false }))
+  assert.equal((await context.result).ok, true)
+  const draft = { draftId: '草稿 /?', category: 'networkExperience', title: '标题', body: '正文' } as const
+  const action = f.r7.prepareFirstPost(draft, { key: 'one-action', startedAtMs: f.now() })
+  assert.ok(action.ok)
+  assert.equal(f.calls.length, 2)
+  const submission = f.r7.confirm(action.value)
+  assert.deepEqual(last(f.calls).request, {
+    ...readRequest, method: 'POST', url: `${root}/posts`, body: draft,
+    headers: { ...readRequest.headers, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+      'Idempotency-Key': 'one-action', 'X-Mutation-Started-At-Ms': String(f.now()) },
+  })
+  last(f.calls).response.resolve(response(201, { postId: 'p1', revision: 1, submittedAtMs: f.now(), state: 'published', publishedAtMs: f.now() }))
+  assert.equal((await submission.result).attribution, 'confirmed')
+  const topic = f.port.requestOnce(member, { ...readRequest, url: `${root}/topics/t-a/posts?limit=20` })
+  assert.equal(last(f.calls).request.headers.Authorization, `Bearer ${token}`)
+  last(f.calls).response.resolve(response(200, { items: [], nextCursor: null, asOfMs: f.now(), topic: { topicId: 't-a', name: '宽带', publicPostCount: 0 } }))
+  assert.equal((await topic.result).status, 200)
+  const replies = f.r7.replies('p /?#')
+  assert.equal(last(f.calls).request.url, `${root}/posts/p%20%2F%3F%23/replies?limit=20`)
+  last(f.calls).response.reject(new Error(`sensitive ${token}`))
+  assert.deepEqual(await replies.result, { ok: false, error: { code: 'UNAVAILABLE', retryable: true } })
+  assert.equal(f.calls.length, 5)
+  assert.equal(f.codes.length, 1)
+})
+
+test('配置、异实例代次、路径、方法、查询、正文和敏感头不能扩张受限请求范围', async () => {
+  const f = composition()
+  const other = composition()
+  assert.equal(success(await login(f)).kind, 'signed-in')
+  assert.equal(success(await login(other)).kind, 'signed-in')
+  const member = f.port.current()
+  await assert.rejects(f.port.requestOnce(other.port.current(), readRequest).result)
+  for (const override of [{ environment: 'other' }, { app: 'other-app' }, { origin: 'https://else.example' }]) {
+    const blocked = createHubR7Community({ ...f.options, ...override })
+    assert.equal((await blocked.list().result).ok, false)
+    blocked.dispose()
+  }
+  const urls = [
+    `${root.replace('hub.example', 'evil.example')}/posts`, `${root.replace('/apps/precision-speed', '/apps/other-app')}/posts`,
+    `${base}/me`, `${base}/community/posts`, `${root}-alias/posts`, `${root}/topics?query=x`,
+    `${root}/me/drafts/d/image-reservations`, `${root}/posts?environment=other`, `${root}/posts?limit=1&limit=2`,
+    `${root}/posts#fragment`, `${root}/posts/%2e%2e`, `${root}/posts/%252E%252E`, `${root}/posts/a%2F..%2Fb`,
+    `${root}/posts/a%5Cb`, `${root}/posts//a`, `${root}/posts/a\n`, `${root}/posts/a%2f`,
+  ]
+  const writeHeaders = { ...readRequest.headers, 'Content-Type': 'application/json', 'Idempotency-Key': 'k', 'X-Mutation-Started-At-Ms': '0' }
+  const rejects: HubHttpRequest[] = [
+    ...urls.map(url => ({ ...readRequest, url })),
+    ...['authorization', 'Authorization', 'Cookie', 'Proxy-Authorization', 'Host', 'X-Environment'].map(key => ({ ...readRequest, headers: { ...readRequest.headers, [key]: 'foreign' } })),
+    { ...readRequest, method: 'POST', url: `${root}/topics/t-a/posts`, headers: writeHeaders, body: { body: 'x' } },
+    { ...readRequest, method: 'POST', url: `${root}/posts`, headers: writeHeaders, body: { topics: 'x' } },
+    { ...readRequest, body: { body: 'x' } },
+    { ...readRequest, redirect: 'follow' } as unknown as HubHttpRequest,
+    { ...readRequest, retries: 1 } as unknown as HubHttpRequest,
+    { ...readRequest, credentials: 'include' } as unknown as HubHttpRequest,
+    { ...readRequest, cache: 'default' } as unknown as HubHttpRequest,
+  ]
+  for (const request of rejects)
+    await assert.rejects(f.port.requestOnce(member, request).result, { message: 'Hub community request unavailable' })
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.port.current(), member)
+  assert.equal(createHubSessionClient(target, f.host, f.now, { ...binding, pathPrefix: '/me' }).community, undefined)
+  assert.equal(createHubSessionClient(target, f.host, f.now, { ...binding, environment: ' ' }).community, undefined)
+  const noHost = createHubSessionClient(target, undefined, f.now, binding)
+  assert.ok(noHost.community)
+  assert.equal(noHost.confirmGuest(noHost.community.current()), false)
+})
+
+test('登录、待确认、换号、退出、宿主未知与过期等号同步隔离在途和迟到回应', async () => {
+  const f = composition()
+  const views: string[] = []
+  const stop = f.port.onChange(() => { views.push(f.port.current().kind) })
+  await login(f)
+  const before = f.port.current()
+  const old = f.r7.list()
+  const late = last(f.calls).response
+  const swap = f.client.loginFromIntent()
+  assert.equal(f.port.current().kind, 'unavailable')
+  assert.equal(views.at(-1), 'unavailable')
+  assert.equal(late.cancelled, 1)
+  old.cancel()
+  assert.equal(late.cancelled, 1)
+  assert.deepEqual(await old.result, { ok: false, error: { code: 'SESSION_CHANGED', retryable: false } })
+  assert.equal(f.client.confirmGuest(f.port.current()), false)
+  await startCode(f)
+  last(f.calls).response.resolve(issued(secondUser, otherToken))
+  const changed = success(await swap.result)
+  assert.equal(changed.kind, 'confirm-identity')
+  assert.equal(f.port.current().kind, 'unavailable')
+  assert.equal(f.client.confirmGuest(f.port.current()), false)
+  success(f.client.confirmIdentity(changed.confirmation))
+  const fresh = f.port.current()
+  assert.deepEqual(fresh, { kind: 'member', generation: fresh.generation, userId: secondUser })
+  assert.ok(fresh.generation > before.generation)
+  late.resolve(response(401))
+  f.port.invalidateUnauthorized(before)
+  await Promise.resolve()
+  assert.equal(f.port.current(), fresh)
+  const revoke = f.client.revokeCurrent()
+  assert.equal(f.port.current().kind, 'unavailable')
+  assert.equal(last(f.calls).request.url, `${base}/sessions/current`)
+  assert.equal(f.client.confirmGuest(f.port.current()), false)
+  last(f.calls).response.resolve(response(204))
+  success(await revoke.result)
+  await login(f, issued(secondUser, otherToken))
+  const expired = f.port.requestOnce(f.port.current(), readRequest)
+  const lateSuccess = last(f.calls).response
+  f.expire()
+  assert.equal(f.port.current().kind, 'unavailable')
+  assert.equal(views.at(-1), 'unavailable')
+  assert.equal(lateSuccess.cancelled, 1)
+  lateSuccess.resolve(response(200))
+  await assert.rejects(expired.result)
+  stop()
+  const count = views.length
+  f.client.invalidate()
+  assert.equal(views.length, count)
+  assert.equal(f.port.current().kind, 'unavailable')
+})
+
+test('当前 401 才清成员代，404 和依赖故障不重试、不转游客；取消异常关停', async () => {
+  const f = composition()
+  await login(f)
+  const member = f.port.current()
+  for (const [status, code, expected] of [[404, 'not_found', 'NOT_FOUND'], [503, 'service_unavailable', 'UNAVAILABLE']] as const) {
+    const task = f.r7.post('p')
+    last(f.calls).response.resolve(response(status, { code, message: 'failure', details: null }))
+    const result = await task.result
+    assert.equal(result.ok, false)
+    assert.equal(result.error.code, expected)
+    assert.equal(f.port.current(), member)
+  }
+  assert.equal(f.calls.length, 3)
+  const sibling = f.r7.list()
+  const pending = last(f.calls).response
+  const unauthorized = f.r7.context()
+  last(f.calls).response.resolve(response(401, { code: 'unauthorized', message: 'expired', details: null }, { 'WWW-Authenticate': 'Bearer' }))
+  assert.deepEqual(await unauthorized.result, { ok: false, error: { code: 'SESSION_CHANGED', retryable: false } })
+  assert.equal(f.port.current().kind, 'unavailable')
+  assert.equal(pending.cancelled, 1)
+  assert.equal((await sibling.result).ok, false)
+  const count = f.calls.length
+  assert.equal((await f.r7.list().result).ok, false)
+  assert.equal(f.calls.length, count)
+  assert.equal(f.client.confirmGuest(f.port.current()), true)
+  const guest = f.port.current()
+  f.port.invalidateUnauthorized(member)
+  assert.equal(f.port.current(), guest)
+  const hung = controlled<HubHttpResponse>()
+  const closed = createHubSessionClient(target, {
+    requestLoginCode: f.host.requestLoginCode,
+    requestOnce: () => ({ result: hung.task.result, cancel: () => { throw new Error(token) } }),
+  }, f.now, binding)
+  assert.ok(closed.community)
+  assert.equal(closed.confirmGuest(closed.community.current()), true)
+  const request = closed.community.requestOnce(closed.community.current(), readRequest)
+  request.cancel()
+  assert.equal(closed.community.current().kind, 'unavailable')
+  assert.equal(closed.confirmGuest(closed.community.current()), false)
+  hung.reject(new Error(token))
+  await assert.rejects(request.result, { message: 'Hub community request unavailable' })
+})
+
+test('范围回调改变会话时不出站；宿主启动中失效仍对原任务仅取消一次', async () => {
+  let invalidate = () => {}
+  const f = fixture({ ...binding, access: () => { invalidate(); return 'public' } })
+  const port = f.client.community
+  assert.ok(port)
+  invalidate = f.client.invalidate
+  assert.equal(f.client.confirmGuest(port.current()), true)
+  await assert.rejects(port.requestOnce(port.current(), readRequest).result)
+  assert.equal(f.calls.length, 0)
+  assert.equal(port.current().kind, 'unavailable')
+
+  const late = controlled<HubHttpResponse>()
+  const client = createHubSessionClient(target, {
+    requestLoginCode: f.host.requestLoginCode,
+    requestOnce: () => { client.invalidate(); return late.task },
+  }, f.now, binding)
+  assert.ok(client.community)
+  assert.equal(client.confirmGuest(client.community.current()), true)
+  const request = client.community.requestOnce(client.community.current(), readRequest)
+  request.cancel()
+  request.cancel()
+  assert.equal(late.cancelled, 1)
+  late.resolve(response(200))
+  await assert.rejects(request.result)
 })

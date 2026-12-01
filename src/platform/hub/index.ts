@@ -1,8 +1,11 @@
+import type { HubCommunityBinding, HubCommunityPort, HubSessionSnapshot } from './community-port.ts'
 import type { Credential, HubResult } from './protocol.ts'
-import type { HubSessionHost, HubTask, SessionCall } from './transport.ts'
+import type { HubHttpResponse, HubSessionHost, HubTask, SessionCall } from './transport.ts'
+import { scopedRequest, validCommunityPrefix } from './community-port.ts'
 import { fail, ok, readCredential, readResponse, readUser, validCode } from './protocol.ts'
 import { appBase, sessionRequest } from './transport.ts'
 
+export type { HubCommunityBinding, HubCommunityPort, HubSessionSnapshot } from './community-port.ts'
 export type { HubFailure, HubResult } from './protocol.ts'
 export type { HubHttpRequest, HubHttpResponse, HubSessionHost, HubTask } from './transport.ts'
 
@@ -25,10 +28,18 @@ export interface HubSessionClient {
   readonly getMe: () => HubTask<HubResult<HubUser>>
   readonly revokeCurrent: () => HubTask<HubResult<void>>
   readonly invalidate: () => void
+  readonly community: HubCommunityPort | undefined
+  readonly confirmGuest: (expected: HubSessionSnapshot) => boolean
 }
 
 const submittedCodes = new Set<string>()
 const MAX_SUBMITTED_CODES = 4096
+let lastGeneration = 0
+
+function nextGeneration(): number | undefined {
+  if (lastGeneration < Number.MAX_SAFE_INTEGER)
+    return ++lastGeneration
+}
 
 function delivered<T>(result: HubResult<T>): HubTask<HubResult<T>> {
   return { result: Promise.resolve(result), cancel: () => {} }
@@ -38,8 +49,12 @@ export function createHubSessionClient(
   target: { readonly origin: unknown, readonly app: unknown },
   host?: HubSessionHost,
   now: () => number = Date.now,
+  binding?: HubCommunityBinding,
 ): HubSessionClient {
   const base = appBase(target.origin, target.app)
+  const environment = binding?.environment
+  const pathPrefix = binding?.pathPrefix
+  const access = binding?.access
   const requestOnce = host?.requestOnce
   const requestLoginCode = host?.requestLoginCode
   let available = Boolean(base) && typeof requestOnce === 'function' && typeof requestLoginCode === 'function'
@@ -47,15 +62,48 @@ export function createHubSessionClient(
   let previousUserId: string | undefined
   let pending: { readonly confirmation: HubIdentityConfirmation, readonly credential: Credential } | undefined
   const active = new Set<() => void>()
+  const listeners = new Set<() => void>()
+  let snapshot: HubSessionSnapshot = Object.freeze({ kind: 'unavailable', generation: nextGeneration() ?? 0 })
+  let transitioning = 0
 
-  function invalidateExcept(except?: () => void) {
-    current = undefined
+  function transition(kind: 'guest' | 'unavailable' | 'member', except?: () => void) {
+    const generation = nextGeneration()
+    if (generation === undefined) {
+      available = false
+      kind = 'unavailable'
+    }
+    if (kind !== 'member' || !available)
+      current = undefined
     pending = undefined
-    for (const cancel of [...active]) {
-      if (cancel !== except) {
-        cancel()
+    const next: HubSessionSnapshot = Object.freeze(kind === 'member' && current && generation !== undefined
+      ? { kind, generation, userId: current.userId }
+      : { kind: kind === 'guest' && available ? 'guest' : 'unavailable', generation: generation ?? 0 })
+    snapshot = next
+    transitioning++
+    try {
+      for (const cancel of [...active]) {
+        if (cancel !== except)
+          cancel()
+      }
+      if (transitioning === 1) {
+        for (const listener of [...listeners]) {
+          try {
+            listener()
+          }
+          catch {
+            // 清理失败的订阅方不能阻断其他订阅方清除旧身份数据。
+          }
+        }
       }
     }
+    finally {
+      transitioning--
+    }
+    return next
+  }
+
+  function invalidateExcept(except?: () => void) {
+    return transition('unavailable', except)
   }
 
   function run<T>(work: (scope: {
@@ -122,25 +170,33 @@ export function createHubSessionClient(
     return requestOnce.call(host, sessionRequest(base, call))
   }
 
-  function accept(credential: Credential): HubUser {
+  function accept(credential: Credential, except?: () => void): HubResult<HubUser> {
     current = credential
     previousUserId = credential.userId
-    return { userId: credential.userId }
+    transition('member', except)
+    return current === credential ? ok({ userId: credential.userId }) : fail('cancelled')
+  }
+
+  function snapshotNow(): HubSessionSnapshot {
+    const observed = current ?? pending?.credential
+    if (observed && !(observed.expiresAtMs > now()) && observed === (current ?? pending?.credential))
+      invalidateExcept()
+    return snapshot
   }
 
   function activeCredential(): Credential | undefined {
-    if (current && !(current.expiresAtMs > now())) {
-      invalidateExcept()
-    }
+    snapshotNow()
     return current
   }
 
   function loginFromIntent(): HubTask<HubResult<HubLoginResult>> {
-    invalidateExcept()
-    if (!available || !requestLoginCode || submittedCodes.size >= MAX_SUBMITTED_CODES) {
+    if (transitioning)
+      return delivered(fail('unavailable'))
+    const cleared = invalidateExcept()
+    if (snapshot !== cleared || !available || !requestLoginCode || submittedCodes.size >= MAX_SUBMITTED_CODES) {
       return delivered(fail('unavailable'))
     }
-    return run<HubLoginResult>(async ({ borrow, isActive, complete }) => {
+    return run<HubLoginResult>(async ({ borrow, cancel, isActive, complete }) => {
       const code = await borrow(() => requestLoginCode.call(host))
       if (!isActive()) {
         return fail('cancelled')
@@ -164,26 +220,30 @@ export function createHubSessionClient(
       if (!credential) {
         return fail('protocol')
       }
+      if (!isActive())
+        return fail('cancelled')
       if (previousUserId && previousUserId !== credential.userId) {
         const confirmation = Object.freeze({ previousUserId, nextUserId: credential.userId })
         pending = { confirmation, credential }
         return complete(ok({ kind: 'confirm-identity', confirmation }))
       }
-      return complete(ok({ kind: 'signed-in', user: accept(credential) }))
+      const adopted = accept(credential, cancel)
+      return complete(adopted.ok ? ok({ kind: 'signed-in', user: adopted.value }) : adopted)
     })
   }
 
   function confirmIdentity(confirmation: HubIdentityConfirmation): HubResult<HubUser> {
-    if (!pending || pending.confirmation !== confirmation) {
+    if (transitioning || !pending || pending.confirmation !== confirmation) {
       return fail('cancelled')
     }
-    const { credential } = pending
-    pending = undefined
-    return credential.expiresAtMs > now() ? ok(accept(credential)) : fail('signed-out')
+    snapshotNow()
+    if (!pending || pending.confirmation !== confirmation)
+      return fail('signed-out')
+    return accept(pending.credential)
   }
 
   function getMe(): HubTask<HubResult<HubUser>> {
-    if (!available) {
+    if (!available || transitioning) {
       return delivered(fail('unavailable'))
     }
     const credential = activeCredential()
@@ -219,9 +279,11 @@ export function createHubSessionClient(
   }
 
   function revokeCurrent(): HubTask<HubResult<void>> {
+    if (transitioning)
+      return delivered(fail('unavailable'))
     const credential = activeCredential()
-    invalidateExcept()
-    if (!available || !credential) {
+    const cleared = invalidateExcept()
+    if (snapshot !== cleared || !available || !credential) {
       return delivered(fail(available ? 'signed-out' : 'unavailable'))
     }
     return run(async ({ borrow, isActive }) => {
@@ -234,5 +296,69 @@ export function createHubSessionClient(
     })
   }
 
-  return { loginFromIntent, confirmIdentity, getMe, revokeCurrent, invalidate: () => invalidateExcept() }
+  function matches(latest: HubSessionSnapshot, expected: HubSessionSnapshot): boolean {
+    return latest.kind === expected.kind && latest.generation === expected.generation
+      && (latest.kind !== 'member' || (expected.kind === 'member' && latest.userId === expected.userId))
+  }
+
+  function bindCommunity(): HubCommunityPort | undefined {
+    if (!base || typeof environment !== 'string' || !environment || environment.trim() !== environment
+      || !validCommunityPrefix(pathPrefix) || typeof access !== 'function')
+      return
+    const send = requestOnce
+    return Object.freeze<HubCommunityPort>({
+      appBase: base,
+      environment,
+      current: snapshotNow,
+      onChange(listener) {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      requestOnce(expected, request) {
+        const captured = snapshotNow()
+        const operation = run<HubHttpResponse>(async ({ borrow, isActive }) => {
+          if (!available || transitioning || !send || captured.kind === 'unavailable' || !matches(captured, expected))
+            return fail('unavailable')
+          const outgoing = scopedRequest(base, pathPrefix, access, captured.kind, request)
+          if (!outgoing || captured !== snapshotNow() || !isActive())
+            return fail('unavailable')
+          const headers = current ? { ...outgoing.headers, Authorization: `Bearer ${current.token}` } : outgoing.headers
+          const response = await borrow(() => send.call(host, { ...outgoing, headers }))
+          if (captured !== snapshotNow() || !isActive())
+            return fail('cancelled')
+          if (response.status === 401) {
+            invalidateExcept()
+            return fail('signed-out')
+          }
+          return response.status >= 300 && response.status < 400 ? fail('protocol') : ok(response)
+        })
+        return {
+          result: operation.result.then((result) => {
+            if (!result.ok || captured !== snapshotNow())
+              throw new Error('Hub community request unavailable')
+            return result.value
+          }),
+          cancel: operation.cancel,
+        }
+      },
+      invalidateUnauthorized(expected) {
+        const captured = snapshot
+        if (captured.kind === 'member' && matches(captured, expected) && captured === snapshot)
+          invalidateExcept()
+      },
+    })
+  }
+
+  const community = bindCommunity()
+
+  function confirmGuest(expected: HubSessionSnapshot): boolean {
+    snapshotNow()
+    if (!community || !available || transitioning || pending || active.size
+      || expected !== snapshot || snapshot.kind !== 'unavailable')
+      return false
+    transition('guest')
+    return snapshotNow().kind === 'guest'
+  }
+
+  return { loginFromIntent, confirmIdentity, getMe, revokeCurrent, invalidate: () => invalidateExcept(), community, confirmGuest }
 }
