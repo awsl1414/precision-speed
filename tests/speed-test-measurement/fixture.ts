@@ -1,0 +1,191 @@
+import type { RoundCandidate, RoundClock, RoundIdentity } from '../../src/features/speed-test/candidate-round-contract.ts'
+import type {
+  MeasurementConnectSocket,
+  MeasurementConnectSocketOptions,
+  MeasurementRequest,
+  MeasurementRequestOptions,
+  MeasurementRequestTask,
+  MeasurementSocketTask,
+} from '../../src/platform/wechat/measurement-adapter.ts'
+
+// 与 Hub T2 投影一致的候选形状：wss 与两条 HTTPS 吞吐端点同主机同端口。
+export const HOST = 'node-a.example.invalid'
+export const PORT = 51090
+
+export function candidate(overrides: Partial<RoundCandidate> = {}): RoundCandidate {
+  const endpoint = (scheme: 'wss' | 'https', path: string) => ({
+    url: `${scheme}://${HOST}:${PORT}${path}`,
+    hostname: HOST,
+    explicitPort: PORT,
+    effectivePort: PORT,
+  })
+  return {
+    id: 'fixture-site-a',
+    label: '合成站 A',
+    operator: null,
+    province: null,
+    city: null,
+    adapterId: 'speedtest-cn-v2',
+    socket: endpoint('wss', '/ws'),
+    control: { kind: 'socket' },
+    download: endpoint('https', '/download'),
+    upload: endpoint('https', '/upload'),
+    budget: {
+      selectionMaxMs: 1200,
+      selectionMaxRequests: 1,
+      downloadMaxMs: 6000,
+      uploadMaxMs: 6000,
+      downloadMaxBytes: 65536,
+      uploadMaxBytes: 65536,
+      totalMaxBytes: 131072,
+    },
+    ...overrides,
+  }
+}
+
+export const identity: RoundIdentity = Object.freeze({
+  snapshotVersion: 'fixture-release-1',
+  endpointFingerprint: 'fixture-fingerprint',
+  measurementRound: 'round-1',
+})
+
+export function fakeClock(start = 1000) {
+  let now = start
+  let sequence = 0
+  const timers = new Map<number, { at: number, fire: () => void }>()
+  return {
+    now: () => now,
+    schedule(delay: number, fire: () => void) {
+      const id = ++sequence
+      timers.set(id, { at: now + delay, fire })
+      return () => {
+        timers.delete(id)
+      }
+    },
+    advance(ms: number) {
+      now += ms
+      for (const [id, timer] of [...timers]) {
+        if (timer.at <= now) {
+          timers.delete(id)
+          timer.fire()
+        }
+      }
+    },
+    pending: () => timers.size,
+  } satisfies RoundClock & { advance: (ms: number) => void, pending: () => number }
+}
+
+export interface RequestCall {
+  readonly options: MeasurementRequestOptions
+  aborted: number
+  readonly listeners: ((result: { readonly data: ArrayBuffer }) => void)[]
+}
+
+export function fakeRequester() {
+  const calls: RequestCall[] = []
+  const request: MeasurementRequest = (options) => {
+    const call: RequestCall = { options, aborted: 0, listeners: [] }
+    calls.push(call)
+    const task: MeasurementRequestTask = {
+      abort() {
+        call.aborted++
+      },
+      onChunkReceived(listener) {
+        call.listeners.push(listener)
+      },
+      offChunkReceived(listener) {
+        if (!listener) {
+          call.listeners.length = 0
+          return
+        }
+        const index = call.listeners.indexOf(listener)
+        if (index >= 0) {
+          call.listeners.splice(index, 1)
+        }
+      },
+    }
+    return task
+  }
+  return {
+    request,
+    calls,
+    chunk(index: number, data: ArrayBuffer) {
+      for (const listener of calls[index]?.listeners ?? []) {
+        listener({ data })
+      }
+    },
+  }
+}
+
+export interface SocketCall {
+  readonly options: MeasurementConnectSocketOptions
+  closed: number
+  readonly sent: string[]
+  readonly messages: ((result: { readonly data: string | ArrayBuffer }) => void)[]
+  readonly closes: ((result: { readonly code: number, readonly reason: string }) => void)[]
+  readonly errors: ((error: unknown) => void)[]
+  onopen?: () => void
+}
+
+export function fakeConnectSocket() {
+  const calls: SocketCall[] = []
+  const connectSocket: MeasurementConnectSocket = (options) => {
+    const call: SocketCall = { options, closed: 0, sent: [], messages: [], closes: [], errors: [] }
+    calls.push(call)
+    const task: MeasurementSocketTask = {
+      onOpen(listener) {
+        call.onopen = listener
+      },
+      onMessage(listener) {
+        call.messages.push(listener)
+      },
+      onClose(listener) {
+        call.closes.push(listener)
+      },
+      onError(listener) {
+        call.errors.push(listener)
+      },
+      send({ data }) {
+        call.sent.push(data)
+      },
+      close() {
+        call.closed++
+      },
+    }
+    return task
+  }
+  return {
+    connectSocket,
+    calls,
+    open(index: number) {
+      calls[index]?.onopen?.()
+    },
+    message(index: number, data: string | ArrayBuffer) {
+      for (const listener of calls[index]?.messages ?? []) {
+        listener({ data })
+      }
+    },
+    closeEvent(index: number, code = 1006) {
+      for (const listener of calls[index]?.closes ?? []) {
+        listener({ code, reason: '' })
+      }
+    },
+    errorEvent(index: number) {
+      for (const listener of calls[index]?.errors ?? []) {
+        listener(new Error('socket error'))
+      }
+    },
+  }
+}
+
+export function ascii(text: string): ArrayBuffer {
+  const bytes = new Uint8Array(text.length)
+  for (let index = 0; index < text.length; index++) {
+    bytes[index] = text.charCodeAt(index)
+  }
+  return bytes.buffer
+}
+
+export function zeros(bytes: number): ArrayBuffer {
+  return new ArrayBuffer(bytes)
+}

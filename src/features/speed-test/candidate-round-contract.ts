@@ -34,6 +34,10 @@ export interface RoundCandidate {
   readonly adapterId: string
   readonly socket: CandidateEndpoint
   readonly control: { readonly kind: 'https-request', readonly endpoint: CandidateEndpoint } | { readonly kind: 'socket' }
+  // 吞吐端点与 socket 同主机，由 Hub 按 T5 实测协议投影。旧候选或未登记吞吐的发布没有
+  // 这两个字段：解析仍成立，但适配器不得据此构造任何吞吐事实，也不能由 socket 猜出它们。
+  readonly download?: CandidateEndpoint
+  readonly upload?: CandidateEndpoint
   readonly budget: CandidateBudget
 }
 

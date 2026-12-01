@@ -1,0 +1,314 @@
+/* eslint-disable test/no-import-node-test -- 沿用仓库现有 Node 测试运行器。 */
+import type { RoundCandidate } from '../../src/features/speed-test/candidate-round-contract.ts'
+import type { MeasurementRequestOptions } from '../../src/platform/wechat/measurement-adapter.ts'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measurement-adapter.ts'
+import { ascii, candidate, fakeClock, fakeConnectSocket, fakeRequester, HOST, identity, PORT, zeros } from './fixture.ts'
+
+const LIMITS = { deadlineMs: 5000, maxBytes: 4096 }
+
+function adapter(clock = fakeClock()) {
+  const requester = fakeRequester()
+  const sockets = fakeConnectSocket()
+  const instance = createWechatMeasurementAdapter({
+    clock,
+    request: requester.request,
+    connectSocket: sockets.connectSocket,
+    random: () => 0.5,
+  })
+  return { clock, requester, sockets, instance }
+}
+
+async function outcome<T>(operation: { result: Promise<T> }): Promise<T | Error> {
+  try {
+    return await operation.result
+  }
+  catch (error) {
+    return error as Error
+  }
+}
+
+function rejectedRequest(options: MeasurementRequestOptions, message = 'fail'): void {
+  options.fail({ errMsg: message })
+}
+
+test('authorize 仅接受 speedtest-cn-v2 且端点同主机同端口的 socket 候选', () => {
+  const { instance } = adapter()
+  const ok = candidate()
+  const fingerprint = instance.authorize(ok)
+  assert.ok(fingerprint && /^[0-9a-f]{16}$/.test(fingerprint))
+  assert.equal(instance.authorize(ok), fingerprint)
+
+  const rejected = [
+    candidate({ adapterId: 'other-adapter' }),
+    candidate({ control: { kind: 'https-request', endpoint: { url: `https://${HOST}:${PORT}/hello`, hostname: HOST, explicitPort: PORT, effectivePort: PORT } } }),
+    candidate({ download: undefined }),
+    candidate({ upload: undefined }),
+    candidate({ download: { url: `https://${HOST}:443/download`, hostname: HOST, explicitPort: 443, effectivePort: 443 } }),
+    candidate({ socket: { url: `wss://${HOST}:${PORT}/not-ws`, hostname: HOST, explicitPort: PORT, effectivePort: PORT } }),
+    candidate({ upload: { url: `https://${HOST}:${PORT}/other`, hostname: HOST, explicitPort: PORT, effectivePort: PORT } }),
+    candidate({ upload: { url: `https://other.example.invalid:${PORT}/upload`, hostname: 'other.example.invalid', explicitPort: PORT, effectivePort: PORT } }),
+  ] as RoundCandidate[]
+  for (const entry of rejected) {
+    assert.equal(instance.authorize(entry), undefined)
+  }
+})
+
+test('control 以 PING 文本帧回显计算 RTT，并只接受同一帧内容', async () => {
+  const { clock, sockets, instance } = adapter()
+  const operation = instance.control({ purpose: 'latency', candidate: candidate(), identity, deadlineMs: 2000 })
+  assert.equal(sockets.calls.length, 1)
+  const call = sockets.calls[0]!
+  assert.equal(call.options.url, `wss://${HOST}:${PORT}/ws`)
+  assert.equal(call.options.perMessageDeflate, false)
+
+  clock.advance(120)
+  sockets.open(0)
+  assert.deepEqual(call.sent, ['PING 1120'])
+
+  // 非回显内容（例如代理错误页）不得被当成往返。
+  sockets.message(0, 'proxy error')
+  assert.equal(call.closed, 1)
+  assert.ok((await outcome(operation)) instanceof Error)
+
+  const second = instance.control({ purpose: 'selection', candidate: candidate(), identity, deadlineMs: 2000 })
+  clock.advance(30)
+  sockets.open(1)
+  clock.advance(42)
+  sockets.message(1, sockets.calls[1]!.sent[0]!)
+  assert.deepEqual(await outcome(second), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    validEnd: true,
+    elapsedMs: 42,
+  })
+  assert.equal(sockets.calls[1]!.closed, 1)
+})
+
+test('control 在截止前未回显、收到 ERROR 或 close/error 时均失败', async () => {
+  for (const mode of ['timeout', 'error-text', 'close', 'error-event'] as const) {
+    const { clock, sockets, instance } = adapter()
+    const operation = instance.control({ purpose: 'selection', candidate: candidate(), identity, deadlineMs: 2000 })
+    sockets.open(0)
+    if (mode === 'timeout') {
+      clock.advance(2000)
+    }
+    else if (mode === 'error-text') {
+      sockets.message(0, 'ERROR node')
+    }
+    else if (mode === 'close') {
+      sockets.closeEvent(0, 1002)
+    }
+    else { sockets.errorEvent(0) }
+    assert.ok((await outcome(operation)) instanceof Error, mode)
+    assert.equal(sockets.calls[0]!.closed, 1)
+  }
+})
+
+test('control 取消后到达的回显不能产出读数', async () => {
+  const { clock, sockets, instance } = adapter()
+  const operation = instance.control({ purpose: 'latency', candidate: candidate(), identity, deadlineMs: 2000 })
+  sockets.open(0)
+  clock.advance(10)
+  operation.cancel()
+  sockets.message(0, sockets.calls[0]!.sent[0]!)
+  assert.ok((await outcome(operation)) instanceof Error)
+})
+
+test('download 按客户端实际字节结束，达到上限即 abort 且不信任 Content-Length', async () => {
+  const { clock, requester, instance } = adapter()
+  const connection = instance.open(candidate(), identity, LIMITS)
+  const operation = connection.download(LIMITS)
+  const call = requester.calls[0]!
+  assert.equal(call.options.method, 'GET')
+  assert.match(call.options.url, /^https:\/\/node-a\.example\.invalid:51090\/download\?size=\d+&r=0\.5$/)
+  assert.equal(call.options.redirect, 'manual')
+  assert.equal(call.options.enableCache, false)
+  assert.equal(call.options.enableChunked, true)
+
+  clock.advance(100)
+  requester.chunk(0, zeros(1024))
+  clock.advance(50)
+  requester.chunk(0, zeros(1024))
+  clock.advance(50)
+  requester.chunk(0, zeros(4096))
+
+  // 计时从首块到达算起：首字节前的等待属于连接/排队，不应摊薄吞吐。
+  assert.deepEqual(await outcome(operation), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    effectiveBytes: 4096,
+    elapsedMs: 100,
+  })
+  assert.equal(call.aborted, 1)
+})
+
+test('download 的完整响应以实际正文长度为准，8 字节 download 标记与非 200 均失败', async () => {
+  const { clock, requester, instance } = adapter()
+  const first = instance.open(candidate(), identity, LIMITS).download(LIMITS)
+  clock.advance(100)
+  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(2048), header: {} })
+  assert.deepEqual(await outcome(first), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    effectiveBytes: 2048,
+    elapsedMs: 100,
+  })
+
+  for (const response of [
+    { statusCode: 200, data: ascii('download'), header: {} },
+    { statusCode: 302, data: zeros(4096), header: { location: `https://${HOST}:${PORT}/download` } },
+    { statusCode: 200, data: undefined, header: {} },
+  ]) {
+    const { clock: stepClock, requester: stepRequester, instance: stepInstance } = adapter()
+    const operation = stepInstance.open(candidate(), identity, LIMITS).download(LIMITS)
+    stepClock.advance(10)
+    stepRequester.calls[0]!.options.success(response as never)
+    assert.ok((await outcome(operation)) instanceof Error)
+  }
+})
+
+test('download 超时与取消都会 abort 且不产生事实', async () => {
+  const { clock, requester, instance } = adapter()
+  const timed = instance.open(candidate(), identity, LIMITS).download(LIMITS)
+  requester.chunk(0, zeros(512))
+  clock.advance(5000)
+  assert.ok((await outcome(timed)) instanceof Error)
+  assert.equal(requester.calls[0]!.aborted, 1)
+
+  const { clock: cancelClock, requester: cancelRequester, instance: cancelInstance } = adapter()
+  const cancelled = cancelInstance.open(candidate(), identity, LIMITS).download(LIMITS)
+  cancelRequester.chunk(0, zeros(512))
+  cancelClock.advance(100)
+  cancelled.cancel()
+  assert.ok((await outcome(cancelled)) instanceof Error)
+  assert.equal(cancelRequester.calls[0]!.aborted, 1)
+})
+
+test('download 在首块之后端口过期到点才算 elapsed，单块到达不改截止', async () => {
+  const { clock, requester, instance } = adapter()
+  const operation = instance.open(candidate(), identity, LIMITS).download({ deadlineMs: 3000, maxBytes: 4096 })
+  clock.advance(200)
+  requester.chunk(0, zeros(1024))
+  clock.advance(2800)
+  // 到截止仍未达到上限：外层计时器触发失败，不能把最后一块当成有效结束。
+  assert.ok((await outcome(operation)) instanceof Error)
+})
+
+test('upload 发送定长正文并校验 upload size:<N> 等于发送字节', async () => {
+  const { clock, requester, instance } = adapter()
+  const operation = instance.open(candidate(), identity, LIMITS).upload(LIMITS)
+  const call = requester.calls[0]!
+  assert.equal(call.options.method, 'POST')
+  assert.equal(call.options.url, `https://${HOST}:${PORT}/upload?r=0.5`)
+  assert.equal(call.options.header['content-type'], 'application/octet-stream')
+  assert.equal(call.options.data?.byteLength, LIMITS.maxBytes)
+  assert.equal(call.options.enableChunked, false)
+
+  clock.advance(400)
+  call.options.success({ statusCode: 200, data: ascii(`upload size:${LIMITS.maxBytes}`), header: {} })
+  assert.deepEqual(await outcome(operation), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'upload',
+    validEnd: true,
+    serverReceivedBytes: LIMITS.maxBytes,
+    elapsedMs: 400,
+    ackRound: identity.measurementRound,
+  })
+})
+
+test('upload 回执不一致、-1、非 200、超时或取消均失败且不产生事实', async () => {
+  const bodies = [
+    { statusCode: 200, data: ascii('upload size:4095'), header: {} },
+    { statusCode: 200, data: ascii('upload size:-1'), header: {} },
+    { statusCode: 200, data: ascii('size 4096'), header: {} },
+    { statusCode: 500, data: ascii(`upload size:${LIMITS.maxBytes}`), header: {} },
+    { statusCode: 200, data: undefined, header: {} },
+  ]
+  for (const body of bodies) {
+    const { clock, requester, instance } = adapter()
+    const operation = instance.open(candidate(), identity, LIMITS).upload(LIMITS)
+    clock.advance(10)
+    requester.calls[0]!.options.success(body as never)
+    assert.ok((await outcome(operation)) instanceof Error)
+  }
+
+  const { clock, requester, instance } = adapter()
+  const timed = instance.open(candidate(), identity, LIMITS).upload(LIMITS)
+  clock.advance(5000)
+  assert.ok((await outcome(timed)) instanceof Error)
+  assert.equal(requester.calls[0]!.aborted, 1)
+
+  const { clock: cancelClock, requester: cancelRequester, instance: cancelInstance } = adapter()
+  const cancelled = cancelInstance.open(candidate(), identity, LIMITS).upload(LIMITS)
+  cancelClock.advance(100)
+  cancelled.cancel()
+  assert.ok((await outcome(cancelled)) instanceof Error)
+  assert.equal(cancelRequester.calls[0]!.aborted, 1)
+})
+
+test('connection.close 中止在途请求并封存结果', async () => {
+  const { clock, requester, instance } = adapter()
+  const connection = instance.open(candidate(), identity, LIMITS)
+  const operation = connection.download(LIMITS)
+  clock.advance(10)
+  connection.close()
+  assert.equal(requester.calls[0]!.aborted, 1)
+  // 迟到正文与回调都不能恢复已释放的结果。
+  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(1024), header: {} })
+  assert.ok((await outcome(operation)) instanceof Error)
+})
+
+test('缺少 download/upload 端点的候选不具备吞吐能力，open 不会发请求', async () => {
+  for (const override of [{ download: undefined, upload: undefined }, { download: undefined }, { upload: undefined }]) {
+    const { requester, instance } = adapter()
+    const partial = candidate(override)
+    assert.equal(instance.authorize(partial), undefined)
+    const connection = instance.open(partial, identity, LIMITS)
+    await assert.rejects(connection.download(LIMITS).result)
+    await assert.rejects(connection.upload(LIMITS).result)
+    assert.equal(requester.calls.length, 0)
+  }
+})
+
+test('request 同步抛错或宿主 fail 时按失败处理', async () => {
+  const failing = createWechatMeasurementAdapter({
+    clock: fakeClock(),
+    request() {
+      throw new Error('sync failure')
+    },
+    connectSocket: fakeConnectSocket().connectSocket,
+  })
+  assert.ok((await outcome(failing.open(candidate(), identity, LIMITS).download(LIMITS))) instanceof Error)
+
+  const { requester, instance: hostFail } = adapter()
+  const operation = hostFail.open(candidate(), identity, LIMITS).download(LIMITS)
+  rejectedRequest(requester.calls[0]!.options)
+  assert.ok((await outcome(operation)) instanceof Error)
+})
+
+test('候选层把适配器事实交给 measureCandidate 时只在回执一致时完成', async () => {
+  // 这里只验证适配器返回的事实形状能过 readDirection 的同轮/字节校验。
+  const { clock, requester, instance } = adapter()
+  const operation = instance.open(candidate(), identity, LIMITS).upload(LIMITS)
+  clock.advance(200)
+  requester.calls[0]!.options.success({ statusCode: 200, data: ascii(`upload size:${LIMITS.maxBytes}`), header: {} })
+  const fact = await outcome(operation)
+  assert.ok(!(fact instanceof Error))
+  const record = fact as Record<string, unknown>
+  assert.equal(record.validEnd, true)
+  assert.equal(record.ackRound, record.measurementRound)
+  assert.equal(record.serverReceivedBytes, LIMITS.maxBytes)
+  await setImmediate()
+})

@@ -82,11 +82,29 @@ function budget(value: unknown): CandidateBudget | undefined {
   return { selectionMaxMs, selectionMaxRequests, downloadMaxMs, uploadMaxMs, downloadMaxBytes, uploadMaxBytes, totalMaxBytes }
 }
 
+type ThroughputEndpoints = Pick<RoundCandidate, 'download' | 'upload'>
+
+// 返回 undefined 表示旧发布没有吞吐端点；返回 null 表示给出端点但不成对或不同主机，整条候选应拒绝。
+function readThroughput(downloadUrl: unknown, uploadUrl: unknown, hostname: string): ThroughputEndpoints | null | undefined {
+  if (downloadUrl === undefined && uploadUrl === undefined) {
+    return { download: undefined, upload: undefined }
+  }
+  if (downloadUrl === undefined || uploadUrl === undefined) {
+    return null
+  }
+  const download = endpoint(downloadUrl, 'https')
+  const upload = endpoint(uploadUrl, 'https')
+  if (!download || !upload || download.hostname !== hostname || upload.hostname !== hostname) {
+    return null
+  }
+  return { download, upload }
+}
+
 function readNode(node: unknown, batchExpiresAtMs: number): RoundCandidate | undefined {
   if (!record(node)) {
     return
   }
-  const { id, label, operator, province, city, adapterId, expiresAtMs, socketUrl, control } = node
+  const { id, label, operator, province, city, adapterId, expiresAtMs, socketUrl, control, downloadUrl, uploadUrl } = node
   if (!token(id) || !text(label) || !nullableText(operator) || !nullableText(province) || !nullableText(city)
     || !token(adapterId) || !integer(expiresAtMs, batchExpiresAtMs) || !record(control)) {
     return
@@ -96,7 +114,13 @@ function readNode(node: unknown, batchExpiresAtMs: number): RoundCandidate | und
   if (!socket || !limits) {
     return
   }
-  const common = { id, label, operator, province, city, adapterId, socket, budget: limits }
+  // 吞吐端点必须成对出现且与 socket 完全同主机：只给一侧说明发布方没有完整能力，
+  // 客户端不接受半套端点，避免一条方向有事实、另一条靠猜。
+  const throughput = readThroughput(downloadUrl, uploadUrl, socket.hostname)
+  if (throughput === null) {
+    return
+  }
+  const common = { id, label, operator, province, city, adapterId, socket, ...throughput, budget: limits }
   if (control.kind === 'https-request') {
     const https = endpoint(control.url, 'https')
     if (https?.hostname === socket.hostname) {
