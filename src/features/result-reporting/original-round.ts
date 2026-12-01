@@ -1,0 +1,321 @@
+import type { MeasurementGeneration, MeasurementRun, QualifiedCompletion, ReportingAuthorization, ReportingPorts, ReportingRound, ReportingScope, ReportingStatus, SaveBody, SaveOperation, SaveReceipt, ScopedResponse, Summary } from './contracts.ts'
+
+const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+function isUuidV4(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 36 && uuidV4.test(value)
+}
+
+function isWireId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[^\w.-]/.test(value)
+}
+
+function isOpaqueValue(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+function isTime(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isPositiveInteger(value: number): boolean {
+  return isTime(value) && value > 0
+}
+
+function tryRead<T>(read: () => T): T | undefined {
+  try {
+    return read()
+  }
+  catch {
+    return undefined
+  }
+}
+
+function sameScope(a: ReportingScope, b: ReportingScope): boolean {
+  return a.deployment === b.deployment && a.apiTarget === b.apiTarget && a.appId === b.appId
+    && a.subjectKind === b.subjectKind && a.subjectId === b.subjectId
+    && a.credentialInstance === b.credentialInstance && a.continuity === b.continuity
+}
+
+function authorizationEnd(auth: ReportingAuthorization): number {
+  return Math.min(auth.credentialExpiresAtMs, auth.consent.expiresAtMs, auth.policy.expiresAtMs)
+}
+
+function capture(ports: ReportingPorts, now: number): ReportingAuthorization | undefined {
+  const auth = ports.readAuthorization()
+  if (!auth) {
+    return
+  }
+  const { scope, consent, policy, credentialExpiresAtMs } = auth
+  if (!scope.deployment || !scope.apiTarget || !scope.appId || !scope.subjectId
+    || (scope.subjectKind !== 'guest' && scope.subjectKind !== 'member')
+    || !scope.credentialInstance || !scope.continuity
+    || !isOpaqueValue(consent.revision) || !isOpaqueValue(consent.noticeVersion) || consent.noticeVersion !== policy.noticeVersion
+    || !isTime(consent.grantedAtMs) || consent.grantedAtMs > now
+    || !isTime(credentialExpiresAtMs) || !isTime(consent.expiresAtMs) || !isTime(policy.expiresAtMs)
+    || !isPositiveInteger(policy.maxSubmitAgeMs) || !isPositiveInteger(policy.receiptWindowMs)
+    || now >= authorizationEnd(auth)) {
+    return
+  }
+  return Object.freeze({
+    scope: Object.freeze({
+      deployment: scope.deployment,
+      apiTarget: scope.apiTarget,
+      appId: scope.appId,
+      subjectKind: scope.subjectKind,
+      subjectId: scope.subjectId,
+      credentialInstance: scope.credentialInstance,
+      continuity: scope.continuity,
+    }),
+    consent: Object.freeze({ ...consent }),
+    policy: Object.freeze({ ...policy }),
+    credentialExpiresAtMs,
+  })
+}
+
+function sameAuthorization(a: ReportingAuthorization, b: ReportingAuthorization): boolean {
+  return sameScope(a.scope, b.scope) && a.credentialExpiresAtMs === b.credentialExpiresAtMs
+    && a.consent.revision === b.consent.revision && a.consent.noticeVersion === b.consent.noticeVersion
+    && a.consent.grantedAtMs === b.consent.grantedAtMs && a.consent.expiresAtMs === b.consent.expiresAtMs
+    && a.policy.noticeVersion === b.policy.noticeVersion && a.policy.expiresAtMs === b.policy.expiresAtMs
+    && a.policy.maxSubmitAgeMs === b.policy.maxSubmitAgeMs && a.policy.receiptWindowMs === b.policy.receiptWindowMs
+}
+
+function bps(reading: QualifiedCompletion['download']): number {
+  return isPositiveInteger(reading.bytes) && Number.isFinite(reading.elapsedMs) && reading.elapsedMs > 0
+    ? Math.round(reading.bytes * 8000 / reading.elapsedMs)
+    : 0
+}
+
+function makeSummary(fact: QualifiedCompletion, generation: MeasurementGeneration): Summary | undefined {
+  if (fact.generation !== generation || !isWireId(fact.nodeId) || !isWireId(fact.methodId) || !isTime(fact.completedAtMs)
+    || !Number.isFinite(fact.latencyMs) || fact.latencyMs < 0) {
+    return
+  }
+  const downloadBps = bps(fact.download)
+  const uploadBps = bps(fact.upload)
+  const latencyMs = Math.round(fact.latencyMs)
+  if (!isPositiveInteger(downloadBps) || !isPositiveInteger(uploadBps) || !isTime(latencyMs)) {
+    return
+  }
+  return Object.freeze({ nodeId: fact.nodeId, methodId: fact.methodId, completedAtMs: fact.completedAtMs, downloadBps, uploadBps, latencyMs })
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseReceipt(body: unknown, roundId: string, now: number): SaveReceipt | undefined {
+  if (!record(body) || body.action !== 'save' || body.key !== roundId || body.outcome !== 'applied'
+    || !isTime(body.appliedAtMs) || !record(body.result)) {
+    return
+  }
+  const { resultId, revision, retainedUntilMs, comparisonKey } = body.result
+  if (!isUuidV4(resultId) || !isWireId(revision) || !isTime(retainedUntilMs) || retainedUntilMs <= now
+    || retainedUntilMs <= body.appliedAtMs || !isOpaqueValue(comparisonKey)) {
+    return
+  }
+  return Object.freeze({ resultId, revision, retainedUntilMs, comparisonKey })
+}
+
+export function createOriginalRoundReporting(ports: ReportingPorts) {
+  let stopPrevious: (() => void) | undefined
+  let invalidateActive: (() => void) | undefined
+  let lastNow = 0
+  let authorizationEpoch = 0
+
+  const now = () => {
+    const reading = tryRead(ports.now)
+    if (!isTime(reading) || reading < lastNow) {
+      return
+    }
+    lastNow = reading
+    return reading
+  }
+
+  function startRound(): ReportingRound {
+    stopPrevious?.()
+    const capturedEpoch = authorizationEpoch
+    const generation: MeasurementGeneration = Object.freeze({ purpose: 'original-result-round' })
+    const startedAtMs = now()
+    let auth = startedAtMs === undefined ? undefined : tryRead(() => capture(ports, startedAtMs))
+    const roundId = auth ? tryRead(ports.createSecureUuidV4) : undefined
+    let cancelled = false
+    let run: MeasurementRun | undefined
+    let body: SaveBody | undefined
+    let submitEnd = 0
+    let receiptEnd = 0
+    let state: ReportingStatus = { kind: 'local-only' }
+
+    function abandonReporting() {
+      auth = undefined
+      body = undefined
+      state = { kind: 'local-only' }
+    }
+
+    function cancel() {
+      if (cancelled) {
+        return
+      }
+      cancelled = true
+      abandonReporting()
+      tryRead(() => run?.cancel())
+    }
+
+    function recheck(): number | undefined {
+      const original = auth
+      if (!original) {
+        return
+      }
+      const at = now()
+      const current = at === undefined ? undefined : tryRead(() => capture(ports, at))
+      if (!auth || capturedEpoch !== authorizationEpoch || !current || !sameAuthorization(original, current)) {
+        abandonReporting()
+        return
+      }
+      return at
+    }
+
+    function registered(scope: ReportingScope, summary: Summary): boolean {
+      return tryRead(() => {
+        const entry = ports.readSaveRegistration(scope, summary.nodeId, summary.methodId)
+        return entry !== undefined && isPositiveInteger(entry.maxDownloadBps) && isPositiveInteger(entry.maxUploadBps)
+          && isTime(entry.maxLatencyMs) && summary.downloadBps <= entry.maxDownloadBps
+          && summary.uploadBps <= entry.maxUploadBps && summary.latencyMs <= entry.maxLatencyMs
+      }) === true
+    }
+
+    function stillInWindow(kind: 'save' | 'receipt'): number | undefined {
+      const at = recheck()
+      if (at === undefined || at >= (kind === 'save' ? submitEnd : receiptEnd)) {
+        abandonReporting()
+        return
+      }
+      return at
+    }
+
+    async function request(kind: 'save' | 'receipt') {
+      if (state.kind !== (kind === 'save' ? 'ready' : 'pending') || !auth || !body || !isUuidV4(roundId)) {
+        return
+      }
+      const { scope, policy } = auth
+      const authEnd = authorizationEnd(auth)
+      const saveBody = body
+      if ((kind === 'save' && !registered(scope, saveBody.summary)) || stillInWindow(kind) === undefined) {
+        abandonReporting()
+        return
+      }
+      state = { kind: kind === 'save' ? 'sending' : 'checking' }
+      let sent = false
+      const operation: SaveOperation = Object.freeze({ scope, roundId, authorizeSend(exactScope: ReportingScope) {
+        if (sent || state.kind !== (kind === 'save' ? 'sending' : 'checking')) {
+          return false
+        }
+        if (!sameScope(scope, exactScope) || (kind === 'save' && !registered(scope, saveBody.summary))) {
+          abandonReporting()
+          return false
+        }
+        const sentAt = stillInWindow(kind)
+        if (sentAt === undefined) {
+          return false
+        }
+        if (kind === 'save') {
+          receiptEnd = Math.min(authEnd, sentAt + policy.receiptWindowMs)
+        }
+        sent = true
+        return true
+      } })
+      let response: ScopedResponse | undefined
+      try {
+        response = kind === 'save' ? await ports.save(operation, saveBody) : await ports.readSaveReceipt(operation)
+      }
+      catch {
+        response = undefined
+      }
+      if (!sent) {
+        abandonReporting()
+        return
+      }
+      const receivedAt = stillInWindow('receipt')
+      if (receivedAt === undefined) {
+        return
+      }
+      const status = tryRead(() => response && sameScope(scope, response.scope) ? response.status : undefined)
+      if (status === 401 || status === 403) {
+        abandonReporting()
+        return
+      }
+      const success = status === 200 || (kind === 'save' && status === 201)
+      const receipt = success ? tryRead(() => parseReceipt(response?.body, roundId, receivedAt)) : undefined
+      state = receipt ? { kind: 'confirmed', scope, roundId, receipt } : { kind: 'pending' }
+    }
+
+    function prepareSave(summary: Summary) {
+      const at = recheck()
+      if (!auth || at === undefined || startedAtMs === undefined || summary.completedAtMs < startedAtMs
+        || summary.completedAtMs > at || summary.completedAtMs >= authorizationEnd(auth)) {
+        return
+      }
+      submitEnd = Math.min(authorizationEnd(auth), summary.completedAtMs + auth.policy.maxSubmitAgeMs)
+      if (at >= submitEnd || !registered(auth.scope, summary) || !auth) {
+        return
+      }
+      body = Object.freeze({ summary, consentRevision: auth.consent.revision })
+      state = { kind: 'ready' }
+    }
+
+    if (!isUuidV4(roundId) || capturedEpoch !== authorizationEpoch) {
+      abandonReporting()
+    }
+    else {
+      recheck()
+    }
+    stopPrevious = cancel
+    invalidateActive = abandonReporting
+    run = tryRead(() => ports.startMeasurement(generation, () => recheck() === undefined ? undefined : auth?.scope))
+    const localResult = (async () => {
+      try {
+        const fact = await run?.result
+        const summary = !cancelled && fact?.kind === 'qualified' ? makeSummary(fact, generation) : undefined
+        if (summary) {
+          prepareSave(summary)
+        }
+        if (!body) {
+          abandonReporting()
+        }
+        return summary
+      }
+      catch {
+        abandonReporting()
+        return undefined
+      }
+    })()
+
+    return { localResult, cancel, status() {
+      if (state.kind === 'ready') {
+        stillInWindow('save')
+      }
+      else if (state.kind === 'pending' || state.kind === 'checking') {
+        stillInWindow('receipt')
+      }
+      else if (state.kind === 'confirmed') {
+        const at = recheck()
+        if (state.kind === 'confirmed' && at !== undefined && at >= state.receipt.retainedUntilMs) {
+          abandonReporting()
+        }
+      }
+      else if (state.kind === 'sending') {
+        recheck()
+      }
+      return { ...state }
+    }, dispatch: () => request('save'), checkReceipt: () => request('receipt') }
+  }
+
+  return {
+    startRound,
+    invalidateAuthorization() {
+      authorizationEpoch++
+      invalidateActive?.()
+    },
+  }
+}

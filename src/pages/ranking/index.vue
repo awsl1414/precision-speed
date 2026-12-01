@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { RankListItem } from '../../features/ranking/index.ts'
 import { computed, onHide, onResize, onShow, onUnload, ref, shallowRef } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
 import SpeedMetrics from '../../components/SpeedMetrics.vue'
@@ -7,137 +6,98 @@ import { getAdvertisingPlacement } from '../../features/advertising/index'
 import { withInlineAdAnchor } from '../../features/advertising/ui/inline-ad-list'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
-import HistoryPublicationSheet from '../../features/history/components/HistoryPublicationSheet.vue'
-import { historyNetworkLabels } from '../../features/history/format.ts'
-import { speedUnitPreference } from '../../features/history/runtime.ts'
-import IdentityLogin from '../../features/identity/IdentityLogin.vue'
+import { localSpeedHistory } from '../../features/history/local-runtime.ts'
+import { speedUnitPreference } from '../../features/history/speed-unit-preference.ts'
+import { composeAnonymousRankingPage } from '../../features/ranking/anonymous-ranking-page.ts'
 import { formatRankingMetrics, formatRankingQueryTime, formatRankingTime } from '../../features/ranking/presentation.ts'
-import { createRankListWithdrawal, rankingRuntime } from '../../features/ranking/ranking-runtime.ts'
 import RankingComparison from '../../features/ranking/RankingComparison.vue'
-import { useRankingConfirmation } from '../../features/ranking/use-confirmation.ts'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
 import { openPage, selectTab, syncTabBar } from '../../platform/wechat/navigation.ts'
 import { readWindowLayout } from '../../platform/wechat/window-layout.ts'
 
 definePageJson({ navigationBarTitleText: '排行', disableScroll: true })
 
-const { page } = rankingRuntime
-const { identity } = cloudRuntime
+const page = composeAnonymousRankingPage({
+  origin: import.meta.env.VITE_PRECISION_SPEED_HUB_ORIGIN,
+  app: import.meta.env.VITE_PRECISION_SPEED_HUB_APP,
+  readHistory: localSpeedHistory.list,
+  clock: {
+    nowMs: Date.now,
+    schedule(delayMs, callback) {
+      const timer = setTimeout(callback, delayMs)
+      return () => clearTimeout(timer)
+    },
+  },
+})
 const snapshot = shallowRef(page.getSnapshot())
 const layout = ref(readWindowLayout())
 const unit = ref(speedUnitPreference.getUnit())
-const confirmation = useRankingConfirmation()
-const { action, busy, prompt, feedback, blocked } = confirmation
+let visibility = 0
 const pulling = ref(false)
-const withdrawalRecord = shallowRef<Readonly<RankListItem> | undefined>(undefined)
-const withdrawalIssue = ref<'stale' | 'unknown'>()
-const withdrawalState = computed(() => busy.value ? 'pending' : withdrawalIssue.value)
-const withdrawalsNeedingRefresh = ref<readonly string[]>([])
-const failedRequest = ref<'refresh' | 'more'>('refresh')
-let disconnect: (() => void) | undefined
-
-const list = computed(() => snapshot.value.list)
-const hasComparisonRecord = computed(() => 'record' in snapshot.value.comparison)
+const list = computed(() => snapshot.value.board)
 const updated = computed(() => list.value.updatedAtMs === null ? '' : formatRankingQueryTime(list.value.updatedAtMs))
 const rows = computed(() => list.value.items.map(item => ({
-  item,
-  time: formatRankingTime(item.finishedAtMs),
-  network: historyNetworkLabels[item.networkType],
+  key: item.publicationId,
+  node: item.nodeLabel,
+  time: formatRankingTime(item.completedAtMs),
+  expires: formatRankingTime(item.expiresAtMs),
   metrics: formatRankingMetrics(item, unit.value),
-  withdrawalNeedsRefresh: withdrawalsNeedingRefresh.value.includes(item.recordId),
 })))
-const {
-  enabled: adEnabled,
-  adUnitIds,
-  scrollEvent,
-  scrollSelector,
-  viewport,
-  layoutRevision,
-  speedTestActive,
-  operationActive,
-  runOperation,
-  restoreScroll,
-} = useInlineAdPlacement('ranking', '.ranking-scroll', () => [snapshot.value, unit.value])
-const { count: adAfter } = getAdvertisingPlacement('ranking')
-const entries = computed(() => withInlineAdAnchor(rows.value, row => row.item.recordId, adEnabled ? adAfter : undefined))
-const adContentReady = computed(() => list.value.updatedAtMs !== null
-  && list.value.activity !== 'refresh'
-  && !(list.value.failure && failedRequest.value === 'refresh'))
+const { enabled, adUnitIds, scrollEvent, scrollSelector, viewport, layoutRevision, speedTestActive, operationActive, runOperation, restoreScroll }
+  = useInlineAdPlacement('ranking', '.ranking-scroll', () => snapshot.value)
+const entries = computed(() => withInlineAdAnchor(rows.value, row => row.key, enabled ? getAdvertisingPlacement('ranking').count : undefined))
+const adContentReady = computed(() => list.value.status === 'ready' && !list.value.activity)
+const retryMore = computed(() => list.value.status === 'stale' && snapshot.value.failedAction === 'more' && list.value.canLoadMore)
+const listMessage = computed(() => {
+  switch (list.value.status) {
+    case 'unconfigured': return '公开榜单暂不可用'
+    case 'idle':
+    case 'loading': return '正在加载近期测速记录…'
+    case 'expired': return '上次查询的成绩已到期，请刷新。'
+    case 'ready': return !rows.value.length && !list.value.activity ? '当前已加载的记录均已到期或不可展示，可继续加载更早记录。' : ''
+    case 'stale': return snapshot.value.failedAction === 'more' ? '加载更早记录失败，下方为上次查询结果。' : '刷新失败，下方为上次查询结果。'
+    case 'failed': return list.value.failure?.kind === 'clock' ? '无法确认成绩是否到期，请检查设备时间。' : '近期测速记录加载失败'
+    default: return ''
+  }
+})
 
-function stopUpdates() {
-  disconnect?.()
-  disconnect = undefined
-  pulling.value = false
-  confirmation.close()
+function refresh() {
+  return page.load('refresh')
 }
 
-async function refresh() {
-  failedRequest.value = 'refresh'
-  await page.refresh()
+function loadMore() {
+  return page.load('more')
 }
 
 async function pullRefresh() {
   if (pulling.value) {
     return
   }
+  const current = visibility
   pulling.value = true
   try {
     await refresh()
   }
   finally {
-    pulling.value = false
+    if (current === visibility) {
+      pulling.value = false
+    }
   }
 }
 
-function retryList() {
-  failedRequest.value = 'refresh'
-  void page.refreshList()
-}
-
-function loadMore() {
-  if (list.value.nextCursor && !list.value.activity) {
-    failedRequest.value = 'more'
-    void page.loadMore()
-  }
-}
-
-function reachBottom() {
-  if (!list.value.failure) {
-    loadMore()
-  }
+function hide() {
+  visibility++
+  pulling.value = false
+  page.hide()
 }
 
 onShow(() => {
-  stopUpdates()
   layout.value = readWindowLayout()
   syncTabBar()
   unit.value = speedUnitPreference.getUnit()
-  const stopPage = page.subscribe((next) => {
-    if (snapshot.value.list.activity === 'refresh' && !next.list.activity && !next.list.failure
-      && snapshot.value.list.items !== next.list.items) {
-      withdrawalsNeedingRefresh.value = []
-    }
-    snapshot.value = next
-  })
-  const stopUnit = speedUnitPreference.subscribe(() => unit.value = speedUnitPreference.getUnit())
-  let token = identity.currentCredential()?.sessionToken
-  const stopIdentity = identity.subscribe(() => {
-    const next = identity.currentCredential()?.sessionToken
-    if (next !== token) {
-      token = next
-      retryList()
-    }
-  })
-  disconnect = () => {
-    stopPage()
-    stopUnit()
-    stopIdentity()
-  }
-  void identity.refreshSession()
-  void refresh()
+  page.show(next => snapshot.value = next)
 })
-onHide(stopUpdates)
-onUnload(stopUpdates)
+onHide(hide)
+onUnload(hide)
 onResize(() => layout.value = readWindowLayout())
 
 async function navigate(destination: 'speed' | 'history') {
@@ -148,68 +108,15 @@ async function navigate(destination: 'speed' | 'history') {
     wx.showToast({ title: '暂无法打开页面，请重试', icon: 'none' })
   }
 }
-
-function withdraw(item: Readonly<RankListItem>) {
-  if (action.value || withdrawalsNeedingRefresh.value.includes(item.recordId)) {
-    return
-  }
-  const flow = createRankListWithdrawal(item)
-  if (!flow) {
-    retryList()
-    return
-  }
-  withdrawalRecord.value = item
-  withdrawalIssue.value = undefined
-  confirmation.open('withdraw', flow)
-  syncTabBar(true)
-}
-
-function closeWithdrawal() {
-  const recordId = withdrawalRecord.value?.recordId
-  withdrawalRecord.value = undefined
-  withdrawalIssue.value = undefined
-  confirmation.close()
-  syncTabBar()
-  if (recordId !== undefined && withdrawalsNeedingRefresh.value.includes(recordId)) {
-    retryList()
-  }
-}
-
-async function confirmWithdrawal() {
-  if (withdrawalIssue.value === 'stale') {
-    closeWithdrawal()
-    return
-  }
-  withdrawalIssue.value = undefined
-  const result = await confirmation.confirm()
-  if (result?.status === 'complete' && result.publication) {
-    page.applyPublicationStatus(result.publication)
-    void page.refreshComparison()
-    syncTabBar()
-  }
-  if (result?.status === 'stale' || result?.status === 'unknown') {
-    withdrawalIssue.value = result.status
-    const recordId = withdrawalRecord.value?.recordId
-    if (recordId !== undefined && !withdrawalsNeedingRefresh.value.includes(recordId)) {
-      withdrawalsNeedingRefresh.value = [...withdrawalsNeedingRefresh.value, recordId]
-    }
-  }
-  if (result?.status === 'expired') {
-    retryList()
-  }
-}
 </script>
 
 <template>
   <view class="ps-theme ranking-page" :style="{ paddingBottom: `calc(var(--ps-tab-bar-height) + ${layout.bottomInset}px)` }">
     <AppHeader title="排行" :layout="layout">
       <template #subtitle>
-        <view class="ranking-intro">
-          <view class="ranking-intro__copy">
-            <text>近 7 天完成 · 由用户主动公开</text>
-            <text>近期记录汇总不同设备、网络和地区</text>
-          </view>
-          <button class="ranking-control ranking-control--outline ranking-intro__refresh" :disabled="list.activity === 'refresh'" @tap="refresh">
+        <view class="ranking-toolbar">
+          <text>近 7 天完成 · 由用户主动公开</text>
+          <button class="ranking-control ranking-refresh" :disabled="list.activity === 'refresh'" @tap="refresh">
             {{ list.activity === 'refresh' ? '刷新中' : '刷新' }}
           </button>
         </view>
@@ -217,121 +124,64 @@ async function confirmWithdrawal() {
     </AppHeader>
 
     <scroll-view
-      class="ranking-scroll"
-      :aria-hidden="!!action"
-      :scroll-y="!action" enhanced :show-scrollbar="false"
-      :refresher-enabled="!action" :refresher-triggered="pulling"
-      :bindscroll="scrollEvent"
-      @refresherrefresh="pullRefresh" @scrolltolower="reachBottom"
+      class="ranking-scroll" scroll-y enhanced :show-scrollbar="false" refresher-enabled
+      :refresher-triggered="pulling" :bindscroll="scrollEvent" @refresherrefresh="pullRefresh"
     >
       <view class="ranking-content">
-        <RankingComparison :state="snapshot.comparison" :unit="unit" @retry="page.refreshComparison()" @measure="navigate('speed')" />
-
+        <RankingComparison
+          :state="snapshot.comparison" :unit="unit" :confirming="snapshot.confirming"
+          @request="page.openComparison()" @dismiss="page.closeComparison()" @send="page.confirmComparison()" @measure="navigate('speed')"
+        />
+        <view class="ranking-status">
+          <text class="ranking-muted">确认本人公开状态或撤回，请前往测速历史。</text>
+          <button class="ranking-control ranking-history" @tap="navigate('history')">查看测速历史</button>
+        </view>
         <view class="ranking-section">
-          <view class="ranking-section__header">
-            <text class="ranking-section__title">近期测速记录</text>
-            <text v-if="updated" class="ranking-muted">数据更新于 {{ updated }}</text>
+          <view class="ranking-toolbar">
+            <text class="ranking-title">近期测速记录</text>
+            <text v-if="updated" class="ranking-muted">上次刷新 {{ updated }}</text>
           </view>
-          <text v-if="rows.length" class="ranking-muted">用户分享的设备读数，未经测速服务独立验证。</text>
-
-          <view v-if="list.failure && rows.length && failedRequest === 'refresh'" class="ranking-status ranking-status--cached">
-            <text class="ranking-status__copy">刷新失败，已保留有效记录</text>
-            <button class="ranking-control ranking-control--outline" @tap="retryList">重试列表</button>
-          </view>
-          <view v-else-if="list.failure && !rows.length" class="ranking-status">
-            <view class="ranking-status__copy">
-              <text class="ranking-status__title">近期测速记录加载失败</text>
-              <text class="ranking-muted">请稍后重试。</text>
-            </view>
-            <button class="ranking-control ranking-control--outline" @tap="retryList">重试列表</button>
-          </view>
-          <view v-else-if="!rows.length && (list.activity || list.updatedAtMs === null)" class="ranking-status">
-            <text class="ranking-muted">正在加载近期测速记录…</text>
-          </view>
-          <view v-else-if="!rows.length" class="ranking-empty" :class="{ 'ranking-empty--with-action': hasComparisonRecord }">
-            <view class="ranking-empty__icon" aria-hidden="true" />
-            <text class="ranking-empty__title">暂无公开成绩</text>
-            <text class="ranking-empty__description">
-              {{ hasComparisonRecord ? '你可以从测速历史中选择一条成绩公开。' : '近 7 天内完成并主动公开的成绩会显示在这里。' }}
-            </text>
-            <button v-if="hasComparisonRecord" class="ranking-control ranking-control--outline ranking-empty__action" @tap="navigate('history')">
-              查看测速历史
+          <text class="ranking-muted">用户分享的设备读数，未经测速服务独立验证。</text>
+          <view v-if="listMessage" class="ranking-status" role="status">
+            <text>{{ listMessage }}</text>
+            <button v-if="retryMore" class="ranking-control ranking-retry-more" @tap="loadMore">重试加载</button>
+            <button
+              v-else-if="!list.activity && list.status !== 'idle' && list.status !== 'loading' && list.status !== 'ready'"
+              class="ranking-control ranking-retry" @tap="refresh"
+            >
+              重试列表
             </button>
+          </view>
+          <view v-else-if="list.status === 'empty' && !list.activity" class="ranking-status">
+            <text>暂无公开成绩</text>
+            <text class="ranking-muted">近 7 天内完成并主动公开的成绩会显示在这里。</text>
           </view>
 
           <template v-for="{ key, item: row } in entries" :key="key">
             <view v-if="row" class="ranking-row">
-              <view class="ranking-row__header">
-                <view class="ranking-row__info">
-                  <text class="ranking-row__time">{{ row.time }}</text>
-                  <text class="ranking-muted ranking-row__device">{{ row.network }}<template v-if="row.item.deviceModel"> · {{ row.item.deviceModel }}</template></text>
-                  <text class="ranking-row__source">{{ row.item.nodeLabel }} · 用户分享</text>
-                </view>
-                <view v-if="row.item.mine" class="ranking-row__owner">
-                  <text class="ranking-row__mine">本人</text>
-                  <button
-                    v-if="row.item.mineRevision"
-                    class="ranking-control ranking-control--withdraw"
-                    :disabled="!!action || row.withdrawalNeedsRefresh"
-                    @tap="withdraw(row.item)"
-                  >
-                    <text>撤回公开</text>
-                  </button>
-                </view>
+              <view class="ranking-row__heading">
+                <text class="ranking-row__node">{{ row.node }} · 用户分享</text>
+                <text class="ranking-muted">完成 {{ row.time }} · 截止 {{ row.expires }}</text>
               </view>
               <SpeedMetrics compact :download="row.metrics.download" :upload="row.metrics.upload" :latency="row.metrics.latency" :separated="false" />
             </view>
             <InlineAd
-              v-else
-              page="ranking"
-              :ad-unit-ids="adUnitIds"
-              :content-ready="adContentReady"
-              :valid-item-count="rows.length"
-              :operation-active="operationActive || !!action || !!prompt || busy"
-              :speed-test-active="speedTestActive"
-              :viewport="viewport"
-              :layout-revision="layoutRevision"
-              :scroll-selector="scrollSelector"
+              v-else page="ranking" :ad-unit-ids="adUnitIds" :content-ready="adContentReady"
+              :valid-item-count="rows.length" :operation-active="operationActive || snapshot.confirming || snapshot.comparison.status === 'loading'"
+              :speed-test-active="speedTestActive" :viewport="viewport"
+              :layout-revision="layoutRevision" :scroll-selector="scrollSelector"
               @layoutchange="restoreScroll"
             />
           </template>
-
-          <view v-if="rows.length && list.failure && failedRequest === 'more'" class="ranking-status">
-            <view class="ranking-status__copy">
-              <text class="ranking-status__title">更早记录加载失败</text>
-              <text class="ranking-muted">已加载的记录仍可查看。</text>
-            </view>
-            <button class="ranking-control ranking-control--outline" @tap="loadMore">重试加载</button>
-          </view>
           <button
-            v-else-if="list.nextCursor && (!list.failure || list.activity)"
-            class="ranking-control ranking-control--outline ranking-control--more"
-            :disabled="!!list.activity"
-            @tap="loadMore"
+            v-if="list.activity === 'more' || (list.canLoadMore && !list.failure)"
+            class="ranking-control ranking-more" :disabled="!!list.activity" @tap="loadMore"
           >
             {{ list.activity === 'more' ? '正在加载…' : '加载更早记录' }}
           </button>
         </view>
       </view>
     </scroll-view>
-
-    <HistoryPublicationSheet
-      v-if="action"
-      action="withdraw"
-      :preview="null"
-      :withdrawal-time="withdrawalRecord && withdrawalRecord.finishedAtMs"
-      :withdrawal-state="withdrawalState"
-      :unit="unit"
-      :busy="busy"
-      :covered="!!prompt"
-      :bottom-inset="layout.bottomInset"
-      :feedback="feedback"
-      :can-publish="false"
-      :confirm-disabled="blocked && withdrawalIssue !== 'stale'"
-      @close="closeWithdrawal"
-      @confirm="confirmWithdrawal"
-    />
-    <IdentityLogin :prompt="prompt" @login="confirmation.login()" @cancel="confirmation.cancelLogin()" />
   </view>
 </template>
 
@@ -341,31 +191,6 @@ async function confirmWithdrawal() {
   display: flex;
   flex-direction: column;
   height: 100vh;
-}
-
-.ranking-intro {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  padding-bottom: 11px;
-}
-
-.ranking-intro__copy,
-.ranking-row__info,
-.ranking-status__copy {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.ranking-intro__copy {
-  flex: 1;
-  gap: 2px;
-  overflow-wrap: anywhere;
-}
-
-.ranking-intro__copy text + text {
-  font-size: 12px;
 }
 
 .ranking-scroll {
@@ -382,24 +207,22 @@ async function confirmWithdrawal() {
   margin-top: 16px;
 }
 
-.ranking-section__header,
-.ranking-row__header,
+.ranking-toolbar,
 .ranking-status {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: 6px 12px;
   align-items: center;
   justify-content: space-between;
 }
 
-.ranking-section__header {
-  margin-bottom: 4px;
+.ranking-toolbar {
+  padding-bottom: 6px;
 }
 
-.ranking-section__title {
+.ranking-title {
   font-size: 20px;
   font-weight: 700;
-  line-height: 28px;
 }
 
 .ranking-muted {
@@ -410,76 +233,40 @@ async function confirmWithdrawal() {
 }
 
 .ranking-row {
-  padding: 5px 0 2px;
+  padding: 8px 0 2px;
   border-bottom: 1px solid var(--ps-color-line);
 }
 
-.ranking-row + .ranking-row {
-  margin-top: 9px;
-}
-
-.ranking-row__header {
-  align-items: flex-start;
-  padding: 0 8px 0 13px;
-}
-
-.ranking-row__info {
-  flex: 1 1 120px;
-}
-
-.ranking-row__time {
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 19px;
-}
-
-.ranking-row__owner {
+.ranking-row__heading {
   display: flex;
-  flex: none;
-  gap: 8px;
-  align-items: center;
-  max-width: 100%;
-  margin-left: auto;
-}
-
-.ranking-row__source {
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--ps-color-muted);
+  flex-direction: column;
+  padding: 0 12px;
   overflow-wrap: anywhere;
 }
 
-.ranking-row__device {
-  font-size: 13px;
+.ranking-row__node {
+  font-size: 14px;
+  font-weight: 700;
 }
 
-.ranking-row__mine {
-  padding: 4px 10px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 18px;
-  color: var(--ps-color-positive);
-  white-space: nowrap;
-  background: var(--ps-color-positive-soft);
-  border-radius: 13px;
+.ranking-status {
+  padding: 10px 13px;
+  margin-top: 12px;
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 16px;
 }
 
 .ranking-control {
   box-sizing: border-box;
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: fit-content;
-  max-width: 100%;
   min-height: 44px;
   padding: 6px 13px;
   margin: 0;
   font-size: 13px;
   font-weight: 700;
-  line-height: 20px;
   color: var(--ps-color-accent);
-  background: transparent;
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
   border-radius: 10px;
 }
 
@@ -491,126 +278,7 @@ async function confirmWithdrawal() {
   color: var(--ps-color-muted);
 }
 
-.ranking-control--outline {
-  min-width: 100px;
-  background: var(--ps-color-surface);
-  border: 1px solid var(--ps-color-line);
-}
-
-.ranking-intro__refresh {
-  width: 76px;
-  min-width: 0;
-  padding-right: 8px;
-  padding-left: 8px;
-  font-size: 14px;
-}
-
-.ranking-control--withdraw {
-  padding: 0;
-  font-size: 12px;
-}
-
-.ranking-control--withdraw text {
-  box-sizing: border-box;
-  min-width: 76px;
-  padding: 3px 10px;
-  white-space: nowrap;
-  background: var(--ps-color-surface);
-  border: 1px solid var(--ps-color-line);
-  border-radius: 8px;
-}
-
-.ranking-control--more {
-  width: 184px;
+.ranking-more {
   margin: 10px auto 0;
-  font-size: 14px;
-}
-
-.ranking-status {
-  box-sizing: border-box;
-  gap: 8px 12px;
-  min-height: 90px;
-  padding: 12px 13px;
-  margin-top: 12px;
-  background: var(--ps-color-surface);
-  border: 1px solid var(--ps-color-line);
-  border-radius: 16px;
-}
-
-.ranking-status__copy {
-  flex: 1 1 142px;
-  gap: 4px;
-}
-
-.ranking-status--cached {
-  min-height: 0;
-  padding: 5px 12px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 17px;
-  color: var(--ps-color-warning);
-  background: var(--ps-color-warning-soft);
-  border-color: transparent;
-  border-radius: 10px;
-}
-
-.ranking-status__title {
-  font-size: 14px;
-  font-weight: 700;
-  line-height: 20px;
-}
-
-.ranking-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 26px 12px 15px;
-  margin-top: 8px;
-  text-align: center;
-  background: var(--ps-color-surface);
-  border: 1px solid var(--ps-color-line);
-  border-radius: 16px;
-}
-
-.ranking-empty--with-action {
-  padding-bottom: 11px;
-}
-
-.ranking-empty__icon {
-  width: 30px;
-  height: 30px;
-  background: var(--ps-color-accent);
-  -webkit-mask: url('../../assets/shared/speed-activity.svg') center / contain no-repeat;
-  mask: url('../../assets/shared/speed-activity.svg') center / contain no-repeat;
-}
-
-.ranking-empty__title,
-.ranking-empty__description {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.ranking-empty__title {
-  min-height: 35px;
-  margin-top: 12px;
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 31px;
-}
-
-.ranking-empty__description {
-  max-width: 302px;
-  min-height: 46px;
-  margin-top: 6px;
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--ps-color-muted);
-}
-
-.ranking-empty__action {
-  width: 166px;
-  margin-top: 10px;
-  font-size: 14px;
 }
 </style>

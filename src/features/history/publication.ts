@@ -1,8 +1,8 @@
 import type { RankingPublication } from '../ranking/publication.ts'
-import type { SpeedHistoryRecord, SpeedHistoryStorage } from './index.ts'
+import type { createLocalSpeedHistory, SpeedHistoryRecord, SpeedHistoryStorage } from './index.ts'
 import { createSpeedHistory } from './index.ts'
 
-export function createHistoryPublication(storage: SpeedHistoryStorage, publication: RankingPublication) {
+export function createHistoryPublication(storage: SpeedHistoryStorage, publication: RankingPublication, local?: ReturnType<typeof createLocalSpeedHistory>) {
   const history = createSpeedHistory(storage, {
     read: publication.read,
     async withDeletionStatus(record, apply) {
@@ -14,7 +14,7 @@ export function createHistoryPublication(storage: SpeedHistoryStorage, publicati
         return 'publication-read-failed'
       }
     },
-  })
+  }, local)
 
   function createDeleteConfirmation(record: SpeedHistoryRecord) {
     const confirmation = publication.createConfirmation(record, 'delete-published-history')

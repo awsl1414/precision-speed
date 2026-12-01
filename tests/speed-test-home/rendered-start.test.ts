@@ -17,8 +17,13 @@ const HUB_APP = 'ps-a'
 const pagePath = 'pages/index/index'
 const cardPath = 'features/speed-test/ui/SpeedTestCard'
 const detailsPath = 'pages/network-info/index'
+const rankingPath = 'pages/ranking/index'
 
 async function buildHome(t: TestContext, enabled = false, withAd = false, legacyDetails = '') {
+  if (process.env.PS_HOME_WECHAT_DIST) {
+    assert.ok(enabled, '只有已配置的场景可复用发行产物')
+    return resolve(process.env.PS_HOME_WECHAT_DIST)
+  }
   await mkdir('.tmp', { recursive: true })
   const directory = await mkdtemp(resolve('.tmp', 'precision-speed-home-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -72,7 +77,7 @@ function readBuild(directory: string) {
 type Connection = 'wifi' | '4g' | 'none'
 type Data = Record<string, any>
 
-async function renderHome(directory: string, connection: Connection, visible = true) {
+async function renderHome(t: TestContext, directory: string, connection: Connection, visible = true, stored: Data = {}) {
   const { pageWxml, cardWxml, pageCard, statePath, branches } = readBuild(directory)
   const host = harness()
   const connections: ((connection: Connection) => void)[] = []
@@ -80,9 +85,22 @@ async function renderHome(directory: string, connection: Connection, visible = t
   let holdNetworkType = false
   let requestAttempts = 0
   let loginAttempts = 0
+  const storageWrites: string[] = []
+  const storageReads: string[] = []
+  const legacyCatalogReads: string[] = []
   let definition: Data | undefined
   const context = createContext({
+    App: () => {},
     Component: (options: Data) => definition = options,
+    JSON: {
+      stringify: JSON.stringify,
+      parse(text: string) {
+        if (String(text).includes('legacy-ranking-catalog-sentinel')) {
+          legacyCatalogReads.push(text)
+        }
+        return JSON.parse(text)
+      },
+    },
     Behavior: (options: Data) => options,
     getCurrentPages: () => [],
     console,
@@ -100,7 +118,16 @@ async function renderHome(directory: string, connection: Connection, visible = t
         const query = { select: () => query, fields: () => query, exec: (callback: (results: unknown[]) => void) => callback([null]) }
         return query
       },
-      getStorageSync: () => '',
+      getStorageSync(key: string) {
+        storageReads.push(key)
+        return stored[key] ?? ''
+      },
+      setStorageSync(key: string) {
+        storageWrites.push(key)
+      },
+      get cloud() {
+        return assert.fail('首页、网络详情和匿名排行不能访问微信云')
+      },
       getNetworkType({ success }: { success: (sample: { networkType: Connection }) => void }) {
         if (holdNetworkType) {
           connections.push(networkType => success({ networkType }))
@@ -121,6 +148,10 @@ async function renderHome(directory: string, connection: Connection, visible = t
       },
       navigateTo: ({ url }: { url: string }) => navigation.push(url),
     },
+  })
+  t.after(() => {
+    assert.deepEqual(legacyCatalogReads, [])
+    assert.deepEqual(storageReads.filter(key => !['precision-speed:speed-unit:v1', 'precision-speed:speed-history:v1'].includes(key)), [])
   })
   const modules = new Map<string, { exports: unknown }>()
   function load(file: string) {
@@ -160,6 +191,7 @@ async function renderHome(directory: string, connection: Connection, visible = t
     component.lifetimes.attached.call(instance)
     return instance as typeof instance & { __weapp_vite_inline: (event: unknown) => void }
   }
+  load(join(directory, 'app.js'))
   const pageDefinition = register(pagePath)
   const page = mount(pageDefinition, {})
   async function show() {
@@ -207,8 +239,17 @@ async function renderHome(directory: string, connection: Connection, visible = t
       await setImmediate()
       return detail
     },
+    async openRanking() {
+      const rankingDefinition = register(rankingPath)
+      const ranking = mount(rankingDefinition, {})
+      rankingDefinition.onShow.call(ranking)
+      await setImmediate()
+      return ranking
+    },
     get requestAttempts() { return requestAttempts },
     get loginAttempts() { return loginAttempts },
+    storageReads,
+    storageWrites,
     show,
     hide: () => pageDefinition.onHide.call(page),
     unload: () => pageDefinition.onUnload.call(page),
@@ -306,7 +347,7 @@ test('实际编译详情页保留告知和手动入口，旧供应商配置不�
   const action = query.match(/disabled="\{\{(\w+)\.disabled\}\}"/)?.[1]
   const handler = query.match(/data-wi-tap="([^"]+)"/)?.[1]
   assert.ok(action && handler)
-  const home = await renderHome(directory, '4g')
+  const home = await renderHome(t, directory, '4g')
   const detail = await home.openDetails()
   assert.strictEqual(detail.data[action].disabled, true)
   assert.strictEqual(detail.data[action].label, '查询公网出口 IP')
@@ -317,6 +358,39 @@ test('实际编译详情页保留告知和手动入口，旧供应商配置不�
   await setImmediate()
   assert.equal(home.requestAttempts, 0)
   assert.equal(home.loginAttempts, 0)
+})
+
+test('同一编译的匿名排行入口读取本机读数与单位，刷新及重试不触发旧云且可前往历史', async (t) => {
+  const directory = await buildHome(t, true)
+  const markup = readFileSync(join(directory, `${rankingPath}.wxml`), 'utf8')
+  const home = await renderHome(t, directory, 'wifi', true, {
+    'precision-speed:speed-unit:v1': 'MB/s',
+    'precision-speed:speed-history:v1': [{ id: 'local-v1-fixture', source: 'v1-local', nodeId: 'fixture-site-a', nodeLabel: '合成站点', completedAt: 1_732_800_000_000 - 1000, networkType: 'wifi', latencyMs: 28, downloadMbps: 10, uploadMbps: 4 }],
+  })
+  const ranking = await home.openRanking()
+  assert.ok(Object.values(ranking.data).includes('公开榜单暂不可用'))
+  assert.ok(Object.values(ranking.data).includes('MB/s'))
+  const statePath = markup.match(/<ranking-comparison\b[^>]* state="\{\{([\w.]+)\}\}"/)?.[1]
+  assert.ok(statePath)
+  const comparison = statePath.split('.').reduce((data, key) => data[key], ranking.data)
+  assert.equal(comparison.status, 'registration')
+  assert.equal(comparison.reading.downloadMbps, 10)
+  assert.equal(comparison.canSend, false)
+  for (const action of ['refresh', 'retry', 'history']) {
+    const tag = markup.match(new RegExp(`<button[^>]*\\branking-${action}(?=[ "])[^>]*>`))?.[0]
+    const handler = tag?.match(/data-wi-tap="([^"]+)"/)?.[1]
+    assert.ok(handler)
+    const reads = home.storageReads.length
+    ranking.__weapp_vite_inline({ type: 'tap', currentTarget: { dataset: { wiTap: handler } } })
+    await setImmediate()
+    if (action !== 'history') {
+      assert.ok(home.storageReads.slice(reads).includes('precision-speed:speed-history:v1'))
+    }
+  }
+  assert.deepEqual(home.navigation, ['/pages/history/index'])
+  assert.equal(home.requestAttempts, 0)
+  assert.equal(home.loginAttempts, 0)
+  assert.deepEqual(home.storageWrites, [])
 })
 
 test('待测速圆环只在首页可见且可操作时循环，开始确认或显示无节点时恢复静态', async (t) => {
@@ -330,7 +404,7 @@ test('待测速圆环只在首页可见且可操作时循环，开始确认或�
   assert.ok(keyframes)
   assert.deepEqual(new Set(Array.from(keyframes.matchAll(/([\w-]+)\s*:/g), ([, name]) => name)), new Set(['opacity', 'transform']))
 
-  const home = await renderHome(directory, 'wifi', false)
+  const home = await renderHome(t, directory, 'wifi', false)
   assert.equal(await home.ringIsAnimated(), false)
   await home.show()
   assert.equal(await home.ringIsAnimated(), true)
@@ -358,7 +432,7 @@ test('已配置也保持真实入口闭锁；不禁用待测、单位或详情�
   assert.doesNotMatch(pageWxml, /按出口归属推荐并测速/)
   assert.match(pageWxml, /查看详情/)
   assert.match(pageWxml, /测速历史/)
-  const home = await renderHome(directory, 'wifi')
+  const home = await renderHome(t, directory, 'wifi')
   assert.equal(await home.startsDisabled(), false)
   home.tap('unit')
   assert.equal(await home.startsDisabled(), true)
@@ -390,4 +464,9 @@ test('已配置也保持真实入口闭锁；不禁用待测、单位或详情�
   home.connections[2]('wifi')
   await setImmediate()
   assert.equal(home.pendingTimers(), 0)
+  assert.equal(home.requestAttempts, 0)
+  assert.equal(home.loginAttempts, 0)
+  assert.ok(home.storageReads.includes('precision-speed:speed-unit:v1'))
+  assert.ok(!home.storageReads.includes('precision-speed:speed-history:v1'))
+  assert.deepEqual(home.storageWrites, [])
 })

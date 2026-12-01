@@ -1,6 +1,6 @@
 import type { SpeedTestComparisonFeedback } from '../speed-test/ui/result-feedback.ts'
 import type { SpeedUnit } from '../speed-units/index.ts'
-import type { RankingComparisonState, RankListItem } from './index.ts'
+import type { RankingComparisonState } from './index.ts'
 import { formatHistoryTime } from '../history/format.ts'
 import { formatLatency, formatSpeed } from '../speed-units/index.ts'
 
@@ -30,7 +30,7 @@ export function formatRankingQueryTime(timestamp: number): string {
     : formatHistoryTime(timestamp)
 }
 
-export function formatRankingMetrics(item: RankListItem, unit: SpeedUnit) {
+export function formatRankingMetrics(item: { downloadBps: number, uploadBps: number, latencyMs: number }, unit: SpeedUnit) {
   const download = formatSpeed(item.downloadBps / 1_000_000, unit)
   const upload = formatSpeed(item.uploadBps / 1_000_000, unit)
   const latency = formatLatency(item.latencyMs)

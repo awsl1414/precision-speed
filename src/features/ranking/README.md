@@ -1,22 +1,29 @@
 # 排行客户端接入
 
-`ranking-services.ts` 用共用的 `cloudRuntime` 装配 `rankingClient` 和 `rankingPublication`。排行页通过 `ranking-runtime.ts` 使用客户端和本机历史，历史详情也使用同一个发布服务。用 `getClockOffsetMs()` 读取最近已校验回执估计的偏移，或用 `serverNowMs()` 直接取得服务端时间估计。首次回执到达前以本机时间为准。
+实际 `src/pages/ranking/index.vue` 使用 `composeAnonymousRankingPage`。公开读与比较同属 `VITE_PRECISION_SPEED_HUB_ORIGIN` / `VITE_PRECISION_SPEED_HUB_APP` 确定的应用，分别注入端口；配置本身不授予发送权限。固定发行装配没有注入可信端口：榜单显示「暂不可用」（不当成空榜），重试不走替身或旧云；旧本机读数保留，但不能充当比较登记或未私存证明。公开列表不查身份、不展示本人、不提供撤回，仍有去历史确认及管理的入口。不将匿名列表当作本人公开状态的证据。
 
-Hub 测速页不接排行客户端。当次结果不生成成绩报告，不查询对比、不提供公开操作，也不作为社区附件。同名或同 ID 的 Hub 候选不继承既有登记，原有历史和公开记录不重写、不重新定级。见[排行规格](../../../openspec/changes/add-mini-program-experience/specs/speed-test-ranking/spec.md#scenario-hub-当次结果不参与排行)。
+## 开放真实接线前
 
-## 最近记录与我的对比
+- 榜单的 `trusted.board` 必须满足[匿名榜单读端口](./anonymous-board-candidate.md)（经准入的同 Hub/app、独立验证回复出处、无跳转/凭据/缓存/自动重发，可取消、有界）。发布装配无替代路径，不能以 `wx.request` 默认行为或 Web mock 代签微信能力。
+- 比较另外注入 `trusted.comparison.transport` 和同步 `readEvidence(record, scope)`。后者只从**同部署／应用、当前可信本机轮次、独立比较用途的登记和原保存事实**取得 canonical `Summary` 和归因：明确未私存为 `not-saved`；已确认私存必须交该摘要精确用途键及有效保留截止；待确认、失去原凭据不能查证、或缺证据均不放行。由保存消费者按原身份与动作查原回执，不让排行查身份/回执。禁止根据旧登记、设备换算后的读数、候选 ID、公开 ID 或没有回执推断资格及归因。当前未连接真实轮次/登记/回执，不能签为比较已交付。
+- 仅在用户主动打开说明并点「发送并比较」后发独立只读 `POST /leaderboard/comparisons`。匿名、无写入，摘要与用途键仅在 JSON body，不进入 URL、视图或持久化；只展示经校验的聚合，两百分位在 20 条以下必须为 `null`。刷新榜单不触发比较。切换轮次、期限到达或离页丢弃旧确认和在途回调；同轮失败保留并标记上次查询结果。
 
-- 用 `createRankingPageState({ client, history, catalog, readSessionToken, schedule })` 装配排行页，`history` 可直接传入本机历史实例。游客使用未设置的 `readSessionToken` 或由该函数返回 `undefined`。账号变更后调用 `refreshList()` 获取新的本人标记及游标。
-- 进入页和整页刷新用 `refresh()`，列表和对比独立加载。列表重试用 `refreshList()`，翻页用 `loadMore()`，对比重试用 `refreshComparison()`。用 `subscribe(listener)` 接收快照并在离页时解除订阅。`schedule(delayMs, callback)` 可选，返回取消函数。提供后订阅中的快照会在截止时刷新。每次 `getSnapshot()` 也会按当前服务时钟清理到期项。
-- 列表的 `updatedAtMs` 来自上次首屏成功响应的查询时间。对比的查询时间使用其自身的 `data.asOfMs`。对比失败或样本不足时，状态仍带本机 `record`，可显示原始读数及完成时间。
+## 留给后续迁移的生产引用
 
-## 成绩、公开和历史
+- `src/pages/history/{index,detail}.vue` → `features/history/runtime.ts` → `features/ranking/ranking-services.ts`（`rankingPublication`、`rankingClient`、旧登记、旧发布日志）；详情仍用 `cloudRuntime.identity`。历史工位接私有结果及原回执、发布预览/确认、撤回、删除授权，保留本机历史。名单不可代替这些授权路径。
+- `src/pages/community/compose.vue` → `features/community-author/score-attachment.ts` / `features/ranking/ranking-services.ts` 的 `rankingScoreCatalog` 及 `features/history/runtime.ts`；社区读写、作者操作和登录仍经 `features/community/runtime.ts`、`features/community-author/runtime.ts`、各页面的 `cloudRuntime`。附件工位用已确认私存 ID 和精确私有版本对接独立用途登记，不接受旧登记或榜单 ID。平台会话和其余旧云清理归后续切片。
+- `ranking-runtime.ts` 和 `use-confirmation.ts` 的旧页面装配已删除。共享旧发布、客户端、模型等留给仍在使用的历史和社区；此处不签整个应用退云，不改公网详情入口。
 
-- 仅将既有本机记录交给 `toScoreReport(record, catalog)`；不要把 Hub 当次结果传给它。`catalog.getCombination(pair)` 从当前环境的既有成绩登记查找该节点和口径是否可接收报告，以及允许的网络类型和速率上限。映射返回 `null` 时记录仍可留在本机。映射仅使用本机历史模型中的成绩字段，不带设备型号。
-- `compare(report)` 支持游客。`status(roundId, sessionToken)` 返回本人当前的公开状态和版本，可用 `toHistoryPublication(data, client.serverNowMs())` 转为历史状态。查询失败时由历史接入方保留待核对状态。
-- 榜单只在已验证的会话中请求 `includeMineRevision: true`。使用 `getWithdrawalSession(item)` 核对该项仍属于当前列表和会话，再打开撤回确认。即使该设备没有本机历史，也可用榜单返回的 `recordId` 和 `mineRevision` 撤回。会话变更或版本冲突后，从刷新后的本人记录重新确认。
-- `publish(report, expectedRevision, sessionToken, mutation)` 和 `withdraw(recordId, expectedRevision, sessionToken, mutation)` 使用调用方确认时保存的操作参数。失败结果的 `error` 保留业务错误码、可重试标记和字段信息。`outcome: 'unknown'` 表示写入结果未确认，先查询当前状态，重试同一确认时复用原请求号、时间、版本和负载。
-- 成功回执可能是重复请求后读取的**当前**状态。页面按回执中的状态决定是否公开或已撤回。把已核对状态交给排行页的 `applyPublicationStatus(data)`，已撤回或已到期项会立即从当前列表移除。
-- 榜单撤回不持有轮次 ID。结果不明时，用户再次确认可按原请求号和版本重试。服务端通过回执或事务中的版本检查处理重放。
+## 定向验证
 
-服务端 DTO 和既有微信云调用签名均通过类型导入复用。V1 响应数据的校验在 `validation.ts` 维护，字段更新时需同时核对服务端模型及 [成绩接入契约](../../../openspec/changes/add-mini-program-experience/cloud-delivery.md#成绩接入及排行计算)。
+冻结合同为 Hub `.git/ps-speed-score-reconciled.HE1rfb9i/{result-api.md,cases.md,fixture-v1.json}`；组合用例校验 fixture SHA-256 后取 S05 读数与聚合、F08 应用与时钟。端口只收本进程合成请求；固定 Web 用预编译真实页面和 Chrome 离线文件沙箱，禁止出站并监测 Web/微信替身调用，在具合成 Hub 与旧云配置时验证刷新、重试、不可比较和导航，不代表实际 Hub 或微信。
+
+```sh
+PS_SCORE_FIXTURE=/path/to/fixture-v1.json node --test tests/ranking-client/{anonymous-board,anonymous-ranking-page,client,page-state}.test.ts
+VITE_PRECISION_SPEED_HUB_ORIGIN=https://hub.example.invalid VITE_PRECISION_SPEED_HUB_APP=ps-a VITE_PRECISION_CLOUD_ENV=ps-cloud-fixture pnpm build:web
+PS_RANKING_CHROME=/path/to/Chrome node --test tests/ranking-client/rendered-ranking.test.ts
+```
+
+实测 Node 26.13.1 / weapp-vite 7.12.2 / Chrome 158：排行、历史公开和广告共 85 个相关合成用例通过；另一个真实编译 Web 页的离线测试通过。定向 `vue-tsc --strict`（继承 `.weapp-vite/tsconfig.app.json`，入口限排行页、比较组件和生成声明）、`tsc --strict`、`eslint --max-warnings 0`、两份 SFC 的 Stylelint、微信和 Web 构建均通过；Web 有体积提示。定向 OpenSpec `add-mini-program-experience` 严格校验通过，未更改任务或规格。额外运行项目级 `pnpm typecheck` 仍在未改的 `src/features/community-hashtags/hub-topic-client.test.ts` 报 Node 声明和分支收窄错误。
+
+本切片未运行全仓测试、真实 Hub 联调、微信 IDE 或真机；需在获准端口和可信比较资格链分别接入后做正向验收。

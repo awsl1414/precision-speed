@@ -5,13 +5,12 @@ interface HomeSnapshot {
   readonly display?: { readonly state: V1State }
 }
 
-export function createV1HomeView(session: ReturnType<typeof createV1RoundSession>) {
+type Session = ReturnType<typeof createV1RoundSession>
+
+export function createV1HomeView(session: Pick<Session, 'getState' | 'subscribe' | 'startRound' | 'cancel' | 'onPageShow' | 'onPageUnload' | 'onAppHide'>) {
   const listeners = new Set<(current: HomeSnapshot) => void>()
   let snapshot: HomeSnapshot = { state: session.getState() }
-  session.subscribe((state) => {
-    const next = state.status === 'running' && (state.checkingConnection || state.waitingForCandidates)
-      ? { state, display: snapshot.display ?? { state: snapshot.state } }
-      : { state }
+  function publish(next: HomeSnapshot) {
     snapshot = next
     for (const listener of listeners) {
       if (snapshot !== next) {
@@ -19,8 +18,20 @@ export function createV1HomeView(session: ReturnType<typeof createV1RoundSession
       }
       listener(next)
     }
+  }
+  session.subscribe((state) => {
+    const next = state.status === 'running' && (state.checkingConnection || state.waitingForCandidates)
+      ? { state, display: snapshot.display ?? { state: snapshot.state } }
+      : { state }
+    publish(next)
   })
   return {
+    forgetLocalResult(id: string) {
+      const state = snapshot.display?.state
+      if (state?.status === 'succeeded' && state.localHistory?.kind === 'retained' && state.localHistory.id === id) {
+        publish({ state: snapshot.state, display: { state: { status: 'idle' } } })
+      }
+    },
     getSnapshot: () => snapshot,
     subscribe(listener: (current: HomeSnapshot) => void) {
       listeners.add(listener)

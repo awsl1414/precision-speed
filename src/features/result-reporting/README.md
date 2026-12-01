@@ -1,0 +1,25 @@
+# 成绩私存：原轮绑定（内部候选）
+
+`original-round.ts` 只负责起测授权快照、合格完成与唯一保存意向、原回执防串。入口 `createOriginalRoundReporting(ports)` 由 [V1 组装](../../platform/speed-test/home-v1.ts)在显式注入可信端口时启用。首页只使用 `home`，不会把页面状态当作可信完成或远端权限。固定微信装配不注入该端口；未启用私存，不读旧历史或排行服务。适用规格为 `add-mini-program-experience` 的 `speed-test-history` 和 `add-network-speed-test` 的测量边界。
+
+## 接线顺序
+
+1. 每个单轮测速组合层只建一个工厂。在主动起测时（不要等选点或授权回调）调用 `startRound()`，其先快照已确认授权、取注入的安全 UUIDv4，再同步启动注入的测量组合层。无权限、缺政策或无安全随机源时仍起测。新轮作废前轮控制句柄；取消、离页、后台或已观测切网先调用当轮 `cancel()`，再由测量层释放宿主资源。不要将工厂复用为跨轮历史索引。
+2. `readAuthorization()` 由身份与同意的可信接入合成，只有确认同一部署及 API 目标、应用 UUID、主体类型及 ID、当前确切凭证实例、同意 revision、当前告知与批准政策时才返回。`credentialInstance` 和 `continuity` 是进程内无秘密的引用标记，不能是 token、token 容器或 token 摘要。前者在凭证更替时换引用；后者在任何离开原上下文的事件换引用，即使紧接着切回同账号/应用/部署；同一上下文连续期间保持引用稳定。发生退出、换号、部署/应用切换、凭证丢失或替换、告知变化等失效事件时，同步调用 `invalidateAuthorization()`；**明确撤回一发起即调用**，且在授权源同步停止返回旧授权，撤回请求失败/未知或旧授权回执晚到也不能恢复。新授必须由独立的当前授权事实确认，仅用于新轮。工厂不会查询授权、触发登录、清理会话或签发游客凭证。注入可信绝对毫秒时钟和已获准的授权/政策截止、提交年龄及查证窗口，不使用夹具值或本机缓存默认放行。
+3. `startMeasurement(generation)` 是**可信测量组合端口**。现有 `measureCandidate` 已在其授权适配和预算边界内核双向有效结束、下载有效字节、同轮上传实收、快照/端点/轮次匹配，返回 `complete` 时只带双向 `bytes/elapsedMs/limited`，不交报送所需的完整组合事实。接线时须由启动该轮、持有锁定选站/方法和唯一回调代次的组合层，仅对仍有效的该次 `complete` 加上原 `generation` 引用、锁定站点 `nodeId`、已核口径的 `methodId`、设备完成时间和该方法确证的 `latencyMs`，形成 `QualifiedCompletion`。需保有该操作与候选快照、端点和原轮的来源绑定；没有有效时延、换站、迟到、单向、握手、send 成功或探活一律不产出该事实。仅注入独立、获准的上报登记及数值上限，不能从测量候选或 UI 反推登记；未登记不影响合格本机。模块从双向有效字节及耗时计算整数 bit/s，不读 UI 的 Mbps/MB/s 或舍入值；Summary 不带网络类型、IP、原始流量、身份或节点连接数据。页面自造结构可绕过类型，本边界依赖受控组装，**不认证任意修改客户端或真实物理轮次**。
+4. 本机在独立的 V1 可信完成门保存原读数，不依赖 `localResult`、注册、出站或回执。组合层在 `localResult` 完成后调用一次 `dispatch()`，只有 `ready` 会出站；重复调用不会再 PUT。远端端口只接 `scope`/原 `roundId`/围栏和冻结 `SaveBody`，绝不传 token 给成绩核心。真实适配器以后只接已准入 Hub 产品路径，认证所有者在最终出站（排队或拦截器完成之后）用实际选中的精确作用域调用 `authorizeSend(exactScope)`，返回 `true` 后须**同一同步段**绑定该凭证并发出一次，不得再次等待、换凭证、降级或走自动登录重放。若返回 `false` 不发。适配器须用实际请求作用域标记 `ScopedResponse.scope`，不可从响应 JSON 或当前活跃账号抄取。端口负责有界网络超时、规范 HTTPS/no-store 路由及响应解码；此处只核业务回执。已发出的旧请求可能在 Hub 提交，本机围栏只保证不采用已无权的回执。
+5. 只认原作用域/原键的 200/201 `save` 已应用回执（查证只认 200），含有效 `appliedAtMs`、结果 UUID、私存 revision、未过期留存截止和非空不透明比较键，允许相容新增字段。无确知的结果为 `pending`，用户可在原授权及查证窗内主动调用 `checkReceipt()`；一次一查，只 GET 原 `save` 回执，不读资源列表猜结果。普通 404、`unresolved`、脱敏、坏回执或网络异常不推断未写。已失效、被取消或过期时不展示关联；本候选不持久化关联、不做重放、后台重试、自动查询或刷新。将来若持久化已确认关联，须只写原本机记录及原作用域，当前本人状态和行权另走权威读路径，不把 `status()` 快照当跨页、跨账户长期凭据。
+
+V1 注入的 `reporting` 端口明确绑定候选配置的应用键和 API origin，以及已核实的应用 UUID、部署和授权源。`subscribeInvalidation` 须同步通知撤回发起、换号、断开连续性等；无法订阅则当轮纯本机。只有原轮有效授权重新通过后，`resolveApprovedMethod(scope, completion)` 才按锁定站点、端点指纹和该次受准入测量的独立口径返回方法，且保存登记另验。它不是适配键映射或候选资格推定。组合层仅向可信调用方提供当轮回执查证及短暂状态信号，不持久化远端结果、比较键或联系，也不向首页添加未接线的私存操作。
+
+## 本仓定向证据
+
+`PS_CANDIDATE_FIXTURE` 指向冻结 `ps-speed-score-reconciled.HE1rfb9i/fixture-v1.json`（测试校验摘要）。传输、时钟、随机源、登记、身份与适配控制全部为合成替身；测试不访问站点或 Hub。严格 TypeScript 使用已有 `tsc` 和 Node 类型声明，无需安装依赖：
+
+```sh
+PS_CANDIDATE_FIXTURE=/path/to/fixture-v1.json node --test tests/result-reporting/*.test.ts tests/speed-test/candidate-core.test.ts
+tsc --ignoreConfig --noEmit --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --target es2022 --module nodenext --allowImportingTsExtensions src/features/result-reporting/*.ts
+tsc --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --target es2022 --module nodenext --allowImportingTsExtensions --types node --typeRoots /path/to/node_modules/@types tests/result-reporting/original-round.test.ts
+```
+
+第二条覆盖成绩源码的更严格索引检查；第三条穿过现有测量 DTO，未开启 `noUncheckedIndexedAccess`（该 DTO 的数组取值尚不满足此选项）。`tests/speed-test-home/v1-home.test.ts` 覆盖首页起测至本机历史与私存围栏的独立路径，使用真实微信存储适配器和内存 wx 替身。正向私存仍只在内存端口内。真实微信、WSS 协议、正式身份/同意/登记、本人状态及 Hub 事务/部署均未接线或验证；不替代阶段验收。

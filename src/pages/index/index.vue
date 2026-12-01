@@ -5,7 +5,7 @@ import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
-import { speedUnitPreference } from '../../features/history/runtime'
+import { speedUnitPreference } from '../../features/history/speed-unit-preference'
 import { formatNetworkSummary, initialNetworkDetails } from '../../features/network-info'
 import SpeedTestCard from '../../features/speed-test/ui/SpeedTestCard.vue'
 import { openPage, syncTabBar } from '../../platform/wechat/navigation'
@@ -149,6 +149,10 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
             @retest="start()"
             @open-unit-picker="setUnitPicker(true)"
           />
+
+          <view v-if="homeState.status === 'succeeded' && homeState.localHistory?.kind === 'not-retained'" aria-role="status">
+            <text>本次成绩未保留在本机测速历史中。</text>
+          </view>
 
           <view class="speed-home__network" :class="{ 'speed-home__network--result': hasResult }">
             <button

@@ -1,4 +1,5 @@
 import type { SpeedTestClock } from '../../features/speed-test/index'
+import { localSpeedHistory } from '../../features/history/local-runtime'
 import { composeV1SpeedTest } from '../speed-test/home-v1'
 import { createPublicEgressSource } from '../speed-test/public-egress'
 import { networkInformation, wechatSpeedTestConnection } from './network'
@@ -22,6 +23,7 @@ export const { home: speedTestHome } = composeV1SpeedTest({
   ...hub,
   idleClock: clock,
   connection: wechatSpeedTestConnection,
+  localHistory: localSpeedHistory,
   readIpHintConsent: () => false,
 })
 

@@ -28,7 +28,7 @@ interface Confirmation {
 }
 
 export function createIdentityClient(port: IdentityPort, now: () => number = Date.now) {
-  let credential = port.readCredential()
+  let credential: IdentityCredential | null | undefined
   let session: IdentityState = guest
   let prompt: IdentityPrompt | null = null
   let pending: Confirmation | undefined
@@ -42,8 +42,16 @@ export function createIdentityClient(port: IdentityPort, now: () => number = Dat
     }
   }
 
+  function storedCredential(): IdentityCredential | null {
+    // 发行产物的共享块也会被匿名页面加载，只有会话操作才读取本机凭据。
+    if (credential === undefined) {
+      credential = port.readCredential()
+    }
+    return credential
+  }
+
   function invalidateSession(sessionToken: string): void {
-    if (credential?.sessionToken === sessionToken) {
+    if (storedCredential()?.sessionToken === sessionToken) {
       credential = null
       session = expired
       port.writeCredential(null)
@@ -52,14 +60,15 @@ export function createIdentityClient(port: IdentityPort, now: () => number = Dat
   }
 
   function currentSession(): IdentityState {
-    if (credential && credential.expiresAtMs <= now()) {
-      invalidateSession(credential.sessionToken)
+    const stored = storedCredential()
+    if (stored && stored.expiresAtMs <= now()) {
+      invalidateSession(stored.sessionToken)
     }
     return session
   }
 
   function currentCredential(): IdentityCredential | null {
-    return currentSession().status === 'valid' ? credential : null
+    return currentSession().status === 'valid' ? storedCredential() : null
   }
 
   function getSnapshot(): IdentitySnapshot {

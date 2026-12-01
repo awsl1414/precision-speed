@@ -1,94 +1,98 @@
 <script setup lang="ts">
 import type { SpeedUnit } from '../speed-units/index.ts'
-import type { RankingComparisonState } from './index.ts'
+import type { ComparisonSnapshot } from './anonymous-comparison.ts'
 import { computed } from 'wevu'
-import { formatSpeed } from '../speed-units/index.ts'
+import { formatLatency, formatSpeed } from '../speed-units/index.ts'
 import { formatRankingQueryTime, formatRankingTime } from './presentation.ts'
 
-const props = defineProps<{ state: RankingComparisonState, unit: SpeedUnit }>()
-const emit = defineEmits<{ retry: [], measure: [] }>()
+const props = defineProps<{ state: ComparisonSnapshot, unit: SpeedUnit, confirming: boolean }>()
+const emit = defineEmits<{ request: [], dismiss: [], send: [], measure: [] }>()
 
-const record = computed(() => 'record' in props.state ? props.state.record : undefined)
-const completedAt = computed(() => record.value ? formatRankingTime(record.value.completedAt) : '')
-const detail = computed(() => 'data' in props.state
-  ? `同节点同口径 · ${props.state.data.sampleCount} 条 · 对比于 ${formatRankingQueryTime(props.state.data.asOfMs)}`
-  : '')
+const completedAt = computed(() => props.state.reading ? formatRankingTime(props.state.reading.completedAtMs) : '')
+const readings = computed(() => {
+  const { reading } = props.state
+  return reading ? `下载 ${formatSpeed(reading.downloadMbps, props.unit)} · 上传 ${formatSpeed(reading.uploadMbps, props.unit)} · 延迟 ${formatLatency(reading.latencyMs)}` : ''
+})
+const detail = computed(() => {
+  const { result } = props.state
+  return result ? `同节点同口径 · ${result.sampleCount} 条 · 上次查询 ${formatRankingQueryTime(result.asOfMs)}` : ''
+})
+const downloadTarget = computed(() => {
+  const percentile = props.state.result?.downloadPercentile
+  return props.state.status === 'ready' && percentile != null ? [50, 75, 90].find(target => target > percentile) : undefined
+})
+const message = computed(() => {
+  if (props.state.retryAtMs !== null) {
+    const previous = props.state.result ? '下方为上次查询结果。' : '本机读数仍可查看。'
+    return `查询过于频繁，请稍后重试。${previous}`
+  }
+  switch (props.state.status) {
+    case 'no-record': return '本机近 7 天暂无测速成绩。'
+    case 'registration': return '无法确认这条成绩的比较口径，请重新测速。'
+    case 'attribution': return '无法核实这条成绩是否已私存，或缺少有效的比较凭证。暂不能比较。'
+    case 'transport': return '比较服务暂不可用，本机读数仍可查看。'
+    case 'clock': return '无法确认比较时限，请检查设备时间。'
+    case 'history': return '无法读取本机测速历史。'
+    case 'loading': return '正在查询对比…'
+    case 'insufficient': return '公开成绩样本不足，至少 20 条才显示百分比。'
+    case 'failed': return props.state.result ? '本次比较失败，下方为上次查询结果。' : '本次比较失败，本机读数仍可查看。'
+    default: return ''
+  }
+})
+const requestLabel = computed(() => props.state.status === 'failed' ? '重试对比' : props.state.result ? '重新比较' : '比较公开成绩')
 </script>
 
 <template>
-  <view class="ps-theme ranking-comparison" :class="{ 'ranking-comparison--empty': state.status === 'empty' }">
-    <view class="ranking-comparison__header">
+  <view class="ranking-comparison">
+    <view class="ranking-comparison__line">
       <text class="ranking-comparison__title">我的对比</text>
-      <text v-if="record" class="ranking-comparison__muted">本机最近一次 · {{ completedAt }}</text>
+      <text v-if="completedAt" class="ranking-comparison__muted">本机 · {{ completedAt }}</text>
     </view>
-    <view v-if="record" class="ranking-comparison__readings">
-      <view class="ranking-comparison__metric">
-        <text class="ranking-comparison__muted">下载 {{ formatSpeed(record.downloadMbps, unit) }}</text>
-        <view v-if="state.status === 'ready'" class="ranking-comparison__percentile">
-          <text>超过</text><text class="ranking-comparison__number">{{ state.data.downloadPercentile }}%</text>
-        </view>
+    <text v-if="readings" class="ranking-comparison__reading">{{ readings }}</text>
+    <text v-if="message" class="ranking-comparison__muted" role="status">{{ message }}</text>
+    <template v-if="state.result">
+      <view v-if="state.result.downloadPercentile !== null && state.result.uploadPercentile !== null" class="ranking-comparison__line">
+        <text>下载超过 {{ state.result.downloadPercentile }}%</text>
+        <text>上传超过 {{ state.result.uploadPercentile }}%</text>
       </view>
-      <view class="ranking-comparison__metric">
-        <text class="ranking-comparison__muted">上传 {{ formatSpeed(record.uploadMbps, unit) }}</text>
-        <view v-if="state.status === 'ready'" class="ranking-comparison__percentile">
-          <text>超过</text><text class="ranking-comparison__number">{{ state.data.uploadPercentile }}%</text>
-        </view>
-      </view>
-    </view>
-    <view v-if="state.status === 'ready'" class="ranking-comparison__summary">
-      <text class="ranking-comparison__muted">{{ detail }}</text>
-      <text class="ranking-comparison__muted">近 7 天用户分享成绩，仅供参考。</text>
-      <text v-if="state.downloadTarget" class="ranking-comparison__target">
-        下个目标 · 下载超过 {{ state.downloadTarget }}% 的可比成绩
-      </text>
-    </view>
-    <view v-else-if="state.status === 'insufficient'" class="ranking-comparison__summary">
-      <text class="ranking-comparison__message">公开成绩样本不足</text>
-      <text class="ranking-comparison__muted">至少 20 条可比成绩后显示百分比</text>
-      <text class="ranking-comparison__muted">{{ detail }}</text>
-    </view>
-    <view v-else-if="state.status === 'failed'" class="ranking-comparison__summary">
-      <text class="ranking-comparison__message">对比暂不可用</text>
-      <view class="ranking-comparison__recovery">
-        <text class="ranking-comparison__muted">本次实测值仍可查看</text>
-        <button class="ranking-comparison__action ranking-comparison__action--retry" @tap="emit('retry')">重试对比</button>
+      <text class="ranking-comparison__muted">{{ detail }}，仅供参考。</text>
+      <text v-if="downloadTarget" class="ranking-comparison__muted">下个目标 · 下载超过 {{ downloadTarget }}% 的可比成绩</text>
+    </template>
+    <view v-if="confirming" class="ranking-comparison__confirmation">
+      <text>发送本次测速摘要？</text>
+      <text class="ranking-comparison__muted">将向成绩服务发送节点、测速口径、完成时间、上下行和延迟。若已私存，另发送仅用于从样本排除本轮的凭证。比较不会保存或公开你的成绩。</text>
+      <view class="ranking-comparison__line">
+        <button class="ranking-comparison__action" @tap="emit('dismiss')">取消</button>
+        <button class="ranking-comparison__action ranking-comparison__send" @tap="emit('send')">发送并比较</button>
       </view>
     </view>
-    <text v-else-if="state.status === 'idle' || state.status === 'loading'" class="ranking-comparison__status ranking-comparison__muted">
-      正在查询我的对比…
-    </text>
-    <view v-else-if="state.status === 'empty'" class="ranking-comparison__empty">
-      <view class="ranking-comparison__prompt">
-        <text>测一次，看看你的网速</text>
-        <text>超过多少公开成绩</text>
-      </view>
-      <button class="ranking-comparison__action ranking-comparison__action--primary" @tap="emit('measure')">去测速</button>
-    </view>
-    <view v-else class="ranking-comparison__status">
-      <text class="ranking-comparison__prompt">无法读取本机测速历史</text>
-      <button class="ranking-comparison__action" @tap="emit('retry')">重试对比</button>
+    <view v-else class="ranking-comparison__line">
+      <button v-if="state.canSend" class="ranking-comparison__action ranking-comparison__request" @tap="emit('request')">{{ requestLabel }}</button>
+      <button
+        v-else-if="state.status === 'no-record' || state.status === 'registration' || state.status === 'attribution'"
+        class="ranking-comparison__action ranking-measure" @tap="emit('measure')"
+      >
+        去测速
+      </button>
     </view>
   </view>
 </template>
 
 <style scoped>
-@import '../../styles/theme.wxss';
-
 .ranking-comparison {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   padding: 11px 15px;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 16px;
 }
 
-.ranking-comparison--empty {
-  padding-bottom: 24px;
-}
-
-.ranking-comparison__header {
+.ranking-comparison__line {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 8px;
+  gap: 4px 8px;
   align-items: center;
   justify-content: space-between;
 }
@@ -96,121 +100,33 @@ const detail = computed(() => 'data' in props.state
 .ranking-comparison__title {
   font-size: 17px;
   font-weight: 700;
-  line-height: 25px;
+}
+
+.ranking-comparison__reading {
+  font-size: 14px;
 }
 
 .ranking-comparison__muted {
   font-size: 12px;
   line-height: 17px;
   color: var(--ps-color-muted);
-  overflow-wrap: anywhere;
 }
 
-.ranking-comparison__readings {
+.ranking-comparison__confirmation {
   display: flex;
-  padding-top: 6px;
-  margin-top: 8px;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
   border-top: 1px solid var(--ps-color-line);
 }
 
-.ranking-comparison__metric {
-  box-sizing: border-box;
-  flex: 1 1 0;
-  min-width: 0;
-}
-
-.ranking-comparison__metric + .ranking-comparison__metric {
-  padding-left: 15px;
-  border-left: 1px solid var(--ps-color-line);
-}
-
-.ranking-comparison__percentile {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-  align-items: baseline;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.ranking-comparison__number {
-  font-size: 28px;
-  line-height: 32px;
-  color: var(--ps-color-accent);
-}
-
-.ranking-comparison__summary {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 8px;
-}
-
-.ranking-comparison__message {
-  font-size: 16px;
-  font-weight: 700;
-  line-height: 24px;
-}
-
-.ranking-comparison__target {
-  margin-top: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 18px;
-  color: var(--ps-color-accent);
-}
-
-.ranking-comparison__status {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  align-items: flex-start;
-  margin-top: 10px;
-}
-
-.ranking-comparison__empty,
-.ranking-comparison__recovery {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.ranking-comparison__empty {
-  margin-top: 3px;
-}
-
-.ranking-comparison__prompt {
-  font-size: 13px;
-  line-height: 19px;
-  color: var(--ps-color-muted);
-}
-
-.ranking-comparison__empty .ranking-comparison__prompt {
-  display: flex;
-  flex: 1 1 154px;
-  flex-direction: column;
-  min-width: 0;
-  line-height: 16px;
-}
-
 .ranking-comparison__action {
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: fit-content;
-  min-width: 100px;
-  max-width: 100%;
   min-height: 44px;
-  padding: 8px 12px;
+  padding: 6px 12px;
   margin: 0;
   font-size: 13px;
-  font-weight: 600;
-  line-height: 20px;
+  font-weight: 700;
   color: var(--ps-color-accent);
-  text-align: center;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;
@@ -220,19 +136,9 @@ const detail = computed(() => 'data' in props.state
   border: 0;
 }
 
-.ranking-comparison__action--primary {
-  flex: none;
-  min-width: 90px;
-  margin-left: auto;
-  font-size: 14px;
-  font-weight: 700;
+.ranking-comparison__send {
   color: var(--ps-color-on-primary);
   background: var(--ps-color-accent);
   border-color: var(--ps-color-accent);
-}
-
-.ranking-comparison__action--retry {
-  min-width: 84px;
-  margin-left: auto;
 }
 </style>

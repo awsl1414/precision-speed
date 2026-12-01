@@ -1,4 +1,6 @@
 /* eslint-disable test/no-import-node-test -- 与仓库现有 Node 测试入口一致。 */
+import type { TestContext } from 'node:test'
+import type { ReportingAuthorization, SaveBody, SaveOperation, ScopedResponse } from '../../src/features/result-reporting/contracts.ts'
 import type { SpeedTestDependencies } from '../../src/features/speed-test/contracts.ts'
 import type { V1MeasurementAdapter } from '../../src/features/speed-test/home/v1-round.ts'
 import type { CandidateResponse } from '../../src/platform/speed-test/candidate-source-v1.ts'
@@ -8,13 +10,15 @@ import { readFileSync } from 'node:fs'
 import process from 'node:process'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
+import { createLocalSpeedHistory, createSpeedHistory } from '../../src/features/history/index.ts'
 import { composeV1SpeedTest } from '../../src/platform/speed-test/home-v1.ts'
+import { wechatSpeedHistoryStorage } from '../../src/platform/wechat/speed-history-storage.ts'
 
 const fixturePath = process.env.PS_CANDIDATE_FIXTURE
 assert.ok(fixturePath, 'Set PS_CANDIDATE_FIXTURE to the reconciled fixture-v1.json path')
 const fixtureBytes = readFileSync(fixturePath)
 assert.equal(createHash('sha256').update(fixtureBytes).digest('hex'), '056e45b9bf21eeffe63edbfe812ce5893942850945821bc16d31ee3a29cc609b')
-const { clockMs, apps, candidate: { response, completion } } = JSON.parse(fixtureBytes.toString('utf8'))
+const { clockMs, apps, score, candidate: { response, completion } } = JSON.parse(fixtureBytes.toString('utf8'))
 const node = response.candidates[0]
 const origin = 'https://hub.example.invalid:443'
 const candidateUrl = `${origin}/api/v1/apps/${apps.a.key}/precision-speed/speed-tests/candidates`
@@ -37,7 +41,8 @@ function pending<T>() {
   }
 }
 
-function rig(input: { config?: string, trusted?: boolean, connection?: Connection, consent?: boolean, authorized?: boolean, known?: boolean } = {}) {
+type Inputs = Parameters<typeof composeV1SpeedTest>[0]
+function rig(input: { config?: string, trusted?: boolean, connection?: Connection, consent?: boolean, authorized?: boolean, known?: boolean, localHistory?: Inputs['localHistory'], reporting?: (now: () => number) => Inputs['reporting'] } = {}) {
   let now = 0
   let consent = input.consent ?? false
   let reads = 0
@@ -45,7 +50,7 @@ function rig(input: { config?: string, trusted?: boolean, connection?: Connectio
   const timers = new Map<symbol, { at: number, fire: () => void }>()
   const clock = {
     now: () => now,
-    calendarNow: () => clockMs + now,
+    calendarNow: () => clockMs + Math.floor(now),
     schedule(delay: number, fire: () => void) {
       const key = Symbol('timer')
       timers.set(key, { at: now + delay, fire })
@@ -96,10 +101,12 @@ function rig(input: { config?: string, trusted?: boolean, connection?: Connectio
       }
     },
   }
-  const { home, startRound } = composeV1SpeedTest({
+  const { home, startRound, reporting } = composeV1SpeedTest({
     origin: input.config ?? `${origin}/`,
     appKey: apps.a.key,
     idleClock: clock,
+    localHistory: input.localHistory,
+    reporting: input.reporting?.(clock.calendarNow),
     readIpHintConsent() {
       reads++
       return consent
@@ -138,6 +145,7 @@ function rig(input: { config?: string, trusted?: boolean, connection?: Connectio
   return {
     home,
     startRound,
+    reporting,
     requests,
     calls,
     advance,
@@ -233,6 +241,8 @@ test('N01/N05/N06: 已配置的匿名候选、原轮隐私快照、固定站点�
   assert.deepEqual(await round.completion, {
     ...r.calls[0].identity,
     nodeId: node.id,
+    nodeLabel: node.label,
+    networkType: 'wifi',
     completedAtMs: clockMs + 1628,
     latencyMs: 28,
     download: { bytes: 65536, elapsedMs: 1024, limited: false },
@@ -419,4 +429,286 @@ test('N05: 后台取消下载或下载结束同步中断时，禁止启动上传
     assert.equal(r.closes, 1)
     assert.equal(r.timers.size + r.watchers.size, 0)
   }
+})
+
+const historyKey = 'precision-speed:speed-history:v1'
+const legacy = { id: 'old-local', channelId: 'old-channel', completedAt: 42, networkType: 'wifi', downloadMbps: 1.7, uploadMbps: 0.9, latencyMs: 3 } as const
+
+function localStorage(t: TestContext) {
+  const data = new Map<string, unknown>([[historyKey, [legacy]]])
+  const writes: string[] = []
+  let failWrite = false
+  Object.defineProperty(globalThis, 'wx', { configurable: true, value: {
+    getStorageSync: (key: string) => structuredClone(data.get(key) ?? ''),
+    setStorageSync(key: string, value: unknown) {
+      writes.push(key)
+      if (failWrite) {
+        throw new Error('fixture: storage unavailable')
+      }
+      data.set(key, structuredClone(value))
+    },
+  } })
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'wx')
+  })
+  return { data, writes, fail: () => failWrite = true, local: createLocalSpeedHistory(wechatSpeedHistoryStorage) }
+}
+
+function appliedReceipt() {
+  return {
+    action: 'save',
+    key: score.roundId,
+    outcome: 'applied',
+    appliedAtMs: clockMs + 1628,
+    result: { resultId: score.actionKey, revision: 'fixture-private-v1', retainedUntilMs: clockMs + 100_000, comparisonKey: 'fixture-private-key' },
+  }
+}
+
+function reportRig() {
+  const policy = score.fixturePolicy
+  const original: ReportingAuthorization = {
+    scope: { deployment: 'test', apiTarget: origin, appId: apps.a.id, subjectKind: 'guest', subjectId: 'A', credentialInstance: {}, continuity: {} },
+    credentialExpiresAtMs: policy.policyEndsAtMs,
+    consent: { revision: score.save.consentRevision, noticeVersion: policy.noticeVersion, grantedAtMs: policy.grantedAtMs, expiresAtMs: policy.policyEndsAtMs },
+    policy: { noticeVersion: policy.noticeVersion, expiresAtMs: policy.policyEndsAtMs, maxSubmitAgeMs: policy.maxSubmitAgeMs, receiptWindowMs: policy.receiptTtlMs },
+  }
+  const writes: { id: string, body: SaveBody }[] = []
+  const reads: string[] = []
+  const reply = pending<ScopedResponse>()
+  const listeners = new Set<() => void>()
+  let auth: ReportingAuthorization | undefined = original
+  let method = true
+  let registered = true
+  let secure = true
+  let snapshots = 0
+  let lookedUp = 0
+  const accept = (operation: SaveOperation) => {
+    assert.ok(auth)
+    assert.equal(operation.authorizeSend(auth.scope), true)
+    assert.equal(operation.authorizeSend(auth.scope), false)
+  }
+  return {
+    original,
+    writes,
+    reads,
+    reply,
+    get snapshots() { return snapshots },
+    get lookedUp() { return lookedUp },
+    setAuth: (next?: ReportingAuthorization) => auth = next,
+    invalidate: () => listeners.forEach(listener => listener()),
+    noMethod: () => method = false,
+    noRegistration: () => registered = false,
+    noRandom: () => secure = false,
+    port(now: () => number): Inputs['reporting'] {
+      return {
+        appKey: apps.a.key,
+        appId: apps.a.id,
+        deployment: original.scope.deployment,
+        now,
+        readAuthorization() {
+          snapshots++
+          return auth
+        },
+        createSecureUuidV4() {
+          if (!secure) {
+            throw new Error('fixture: secure random unavailable')
+          }
+          return score.roundId
+        },
+        resolveApprovedMethod(scope, fact) {
+          lookedUp++
+          assert.equal(scope.subjectId, original.scope.subjectId)
+          assert.equal(fact.nodeId, node.id)
+          assert.equal(fact.measurementRound, 'hub-local-1')
+          assert.equal(fact.snapshotVersion, response.snapshotVersion)
+          assert.equal(fact.endpointFingerprint, completion.endpointFingerprint)
+          return method ? score.summary.methodId : undefined
+        },
+        readSaveRegistration: (_, nodeId, methodId) => registered && nodeId === node.id && methodId === score.summary.methodId ? policy : undefined,
+        subscribeInvalidation(invalidate) {
+          listeners.add(invalidate)
+          return () => {
+            listeners.delete(invalidate)
+          }
+        },
+        async save(operation, body) {
+          accept(operation)
+          writes.push({ id: operation.roundId, body })
+          return reply.result
+        },
+        async readSaveReceipt(operation) {
+          accept(operation)
+          reads.push(operation.roundId)
+          return { scope: operation.scope, status: 200, body: appliedReceipt() }
+        },
+      }
+    },
+  }
+}
+
+test('S01/S02/F08: 首页重复开始同一轮，本机先保存，原动作一次私存，丢回执只查原键', async (t) => {
+  const disk = localStorage(t)
+  const report = reportRig()
+  const r = rig({ connection: 'wifi', localHistory: disk.local, reporting: report.port })
+  assert.equal(report.snapshots, 0)
+  const first = r.home.start()
+  const reads = report.snapshots
+  assert.equal(r.home.start(), first)
+  assert.equal(report.snapshots, reads)
+  await setImmediate()
+  r.requests[0].task.done(json(response))
+  await setImmediate()
+  for (const [index, ms] of [11, 28.25, 34, 19].entries()) {
+    await control(r, index, ms)
+  }
+  await direction(r, 'download')
+  assert.deepEqual(disk.writes, [])
+  await direction(r, 'upload')
+  const outcome = await first
+  assert.equal(outcome?.status, 'succeeded')
+  assert.equal(outcome.localHistory?.kind, 'retained')
+  const id = outcome.localHistory.id
+  assert.match(id, /^local-v1-/)
+  assert.deepEqual(disk.writes, [historyKey])
+  assert.deepEqual(createLocalSpeedHistory(wechatSpeedHistoryStorage).list(), { status: 'ready', value: [{
+    id,
+    source: 'v1-local',
+    nodeId: node.id,
+    nodeLabel: node.label,
+    completedAt: clockMs + 1628,
+    networkType: 'wifi',
+    latencyMs: 28.25,
+    downloadMbps: 0.512,
+    uploadMbps: 1.024,
+  }, legacy] })
+  assert.equal(r.reporting.status(), 'sending')
+  assert.deepEqual(report.writes, [{ id: score.roundId, body: { consentRevision: score.save.consentRevision, summary: {
+    nodeId: node.id,
+    methodId: score.summary.methodId,
+    completedAtMs: clockMs + 1628,
+    latencyMs: 28,
+    downloadBps: 512_000,
+    uploadBps: 1_024_000,
+  } } }])
+  report.reply.done({ scope: report.original.scope, status: 503, body: null })
+  await setImmediate()
+  assert.equal(r.reporting.status(), 'pending')
+  assert.deepEqual(report.reads, [])
+  await Promise.all([r.reporting.checkReceipt(), r.reporting.checkReceipt()])
+  assert.equal(r.reporting.status(), 'confirmed')
+  assert.deepEqual(report.reads, [score.roundId])
+  assert.equal(disk.local.deleteLocalRecord(legacy.id), 'deleted')
+  assert.equal(r.home.getSnapshot().state.status, 'succeeded')
+  const sharedHistory = createSpeedHistory(wechatSpeedHistoryStorage, {
+    read: () => assert.fail('V1 本机记录不能查询旧排行'),
+    withDeletionStatus: () => assert.fail('删除 V1 本机记录不能核对旧排行'),
+  }, disk.local)
+  const stored = sharedHistory.getRecord(id)
+  assert.equal(stored.status, 'ready')
+  assert.ok(stored.value)
+  assert.deepEqual(await sharedHistory.getPublication(stored.value), { status: 'unassociated' })
+  assert.equal(await sharedHistory.deleteRecord(id, 'local'), 'deleted')
+  assert.equal(r.home.getSnapshot().state.status, 'idle')
+  assert.equal(report.writes.length, 1)
+})
+
+test('S01-C/S02-A/N05-E: 权限或登记缺失不阻止本机成绩，不完整或迟到不保存', async (t) => {
+  const disk = localStorage(t)
+  for (const mode of ['missing', 'late', 'withdraw-regrant', 'away-back', 'expired', 'method', 'registration', 'random', 'single', 'station', 'cancel'] as const) {
+    const report = reportRig()
+    if (mode === 'missing' || mode === 'late') {
+      report.setAuth()
+    }
+    if (mode === 'expired') {
+      report.setAuth({ ...report.original, credentialExpiresAtMs: clockMs + 100 })
+    }
+    if (mode === 'method') {
+      report.noMethod()
+    }
+    if (mode === 'registration') {
+      report.noRegistration()
+    }
+    if (mode === 'random') {
+      report.noRandom()
+    }
+    const r = rig({ connection: 'wifi', localHistory: disk.local, reporting: report.port })
+    const count = disk.writes.length
+    const round = await throughLatency(r)
+    if (mode === 'late') {
+      report.setAuth(report.original)
+    }
+    if (mode === 'withdraw-regrant' || mode === 'away-back') {
+      report.setAuth(mode === 'withdraw-regrant' ? undefined : { ...report.original, scope: { ...report.original.scope, subjectId: 'B' } })
+      report.invalidate()
+      report.setAuth(report.original)
+    }
+    await direction(r, 'download')
+    if (mode === 'cancel') {
+      r.home.cancel()
+    }
+    await direction(r, 'upload', mode === 'single' ? { validEnd: false } : mode === 'station' ? { endpointFingerprint: 'other-station' } : {})
+    const stopped = mode === 'single' || mode === 'station' || mode === 'cancel'
+    assert.equal((await round.result)?.status, stopped ? 'stopped' : 'succeeded', mode)
+    assert.equal(disk.writes.length, count + (stopped ? 0 : 1), mode)
+    assert.equal(r.reporting.status(), 'local-only', mode)
+    assert.deepEqual(report.writes, [], mode)
+    assert.deepEqual(report.reads, [], mode)
+  }
+})
+
+test('S02: 换号后拒收迟到回执且不查证；本机写失败不影响合格原轮私存', async (t) => {
+  const disk = localStorage(t)
+  disk.fail()
+  const report = reportRig()
+  const r = rig({ connection: 'wifi', localHistory: disk.local, reporting: report.port })
+  const round = await throughLatency(r)
+  await direction(r, 'download')
+  await direction(r, 'upload')
+  const outcome = await round.result
+  assert.equal(outcome?.status, 'succeeded')
+  assert.deepEqual(outcome.localHistory, { kind: 'not-retained' })
+  assert.deepEqual(disk.data.get(historyKey), [legacy])
+  assert.equal(report.writes.length, 1)
+  report.setAuth({ ...report.original, scope: { ...report.original.scope, subjectKind: 'member', subjectId: 'B' } })
+  report.invalidate()
+  report.reply.done({ scope: report.original.scope, status: 201, body: appliedReceipt() })
+  await setImmediate()
+  assert.equal(r.reporting.status(), 'local-only')
+  await r.reporting.checkReceipt()
+  assert.deepEqual(report.reads, [])
+  assert.equal(r.home.getSnapshot().state.status, 'succeeded')
+  assert.deepEqual(disk.writes, [historyKey])
+  assert.equal(r.requests.length, 1)
+})
+
+test('V1 重启同一时刻不覆盖记录；与旧格式共享最近 100 条，本机淘汰不派发删除通知', (t) => {
+  const disk = localStorage(t)
+  const original = Array.from({ length: 100 }, (_, i) => ({ ...legacy, id: `old-${i}`, completedAt: 1000 - i }))
+  disk.data.set(historyKey, original)
+  const fact = { source: 'v1-local', nodeId: node.id, nodeLabel: node.label, completedAt: 2000, networkType: 'wifi', latencyMs: 0.125, uploadMbps: 0.000123, downloadMbps: 0.42 } as const
+  const observed: string[] = []
+  disk.local.onDeleted(id => observed.push(id))
+  const first = disk.local.saveV1Completion(fact)
+  const restart = createLocalSpeedHistory(wechatSpeedHistoryStorage)
+  const second = restart.saveV1Completion(fact)
+  assert.ok(first && second && first.id !== second.id)
+  const current = restart.list()
+  assert.equal(current.status, 'ready')
+  assert.deepEqual(current.value, [{ ...fact, ...second }, { ...fact, ...first }, ...original.slice(0, 98)])
+  assert.deepEqual(observed, [])
+})
+
+test('可用测速端口但未装配私存权限时，首页仍把完整一轮写入共享微信历史', async (t) => {
+  const disk = localStorage(t)
+  const r = rig({ connection: 'wifi', localHistory: disk.local })
+  const round = await throughLatency(r)
+  await direction(r, 'download')
+  await direction(r, 'upload')
+  const outcome = await round.result
+  assert.equal(outcome?.status, 'succeeded')
+  assert.equal(outcome.localHistory?.kind, 'retained')
+  assert.equal(r.reporting.status(), 'local-only')
+  assert.deepEqual(disk.writes, [historyKey])
+  const local = createLocalSpeedHistory(wechatSpeedHistoryStorage)
+  assert.equal(local.getRecord(outcome.localHistory.id).status, 'ready')
 })

@@ -56,6 +56,21 @@ function fixture(onCall: (request: CloudRequestV1) => unknown = () => success(op
   return { host, hostStorage, inits, calls, cloud, client, connect, createClient, setTime }
 }
 
+test('共享块构造身份客户端不读取凭据，首次会话操作才恢复并查证', async () => {
+  const f = fixture(() => success(identity))
+  let reads = 0
+  const client = f.createClient({ ...f.cloud, readCredential: () => {
+    reads++
+    return savedCredential
+  } })
+  assert.equal(reads, 0)
+  assert.deepEqual(f.calls, [])
+  assert.equal((await client.refreshSession()).status, 'valid')
+  assert.equal(client.currentCredential()?.sessionToken, savedCredential.sessionToken)
+  assert.equal(reads, 1)
+  assert.deepEqual(f.calls.map(call => call.data.precisionBusinessRequest.op), ['identity.session'])
+})
+
 test('云端仅在明确启用且环境有效时初始化，并固定函数名和每次调用环境', async () => {
   const f = fixture()
   for (const cloud of [createWechatCloud(), createWechatCloud({ env: 'test' }, f.host), f.connect('  ')]) {

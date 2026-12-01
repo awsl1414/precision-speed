@@ -30,16 +30,21 @@ export interface V1DisplayResult extends SpeedTestMetrics {
 
 export interface V1Completion extends RoundIdentity {
   readonly nodeId: string
+  readonly nodeLabel: string
+  readonly networkType: SpeedTestNetworkType
   readonly completedAtMs: number
   readonly latencyMs: number
   readonly download: Readonly<{ bytes: number, elapsedMs: number, limited: boolean }>
   readonly upload: Readonly<{ bytes: number, elapsedMs: number, limited: boolean }>
 }
 
+type LocalHistory = { readonly kind: 'retained', readonly id: string } | { readonly kind: 'not-retained' }
+
 interface V1Succeeded {
   readonly status: 'succeeded'
   readonly roundId: string
   readonly result: V1DisplayResult
+  readonly localHistory?: LocalHistory
   readonly probeMs: number
   readonly controlKind: RoundCandidate['control']['kind']
   readonly budgetLimited: Readonly<Partial<Record<Direction, true>>>
@@ -57,6 +62,7 @@ interface Dependencies extends Pick<SpeedTestDependencies, 'readConnection' | 's
   readonly readIpHintConsent: () => boolean
   readonly readCandidates?: (input: ReadInput) => RoundOperation<CandidateRead>
   readonly adapterFor: (id: string) => V1MeasurementAdapter | undefined
+  readonly retainCompletion?: (completion: V1Completion) => { readonly id: string } | undefined
 }
 
 interface RoundHandle {
@@ -290,7 +296,19 @@ export function createV1RoundSession(deps: Dependencies) {
       stop(run, 'timing')
       return
     }
-    finish(run, { status: 'succeeded', roundId: run.id, probeMs: selected.elapsedMs, controlKind: candidate.control.kind, budgetLimited: run.limited, result: { latencyMs, downloadMbps, uploadMbps, completedAt: completedAtMs, networkType, nodeLabel: candidate.label } }, Object.freeze({ ...identity, nodeId: candidate.id, latencyMs, completedAtMs, download: Object.freeze(measured.download), upload: Object.freeze(measured.upload) }))
+    const completion = Object.freeze({ ...identity, nodeId: candidate.id, nodeLabel: candidate.label, networkType, latencyMs, completedAtMs, download: Object.freeze(measured.download), upload: Object.freeze(measured.upload) })
+    let localHistory: LocalHistory | undefined
+    if (deps.retainCompletion) {
+      let record: { readonly id: string } | undefined
+      try {
+        record = deps.retainCompletion(completion)
+      }
+      catch {
+        // 本机写入失败不能覆盖测量成功，也不应触发重新测量。
+      }
+      localHistory = record ? { kind: 'retained', id: record.id } : { kind: 'not-retained' }
+    }
+    finish(run, { status: 'succeeded', roundId: run.id, probeMs: selected.elapsedMs, controlKind: candidate.control.kind, budgetLimited: run.limited, result: { latencyMs, downloadMbps, uploadMbps, completedAt: completedAtMs, networkType, nodeLabel: candidate.label }, ...(localHistory ? { localHistory } : {}) }, completion)
   }
 
   async function execute(run: Run, useIpHint: boolean) {
@@ -341,6 +359,12 @@ export function createV1RoundSession(deps: Dependencies) {
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
+      }
+    },
+    canStart: () => foreground && !active && !releasing,
+    forgetLocalResult(id: string) {
+      if (state.status === 'succeeded' && state.localHistory?.kind === 'retained' && state.localHistory.id === id) {
+        publish({ status: 'idle' })
       }
     },
     startRound(): RoundHandle | undefined {

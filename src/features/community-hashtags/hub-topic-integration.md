@@ -12,20 +12,22 @@
 
 ## 验证与剩余工作
 
+B2 合成测试位于 `tests/community-hashtags/`，不属于 `src/` 下的小程序应用编译范围。`pnpm typecheck` 检查小程序；在仓库根目录另运行以下两条命令，分别执行 Node 测试并用项目的 TypeScript 和 `@types/node` 做严格检查。
+
 ```sh
 sandbox-exec -p '(version 1) (allow default) (deny network*)' node --test \
-  src/features/community-hashtags/hub-topic-client.test.ts \
+  tests/community-hashtags/hub-topic-client.test.ts \
   tests/community-hub-r7/client.test.ts tests/hub-session/session.test.ts \
   tests/community-hashtags/topic-name.test.ts
 
-tsc --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --noUnusedLocals --noUnusedParameters \
+pnpm exec tsc --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --noUnusedLocals --noUnusedParameters \
   --target ES2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --lib ES2022 \
-  --types node --typeRoots "$HOME/.pi/agent/install/releases/1.7.0/node_modules/@types" \
-  src/features/community-hashtags/hub-topic-client.test.ts \
+  --types node \
+  tests/community-hashtags/hub-topic-client.test.ts \
   tests/community-hub-r7/client.test.ts tests/hub-session/session.test.ts \
   tests/community-hashtags/topic-name.test.ts
 ```
 
-Node 26.13.1、TypeScript 7.0.2：禁网定向 51/51（B2 16、R7 13、B6 18、Unicode 4），严格类型检查通过。组合用例由真实 B6 持有方和 R7/B2 客户端共享合成宿主，覆盖原任务归因、同代取消、视图和游标清理、换号及取消后迟到、匿名搜索隔离。未运行真实 HTTP、微信宿主、构建或双仓联调；本候选未接旧云或正式页面，现有流量不变。
+Node 26.13.1、TypeScript 6.0.3：禁网定向 51/51（B2 16、R7 13、B6 18、Unicode 4），严格类型检查通过。组合用例由真实 B6 持有方和 R7/B2 客户端共享合成宿主，覆盖原任务归因、同代取消、视图和游标清理、换号及取消后迟到、匿名搜索隔离。禁网微信构建通过，产物未包含 B2 测试；未运行真实 HTTP、微信宿主或双仓联调。本候选未接旧云或正式页面，现有流量不变。
 
 启用前仍需共享宿主接线：独立零凭据 GET（无 Cookie、Authorization 或环境凭据），以及同一 B6 持有方的当前代、同代原子发送、失效通知和原生任务取消。两端口都须验证同源 HTTPS、零重定向/缓存/隐式重发、有限超时、严格 JSON（解码前拒绝重复键）、单值合同头和无敏感日志。正式 B2 的接收范围、已登记应用与实际页面/微信验收不由替身代签；未验之前保持未装配，不以本交付勾选 OpenSpec 或确认整包退云。
