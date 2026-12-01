@@ -3,8 +3,8 @@ import type { CloudIssueV1 } from '../../../shared/cloud/index.ts'
 import type { DraftTopic, DraftTopics, TopicSubmission } from '../community-hashtags/draft-topics.ts'
 import type { CommunityBoundDraftImage, CommunityMediaDraft } from '../community-media/index.ts'
 import type { TextPostDraft } from '../community/text-draft.ts'
-import type { createCommunityWriter, PostSubmissionInput } from '../community/write.ts'
-import type { createIdentityClient } from '../identity/index.ts'
+import type { CommunityConfirmationFactory, PostSubmissionInput } from '../community/write.ts'
+import type { IdentitySurface } from '../identity/contracts.ts'
 import type { createCommunityAuthorClient } from './client.ts'
 import type { DraftScoreAttachment } from './score-attachment.ts'
 import { validateTopicName } from '../../../shared/community/topic-name.ts'
@@ -72,8 +72,8 @@ export function describeDraftTopicIssue(draft: AuthorDraft, topic: DraftTopic): 
   }
 }
 
-type Identity = ReturnType<typeof createIdentityClient>
-type Confirmation = ReturnType<ReturnType<typeof createCommunityWriter>>
+type Identity = IdentitySurface
+type Confirmation = ReturnType<CommunityConfirmationFactory>
 
 const accountMessage = '请使用最初提交此草稿的微信账号。草稿已保留。'
 const unknownMessage = '暂时无法确认提交结果。草稿已保留，请再次确认以查询状态。'
@@ -85,6 +85,12 @@ export function createAuthorDraft(draftId = newCommunityId(), createImages?: Cre
 }
 
 export function authorAccount(identity: Identity): string | undefined {
+  // 草稿归属需要稳定主体：Hub 用 UUID，昵称会变，不能作为长期归属依据。
+  // 旧云没有独立主体标识，只能沿用昵称。
+  const account = identity.currentAccount?.()
+  if (account) {
+    return account
+  }
   const session = identity.currentSession()
   return session.status === 'valid' ? session.identity.nickname : undefined
 }

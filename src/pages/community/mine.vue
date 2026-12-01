@@ -8,7 +8,8 @@ import AuthorDeleteAction from '../../features/community-author/AuthorDeleteActi
 import { describeAuthorReadError } from '../../features/community-author/client'
 import { authorStateLabels } from '../../features/community-author/contracts'
 import { authorAccount, canContinueAuthorPost } from '../../features/community-author/draft'
-import { authorDrafts, communityAuthor } from '../../features/community-author/runtime'
+import { authorDrafts } from '../../features/community-author/runtime'
+import { communitySources } from '../../features/community-author/sources'
 import CommunityPostCover from '../../features/community-media/CommunityPostCover.vue'
 import CommunityPostImages from '../../features/community-media/CommunityPostImages.vue'
 import { useCommunityImageGroup } from '../../features/community-media/read-runtime'
@@ -17,13 +18,12 @@ import { categoryLabels, CommunityReadError, formatCommunityTime } from '../../f
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
 import { formatLatency, formatSpeed } from '../../features/speed-units/index'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
 import { goBack, openPage, selectTab } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
 definePageJson({ navigationBarTitleText: '我的发帖', disableScroll: true })
 
-const { identity } = cloudRuntime
+const { identity } = communitySources
 const images = useCommunityImageGroup()
 const { tiles } = images
 const layout = ref(readWindowLayout())
@@ -86,10 +86,11 @@ async function load() {
   const postId = target.value
   if (postId) {
     try {
-      const post = await communityAuthor.myPost(postId, sessionToken)
+      const post = await communitySources.author.myPost(postId, sessionToken)
       if (isCurrent()) {
         detail.value = post
-        if (post.state !== 'takenDown') {
+        // Hub 模式无图片能力；不把 Hub 身份句柄交给旧云图读取，避免发出旧媒体请求。
+        if (!communitySources.hub && post.state !== 'takenDown') {
           images.setSource({ postId, revision: post.revision, imageIds: post.imageIds, scope: { view: 'mine', sessionToken } })
         }
         mayContinue.value = canContinueAuthorPost(post, authorDrafts.forPost(authorAccount(identity), postId, post.revision, sessionToken))
@@ -105,7 +106,7 @@ async function load() {
     return
   }
   pager = createCommunityPager(
-    cursor => communityAuthor.mine({ cursor }, sessionToken),
+    cursor => communitySources.author.mine({ cursor }, sessionToken),
     post => post.postId,
     (state, error) => {
       if (isCurrent()) {

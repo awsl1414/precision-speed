@@ -47,3 +47,22 @@ export type EnsureSessionResult
   = | { status: 'ready', credential: IdentityCredential }
     | { status: 'confirm-again' | 'cancelled' | 'busy' }
     | { status: 'failed', error: IdentityFailure }
+
+/**
+ * 页面与社区模块消费的身份面。旧云 `createIdentityClient` 与 Hub 身份投影都必须
+ * 满足这里的方法，页面才能不感知底层是 CloudBase 还是 Hub 会话。
+ * `currentAccount` 是可选的主体标识：Hub 用 UUID，旧云没有稳定主体，只能回退昵称。
+ */
+export interface IdentitySurface {
+  readonly ensureSession: (action: IdentityAction) => Promise<EnsureSessionResult>
+  readonly currentSession: () => IdentityState
+  readonly currentCredential: () => IdentityCredential | null
+  readonly currentAccount?: () => string | undefined
+  readonly refreshSession: () => Promise<IdentityState>
+  readonly invalidateSession: (sessionToken: string) => void
+  readonly getSnapshot: () => IdentitySnapshot
+  readonly subscribe: (listener: (snapshot: IdentitySnapshot) => void) => () => void
+  /** 用户明确发起登录；只恢复确认界面，不自动重放业务动作。 */
+  readonly login: () => Promise<void>
+  readonly cancelLogin: () => void
+}

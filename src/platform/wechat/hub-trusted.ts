@@ -12,6 +12,7 @@ import type { HubResultsRequest, HubScopedResultsBinding } from '../hub/results-
 import type { HubHttpRequest, HubHttpResponse, HubSessionHost, HubTask } from '../hub/transport.ts'
 import type { WechatRequest } from './request.ts'
 import { bindCommunityTopics } from '../../features/community-hashtags/public-runtime.ts'
+import { createHubR7Community } from '../../features/community/hub-r7-client.ts'
 import { bindHubHistoryResults } from '../../features/history/hub-results-runtime.ts'
 import { createHubSessionClient } from '../hub/index.ts'
 import { appBase } from '../hub/transport.ts'
@@ -46,9 +47,20 @@ export interface RankingTrustedPorts {
   }
 }
 
+export interface HubCommunityAssembly {
+  /** 只消费 B6 同代出口的 R7 客户端；无会话时各操作自行返回不可用。 */
+  readonly client: ReturnType<typeof createHubR7Community>
+  /** 写动作键来自宿主安全随机源；池空时返回 undefined，业务层据此拒绝写入。 */
+  readonly createActionKey: () => string | undefined
+  /** 登录只经这里显式发起，页面不持有凭据。 */
+  readonly login: ReturnType<typeof createHubSessionClient>
+}
+
 export interface HubTrustedAssembly {
   readonly session: ReturnType<typeof createHubSessionClient>
   readonly ranking: RankingTrustedPorts
+  /** 社区文字与作者 R7 消费层；页面只经它读写，不直接接触会话端口。 */
+  readonly community: HubCommunityAssembly
   /** 绑定历史页消费的本人成绩单例；返回值用于撤下。 */
   readonly bindResults: () => () => void
   /** 绑定话题页消费的读取单例；返回值用于撤下。 */
@@ -211,13 +223,54 @@ function toHubResultsRequest(input: OwnResultsRequest): HubResultsRequest {
  * 把内核的成员快照投影成本人成绩作用域。凭证实例按“代次 + 主体”复用同一引用，
  * 使同代请求通过引用校验；换号、退出或过期后新代次自然得到新引用。
  */
+/**
+ * 动作键必须来自宿主安全随机源。`createActionKey` 是同步接口，因此预先填池；
+ * 池空时返回 undefined，让业务层显式拒绝写入，绝不退回伪随机。
+ */
+function createActionKeyPool(random: (length: number) => Promise<Uint8Array>) {
+  const pool: string[] = []
+  let refilling = false
+  function refill() {
+    if (refilling) {
+      return
+    }
+    refilling = true
+    void random(16 * 4).then((bytes) => {
+      for (let offset = 0; offset + 16 <= bytes.length; offset += 16) {
+        pool.push(formatUuidV4(bytes.slice(offset, offset + 16)))
+      }
+    }).catch(() => {
+      // 随机源不可用时保持空池：写动作会显式不可用。
+    }).finally(() => {
+      refilling = false
+    })
+  }
+  refill()
+
+  return function createActionKey(): string | undefined {
+    if (!pool.length) {
+      refill()
+      return
+    }
+    const key = pool.shift()
+    if (pool.length < 2) {
+      refill()
+    }
+    return key
+  }
+}
+
+/**
+ * 把内核的成员快照投影成本人成绩作用域。凭证实例按“代次 + 主体”复用同一引用，
+ * 使同代请求通过引用校验；换号、退出或过期后新代次自然得到新引用。
+ */
 function createResultsSession(config: {
   readonly client: ReturnType<typeof createHubSessionClient>
   readonly appId: string
   readonly environment: string
-  readonly random: (length: number) => Promise<Uint8Array>
-}): { readonly session: OwnResultsSessionPort, readonly createActionKey: () => string | undefined } {
-  const { client, appId, environment, random } = config
+  readonly createActionKey: () => string | undefined
+}): OwnResultsSessionPort {
+  const { client, appId, environment } = config
   const continuity = Object.freeze({})
   const references = new Map<string, ScopeReferences>()
 
@@ -254,7 +307,7 @@ function createResultsSession(config: {
     })
   }
 
-  const session: OwnResultsSessionPort = {
+  return {
     current: scopeNow,
     onChange(listener) {
       const results = client.results
@@ -270,52 +323,72 @@ function createResultsSession(config: {
       return results.requestOnce(snapshot, toHubResultsRequest(request))
     },
   }
-
-  // 动作键必须来自宿主安全随机源。`createActionKey` 是同步接口，因此预先填池；
-  // 池空时返回 undefined，让业务层显式拒绝写入，绝不退回伪随机。
-  const pool: string[] = []
-  let refilling = false
-  function refill() {
-    if (refilling) {
-      return
-    }
-    refilling = true
-    void random(16 * 4).then((bytes) => {
-      for (let offset = 0; offset + 16 <= bytes.length; offset += 16) {
-        pool.push(formatUuidV4(bytes.slice(offset, offset + 16)))
-      }
-    }).catch(() => {
-      // 随机源不可用时保持空池：写动作会显式不可用。
-    }).finally(() => {
-      refilling = false
-    })
-  }
-  refill()
-
-  return {
-    session,
-    createActionKey() {
-      if (!pool.length) {
-        refill()
-        return
-      }
-      const key = pool.shift()
-      if (pool.length < 2) {
-        refill()
-      }
-      return key
-    },
-  }
 }
 
-/** 社区 R7 首发只开放游客可读的话题帖子；文字读写接管需要页面重写，不在此扩大范围。 */
+/**
+ * 社区文字／作者的读取和写入都经 R7 客户端，B6 出口只在这里交给组合层。
+ * 读与写能力按同一可信装配开放。缺 B6 出口时仍返回一个全操作不可用的客户端，
+ * 让页面显式闭锁，而不是回落到旧云或把空结果当成正常。
+ */
+function createCommunityAgent(config: {
+  readonly client: ReturnType<typeof createHubSessionClient>
+  readonly origin: string
+  readonly app: string
+  readonly environment: string
+  readonly createActionKey: () => string | undefined
+}): HubCommunityAssembly {
+  const port = config.client.community
+  const client = createHubR7Community({
+    origin: config.origin,
+    app: config.app,
+    environment: config.environment,
+    ...(port ? { session: port } : {}),
+    capabilities: () => (port ? { read: true, write: true } : { read: false, write: false }),
+  })
+  return { client, createActionKey: config.createActionKey, login: config.client }
+}
+
+/**
+ * 社区 R7 覆盖文字、作者与本人读写 12 个 method/path。话题、媒体、附件、举报和维护
+ * 不在 R7 内，这里不得为它们开放路径；扩展前先补 Hub 合同与对应的页面迁移。
+ */
 function createCommunityAccess(): HubCommunityBinding['access'] {
-  return ({ method, path, query }) => {
-    if (method !== 'GET' || !/^\/topics\/[^/]+\/posts$/.test(path)) {
+  const page = (query: string, keys: readonly string[]) => {
+    const supplied = query ? query.split('&').map(pair => pair.split('=')[0]) : []
+    return supplied.every(key => keys.includes(key))
+  }
+  const body = (value: HubHttpRequest['body'], keys: readonly string[]) => {
+    if (!value || typeof value !== 'object') {
+      return false
+    }
+    return Object.keys(value).every(key => keys.includes(key))
+  }
+  return ({ method, path, query, body: payload }) => {
+    if (method === 'GET') {
+      if ((path === '/posts' && page(query, ['limit', 'cursor', 'category']))
+        || (/^\/posts\/[^/]+$/.test(path) && !query)
+        || (/^\/posts\/[^/]+\/replies$/.test(path) && page(query, ['limit', 'cursor']))) {
+        return 'public'
+      }
+      if ((path === '/me/posts' && page(query, ['limit', 'cursor']))
+        || (/^\/me\/(?:posts\/[^/]+|drafts\/[^/]+\/submission|context)$/.test(path) && !query)) {
+        return 'member'
+      }
       return
     }
-    const keys = query ? query.split('&').map(pair => pair.split('=')[0]) : []
-    return keys.every(key => key === 'limit' || key === 'cursor') ? 'public' : undefined
+    if (method === 'POST' && !query) {
+      if ((path === '/posts' && body(payload, ['draftId', 'category', 'title', 'body']))
+        || (/^\/posts\/[^/]+\/submissions$/.test(path) && body(payload, ['mode', 'expectedRevision', 'category', 'title', 'body']))
+        || (/^\/posts\/[^/]+\/replies$/.test(path) && body(payload, ['body']))) {
+        return 'member'
+      }
+      return
+    }
+    if (method === 'DELETE'
+      && ((/^\/posts\/[^/]+$/.test(path) && /^expectedRevision=[1-9]\d*(?:&unpublishedOnly=true)?$/.test(query))
+        || (/^\/replies\/[^/]+$/.test(path) && !query))) {
+      return 'member'
+    }
   }
 }
 
@@ -436,11 +509,20 @@ export function createHubTrustedAssembly(
     resultsBinding(),
   )
 
+  const createActionKey = createActionKeyPool(random)
+  const communityAgent = createCommunityAgent({
+    client,
+    origin: config.origin as string,
+    app: config.app as string,
+    environment,
+    createActionKey,
+  })
+
   function bindResults() {
     if (!client.results) {
       return () => {}
     }
-    const { session, createActionKey } = createResultsSession({ client, appId, environment, random })
+    const session = createResultsSession({ client, appId, environment, createActionKey })
     const options: HubHistoryResultsBinding = {
       origin: config.origin,
       app: config.app,
@@ -493,6 +575,7 @@ export function createHubTrustedAssembly(
 
   return {
     session: client,
+    community: communityAgent,
     ranking: {
       maxClockSkewMs: skew,
       board: createBoardTransport(request),

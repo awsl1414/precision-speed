@@ -13,10 +13,11 @@ import AuthorDeleteAction from '../../features/community-author/AuthorDeleteActi
 import { describeAuthorReadError } from '../../features/community-author/client'
 import { authorStateLabels, isReviewFailure } from '../../features/community-author/contracts'
 import { authorAccount, canContinueAuthorPost, createAuthorDraft, createAuthorDraftSubmission, describeDraftTopicIssue, prepareAuthorDraft, restoreAuthorRevision } from '../../features/community-author/draft'
-import { authorDrafts, communityAuthor } from '../../features/community-author/runtime'
+import { authorDrafts } from '../../features/community-author/runtime'
 import { listScoreAttachments, presentConfirmedScoreAttachment, presentScoreAttachment } from '../../features/community-author/score-attachment'
 import ScoreAttachmentCard from '../../features/community-author/ScoreAttachmentCard.vue'
 import ScoreAttachmentPicker from '../../features/community-author/ScoreAttachmentPicker.vue'
+import { communitySources } from '../../features/community-author/sources'
 import { createComposeBodyInput } from '../../features/community-hashtags/compose-body'
 import ComposeTopicPicker from '../../features/community-hashtags/ComposeTopicPicker.vue'
 import { addDraftTopic, maxDraftTopics, prefillDraftTopic, removeDraftTopic, setPrimaryDraftTopic } from '../../features/community-hashtags/index'
@@ -28,12 +29,10 @@ import ComposeImages from '../../features/community-media/ComposeImages.vue'
 import { useCommunityImageGroup } from '../../features/community-media/read-runtime'
 import { categoryLabels } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
-import { createCommunityConfirmation } from '../../features/community/runtime'
 import { countCommunityText, textLimits } from '../../features/community/text-draft'
 import { speedHistory, speedUnitPreference } from '../../features/history/runtime'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
 import { rankingScoreCatalog } from '../../features/ranking/ranking-services'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
 import { goBack, openPage, selectTab, syncTabBar } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
@@ -42,8 +41,9 @@ definePageJson({ navigationBarTitleText: '发布帖子', disableScroll: true })
 const categories = Object.keys(categoryLabels) as CommunityCategory[]
 const layout = ref(readWindowLayout())
 const sheetTopInset = computed(() => layout.value.statusBarHeight + layout.value.navigationBarHeight)
-const { identity } = cloudRuntime
-const current = ref(createAuthorDraft(undefined, createComposeImages))
+const { identity } = communitySources
+// Hub 模式不含图片上传；不构造旧云媒体草稿，避免入口隐藏后仍有旧云副作用。
+const current = ref(createAuthorDraft(undefined, communitySources.hub ? undefined : createComposeImages))
 const draft = computed(() => current.value.text)
 function textLimitLabel(value: string, limit: number) {
   const count = countCommunityText(value.trim())
@@ -197,11 +197,11 @@ const viewer = bindCommunityOwnership(identity, (token) => {
   imageSnapshot.value = current.value.images?.getSnapshot()
 })
 
-const confirmation = createCommunityConfirmation((state) => {
+const confirmation = communitySources.confirmations((state) => {
   prompt.value = state.prompt
   syncTabBar(confirmationOpen.value)
 })
-const submission = createAuthorDraftSubmission({ identity, author: communityAuthor, confirmation, retain: authorDrafts.retain })
+const submission = createAuthorDraftSubmission({ identity, author: communitySources.author, confirmation, retain: authorDrafts.retain })
 
 function bindImages() {
   unsubscribeImages?.()
@@ -241,7 +241,7 @@ async function loadRevision(owner: string | undefined, token: string | undefined
       return
     }
     const { postId, revision } = expected
-    const post = await communityAuthor.myPost(postId, token)
+    const post = await communitySources.author.myPost(postId, token)
     if (unloaded) {
       return
     }
@@ -255,7 +255,7 @@ async function loadRevision(owner: string | undefined, token: string | undefined
     }
     let legacy = authorDrafts.forPost(owner, postId, revision, token)
     if (legacy && !post.revisionDraft) {
-      const { post: currentPost } = await communityAuthor.draftStatus(legacy.draftId, token)
+      const { post: currentPost } = await communitySources.author.draftStatus(legacy.draftId, token)
       if (currentPost?.postId !== postId || currentPost.revision !== revision || currentPost.state !== post.state) {
         legacy = undefined
       }
@@ -267,7 +267,7 @@ async function loadRevision(owner: string | undefined, token: string | undefined
       continuationMessage.value = '请使用原微信账号重新登录。'
       return
     }
-    const saved = canContinueAuthorPost(post, legacy) && restoreAuthorRevision(post, owner, token, createComposeImages, legacy)
+    const saved = canContinueAuthorPost(post, legacy) && restoreAuthorRevision(post, owner, token, communitySources.hub ? undefined : createComposeImages, legacy)
     if (!saved) {
       continuationMessage.value = '暂时无法恢复原草稿，请稍后重试。'
       return
@@ -312,7 +312,8 @@ async function resume() {
 }
 
 async function prefill() {
-  if (!prefillTopicId || prefillPending.value) {
+  // 话题不在 R7 内；Hub 模式不预填，避免把无法提交的话题带进纯文字草稿。
+  if (communitySources.hub || !prefillTopicId || prefillPending.value) {
     return
   }
   if (topicsFull.value) {
@@ -927,7 +928,7 @@ async function back() {
         />
         <text class="compose-form__hint compose-form__limit">{{ bodyLimitLabel }}</text>
 
-        <view class="compose-topics">
+        <view v-if="!communitySources.hub" class="compose-topics">
           <view class="compose-topics__header">
             <text class="compose-form__label">话题</text>
             <text class="compose-topics__count">{{ topicCountLabel }}</text>
@@ -966,7 +967,7 @@ async function back() {
           </view>
         </view>
 
-        <view v-if="imageSnapshot" id="compose-image-section">
+        <view v-if="!communitySources.hub && imageSnapshot" id="compose-image-section">
           <ComposeImages
             :snapshot="imageSnapshot"
             :disabled="formLocked"
@@ -978,7 +979,7 @@ async function back() {
           />
           <text v-if="failedImages" class="compose-images-retained">草稿已保留。</text>
         </view>
-        <view id="compose-score-section" class="compose-score">
+        <view v-if="!communitySources.hub" id="compose-score-section" class="compose-score">
           <button v-if="!hasConfirmedAttachment" class="compose-score__entry" :disabled="formLocked" @tap="openScoreAttachment">
             <text>{{ selectedScore ? '测速附件' : '添加测速记录' }}</text>
             <text class="compose-score__entry-hint">{{ selectedScore ? '查看' : '选填' }} ›</text>

@@ -3,7 +3,7 @@ import type { EnsureSessionResult, IdentityAction, IdentityCredential, IdentityF
 
 export type { EnsureSessionResult, IdentityAction, IdentityCredential, IdentityFailure, IdentityPort, IdentityPrompt, IdentitySnapshot, IdentityState } from './contracts.ts'
 
-const descriptions: Record<IdentityAction, string> = {
+export const identityDescriptions: Record<IdentityAction, string> = {
   'publish-score': '登录后可以公开这条成绩，并管理自己发布的记录。',
   'withdraw-score': '请重新登录以确认这条成绩属于你。操作页面会保留。',
   'withdraw-ranking-score': '请重新登录后撤回自己的公开成绩。',
@@ -186,7 +186,7 @@ export function createIdentityClient(port: IdentityPort, now: () => number = Dat
     if (pending) {
       return Promise.resolve({ status: 'busy' })
     }
-    const description = descriptions[action] + (action === 'publish-score' && options.resultSaved ? '本次结果已保存。' : '')
+    const description = identityDescriptions[action] + (action === 'publish-score' && options.resultSaved ? '本次结果已保存。' : '')
     return new Promise((resolve) => {
       const confirmation = { action, description, resolve }
       pending = confirmation

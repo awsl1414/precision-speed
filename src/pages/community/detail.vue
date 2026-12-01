@@ -11,6 +11,7 @@ import { getAdvertisingPlacement } from '../../features/advertising/index'
 import { withInlineAdAnchor } from '../../features/advertising/ui/inline-ad-list'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
+import { communitySources } from '../../features/community-author/sources'
 import CommunityTopicTags from '../../features/community-hashtags/CommunityTopicTags.vue'
 import { openCommunityTopic } from '../../features/community-hashtags/public-runtime'
 import CommunityPostImages from '../../features/community-media/CommunityPostImages.vue'
@@ -21,12 +22,10 @@ import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
 import PublicScoreAttachment from '../../features/community/PublicScoreAttachment.vue'
 import { removePublicPost, useRemovedPublicPosts } from '../../features/community/remove-public-post'
-import { community, createCommunityConfirmation } from '../../features/community/runtime'
 import { textLimits, validateReplyDraft } from '../../features/community/text-draft'
 import { communityCommand } from '../../features/community/write'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
 import ReportPrompt from '../../features/moderation/ReportPrompt.vue'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
 import { goBack, selectTab, syncTabBar, tabPaths } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
@@ -36,7 +35,7 @@ type Deletion
   = { kind: 'post', key: string, command: ReturnType<typeof communityCommand<'community.deletePost'>> }
     | { kind: 'reply', key: string, command: ReturnType<typeof communityCommand<'community.deleteReply'>> }
 
-const { identity } = cloudRuntime
+const { identity } = communitySources
 const images = useCommunityImageGroup()
 const { tiles } = images
 const removed = useRemovedPublicPosts()
@@ -101,6 +100,13 @@ const contentActionReply = computed(() => {
 const contentActionDelete = computed(() => contentActionTarget.value?.targetType === 'post'
   ? canDeletePost.value
   : ownershipAvailable.value && contentActionReply.value?.mine === true)
+// 举报不在 R7 内；Hub 模式下 ⋯ 只对本人可删内容展示，避免打开无法完成的举报流程。
+function canActOnPost() {
+  return !communitySources.hub || canDeletePost.value
+}
+function canActOnReply(reply: ReplyItem) {
+  return !communitySources.hub || (ownershipAvailable.value && reply.mine === true)
+}
 const contentActionName = computed(() => contentActionTarget.value?.targetType === 'reply' ? '回复' : '帖子')
 const contentStyle = computed(() => ({ paddingBottom: `${24 + (postStatus.value === 'ready' ? 0 : layout.value.bottomInset)}px` }))
 const deleteTitle = computed(() => deleteKind.value === 'post' ? '删除帖子' : '删除回复')
@@ -117,7 +123,7 @@ let replyCommand: ReturnType<typeof communityCommand<'community.createReply'>> |
 let deletion: Deletion | undefined
 const pendingDeletions = new Map<string, Deletion>()
 
-const confirmation = createCommunityConfirmation((state) => {
+const confirmation = communitySources.confirmations((state) => {
   busy.value = state.busy
   prompt.value = state.prompt
   syncTabBar(replyOpen.value || !!deleteKind.value)
@@ -164,7 +170,7 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
     ownershipAvailable.value = false
   }
   try {
-    const detail = await community.post({ postId }, sessionToken)
+    const detail = await communitySources.reads.post({ postId }, sessionToken)
     if (unloaded || version !== readVersion) {
       return
     }
@@ -173,17 +179,20 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
       return
     }
     post.value = detail
-    images.setSource({
-      postId,
-      revision: detail.revision,
-      imageIds: detail.imageIds,
-      scope: detail.mine && ownScope ? { view: 'mine', sessionToken } : { view: 'public' },
-    })
+    // Hub 模式无图片能力：R7 投影为空图片集，不把 Hub 句柄交给旧云图读取。
+    if (!communitySources.hub) {
+      images.setSource({
+        postId,
+        revision: detail.revision,
+        imageIds: detail.imageIds,
+        scope: detail.mine && ownScope ? { view: 'mine', sessionToken } : { view: 'public' },
+      })
+    }
     postStatus.value = 'ready'
     ownershipAvailable.value = ownScope
 
     pager = createCommunityPager(
-      cursor => community.replies({ postId, cursor }, sessionToken),
+      cursor => communitySources.reads.replies({ postId, cursor }, sessionToken),
       item => item.replyId,
       (state, error) => {
         if (isMissingPost(error)) {
@@ -544,7 +553,7 @@ async function openTopic(topicId: string) {
             <text class="community-detail__title">{{ post.title }}</text>
             <view class="community-detail__byline">
               <text class="community-detail__meta">{{ post.nickname }} · <text v-if="canDeletePost">我发布的 · </text>{{ formatCommunityTime(post.publishedAtMs) }}</text>
-              <button class="community-detail__more" aria-label="帖子操作" @tap="openContentActions('post', post.postId)">⋯</button>
+              <button v-if="canActOnPost()" class="community-detail__more" aria-label="帖子操作" @tap="openContentActions('post', post.postId)">⋯</button>
             </view>
           </view>
           <text class="community-detail__body">{{ post.body }}</text>
@@ -576,6 +585,7 @@ async function openTopic(topicId: string) {
             <view class="community-detail__byline">
               <text class="community-detail__meta">{{ ownershipAvailable && reply.mine ? '我' : reply.nickname }} · {{ formatCommunityTime(reply.publishedAtMs) }}</text>
               <button
+                v-if="canActOnReply(reply)"
                 class="community-detail__more community-detail__more--reply"
                 aria-label="回复操作"
                 @tap="openContentActions('reply', reply.replyId)"
@@ -693,7 +703,8 @@ async function openTopic(topicId: string) {
       <text v-if="deleteFeedback" class="community-write-error" role="alert">{{ deleteFeedback }}</text>
     </ActionOverlay>
     <IdentityLogin :prompt="prompt" @login="confirmation.login" @cancel="confirmation.cancelLogin" />
-    <ReportPrompt :target="reportTarget" :bottom-inset="layout.bottomInset" :top-inset="sheetTopInset" @close="closeReport" />
+    <!-- 举报不在 R7 内；Hub 模式不挂载旧云举报流程，避免入口隐式退役。 -->
+    <ReportPrompt v-if="!communitySources.hub" :target="reportTarget" :bottom-inset="layout.bottomInset" :top-inset="sheetTopInset" @close="closeReport" />
   </view>
 </template>
 

@@ -15,3 +15,7 @@
 - 私有读取前后均校验当前会话。恢复时再次核对帖子版本和审核状态，下架、删除、版本变化或换号时不得继续沿用旧快照或读图权限。读图按当前会话和版本重新取得作者范围的授权；昵称不能替代会话授权。
 
 行为见[帖子配图规格](../../../openspec/changes/add-community-post-images/specs/community-post-images/spec.md#requirement-带图帖子审核与作者反馈)，目标微信环境验收见[配图任务](../../../openspec/changes/add-community-post-images/tasks.md#2-审核和浏览)。
+
+## Hub R7 模式（T7）
+
+`communitySources`（`sources.ts`）在 `VITE_PRECISION_SPEED_HUB_TRUSTED` 装配成功时改用 Hub R7 读取、写入与作者投影，否则原样回退 `cloudRuntime`。Hub 模式的身份来自 B6 会话与 `community/me/context`：昵称如实投影，维护能力当前恒为 `false`，页面不得自行推断。R7 首发仅覆盖文字与作者 12 个 method/path；话题、媒体、附件、举报与维护不在其内，这些入口在 Hub 模式下隐藏并保留旧云路径，不构成“已迁移”。

@@ -2,12 +2,11 @@
 import type { AuthorPostSummary } from '../../../shared/cloud/community-author'
 import { onUnmounted, ref } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
 import { bindCommunityOwnership } from '../community/ownership'
-import { createCommunityConfirmation } from '../community/runtime'
 import { communityCommand } from '../community/write'
 import { canDeleteUnpublished } from './contracts'
 import { authorDrafts } from './runtime'
+import { communitySources } from './sources'
 
 const props = defineProps<{
   post: Pick<AuthorPostSummary, 'postId' | 'revision' | 'state'>
@@ -16,7 +15,7 @@ const props = defineProps<{
   bottomInset?: number
 }>()
 const emit = defineEmits<{ removed: [] }>()
-const { identity } = cloudRuntime
+const { identity } = communitySources
 const open = ref(false)
 const busy = ref(false)
 const message = ref('')
@@ -30,7 +29,7 @@ const viewer = bindCommunityOwnership(identity, (current) => {
     command = undefined
   }
 })
-const confirmation = createCommunityConfirmation(() => {})
+const confirmation = communitySources.confirmations(() => {})
 onUnmounted(() => {
   confirmation.dispose()
   viewer.dispose()

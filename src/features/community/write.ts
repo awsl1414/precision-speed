@@ -17,18 +17,20 @@ type Data<Op extends Operation> = WriteData[Op]
 type Identity = ReturnType<typeof createIdentityClient>
 type WriteFailure = CloudFailureV1['error']
 
-interface WriteCommand<Op extends Operation> {
+export type CommunityWriteOperation = Operation
+
+export interface WriteCommand<Op extends Operation> {
   readonly op: Op
   readonly input: WriteInputs[Op]
   attempt?: { mutation: CloudMutationV1, nickname: string, uncertain: boolean }
 }
 
-interface WritePreparation<Op extends Operation> {
+export interface WritePreparation<Op extends Operation> {
   readonly op: Op
   readonly prepare: (access: Extract<EnsureSessionResult, { status: 'ready' }>) => Promise<WriteCommand<Op> | { message: string }>
 }
 
-type Outcome<Op extends Operation>
+export type Outcome<Op extends Operation>
   = | { status: 'saved', data: Data<Op> }
     | { status: 'failed', message: string, error?: WriteFailure }
     | { status: 'confirm-again' | 'cancelled' | 'ignored' }
@@ -120,10 +122,13 @@ export function describeWriteError(error: WriteFailure, op: Operation): string {
   }
 }
 
-interface ConfirmationState {
+export interface ConfirmationState {
   busy: boolean
   prompt: IdentityPrompt | null
 }
+
+export type CommunityConfirmationFactory = ReturnType<typeof createCommunityWriter>
+export type CommunityConfirmation = ReturnType<CommunityConfirmationFactory>
 
 export function createCommunityWriter(
   identity: Identity,

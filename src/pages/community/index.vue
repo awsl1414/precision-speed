@@ -6,6 +6,7 @@ import AppHeader from '../../components/AppHeader.vue'
 import { getAdvertisingPlacement } from '../../features/advertising/index'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
+import { communitySources } from '../../features/community-author/sources'
 import CommunityPostCard from '../../features/community-hashtags/CommunityPostCard.vue'
 import { openCommunityTopic } from '../../features/community-hashtags/public-runtime'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
@@ -13,8 +14,6 @@ import { categoryLabels, describeReadError } from '../../features/community/inde
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
 import { useRemovedPublicPosts } from '../../features/community/remove-public-post'
-import { community } from '../../features/community/runtime'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime'
 import { openPage, syncTabBar } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
@@ -34,7 +33,7 @@ const coverRevision = ref(0)
 const errorDescription = ref('')
 const canOpenMine = ref(false)
 const openingMine = ref(false)
-const viewer = bindCommunityOwnership(cloudRuntime.identity, (token) => {
+const viewer = bindCommunityOwnership(communitySources.identity, (token) => {
   canOpenMine.value = token !== undefined
 })
 const scrollAnchor = computed(() => `community-filter-${selected.value}`)
@@ -63,7 +62,7 @@ const postGroups = computed(() => adEnabled
 const adContentReady = computed(() => feed.value.status !== 'loading' && feed.value.status !== 'refreshing' && feed.value.status !== 'first-error')
 
 const pager = createCommunityPager(
-  cursor => community.list({ category: selected.value === 'all' ? undefined : selected.value, cursor }),
+  cursor => communitySources.reads.list({ category: selected.value === 'all' ? undefined : selected.value, cursor }),
   item => item.postId,
   (state, error) => {
     if (state.status === 'loading' || state.status === 'refreshing') {

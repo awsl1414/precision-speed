@@ -1,7 +1,7 @@
-import type { createIdentityClient } from '../identity/index.ts'
+import type { IdentitySurface } from '../identity/contracts.ts'
 
 export function bindCommunityOwnership(
-  identity: ReturnType<typeof createIdentityClient>,
+  identity: IdentitySurface,
   viewerChanged: (sessionToken: string | undefined) => void,
 ) {
   let sessionToken: string | undefined

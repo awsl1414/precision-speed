@@ -291,3 +291,5 @@ export function createHubR7Community(options: CommunityOptions) {
     inspectOriginal,
   }
 }
+
+export type HubCommunityClient = ReturnType<typeof createHubR7Community>
