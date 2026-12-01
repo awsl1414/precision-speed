@@ -69,10 +69,10 @@
       "skills": ["ui-ux-pro-max"]
     },
     {
-      "source": "https://github.com/product-on-purpose/pm-skills.git",
+      "source": "https://github.com/chituai/prd-writer.git",
       "transport": "git",
-      "path": "skills",
-      "skills": ["*"]
+      "path": ".",
+      "skills": ["prd-writer"]
     },
     {
       "source": "https://github.com/better-auth/better-icons.git",

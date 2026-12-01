@@ -4,7 +4,7 @@
     "sonofmagic/skills": {
       "requestedRef": "main",
       "resolvedRef": "16f0bcec4cb844ff8d4f360f593f35e122344ed6",
-      "resolvedAt": "2026-11-27T17:13:09.374Z",
+      "resolvedAt": "2026-12-01T17:09:38.936Z",
       "skills": {
         "weapp-vite-best-practices": {
           "integrity": "sha256-105461365bf6a17cd755796291acc59581079842f400a09e05ea7803e3881dc8"
@@ -26,7 +26,7 @@
     "fission-ai/openspec": {
       "requestedRef": "v2.2.0",
       "resolvedRef": "f1cd852f4edce22b8df9548a4df889172ca8ff25",
-      "resolvedAt": "2026-11-27T17:13:17.327Z",
+      "resolvedAt": "2026-12-01T17:09:44.176Z",
       "skills": {
         "openspec": {
           "integrity": "sha256-99cd5782eeec84487cbdfe0bbaa2bc79af2bff8f3d815ab0ea44d9188882c8af"
@@ -64,7 +64,7 @@
     "posthog/posthog": {
       "requestedRef": "master",
       "resolvedRef": "cbbe618f3f3f9453f7b44d340d9e4c7b56822722",
-      "resolvedAt": "2026-11-27T17:13:38.987Z",
+      "resolvedAt": "2026-12-01T17:09:55.709Z",
       "skills": {
         "writing-code-comments": {
           "integrity": "sha256-e38c6fd6cbcb01a56b143c099d4dedf20099b8e05cb61885cf9ec3b200186d0c"
@@ -78,7 +78,7 @@
     "dyoshikawa/rulesync": {
       "requestedRef": "main",
       "resolvedRef": "ab36ba0e00f07920d0aaa8e82d1fbf716da2d650",
-      "resolvedAt": "2026-11-27T17:13:47.124Z",
+      "resolvedAt": "2026-12-01T17:10:03.763Z",
       "skills": {
         "rulesync": {
           "integrity": "sha256-658851f4f3b4c432820cc1ed54bd294a699f171ee28d1da9a3c89e5a3b26a96f"
@@ -89,10 +89,24 @@
       ],
       "skillsPath": "skills"
     },
+    "mblode/agent-skills": {
+      "requestedRef": "main",
+      "resolvedRef": "56bf97e8f6078bfada4c91c23fcf7c14b6e84a07",
+      "resolvedAt": "2026-12-01T17:10:15.147Z",
+      "skills": {
+        "agents-md": {
+          "integrity": "sha256-77f78cd7de8d762a68280d16dc2191f2475782a42903c8b6e4ecaac2765743de"
+        }
+      },
+      "skillSelection": [
+        "agents-md"
+      ],
+      "skillsPath": "skills"
+    },
     "blader/humanizer": {
       "requestedRef": "main",
       "resolvedRef": "a32f24407364c74c812b43c15926d638bee1e072",
-      "resolvedAt": "2026-11-27T17:13:53.451Z",
+      "resolvedAt": "2026-12-01T17:10:18.834Z",
       "skills": {
         "humanizer": {
           "integrity": "sha256-6d1e6a73e27ae5841567561d98ac80b30389c8d661dc7585da7d98483a70d32f"
@@ -103,10 +117,80 @@
       ],
       "skillsPath": "."
     },
+    "nextlevelbuilder/ui-ux-pro-max-skill": {
+      "requestedRef": "main",
+      "resolvedRef": "11ca2b3bdd555649f278ee348c32a9302b24dcf1",
+      "resolvedAt": "2026-12-01T17:10:33.154Z",
+      "skills": {
+        "ui-ux-pro-max": {
+          "integrity": "sha256-6f60059cbb664b652e869be2a8a28f6537949ac868398aab067196cf4ca18658"
+        }
+      },
+      "skillSelection": [
+        "ui-ux-pro-max"
+      ],
+      "skillsPath": ".claude/skills"
+    },
+    "chituai/prd-writer": {
+      "requestedRef": "master",
+      "resolvedRef": "a51d7c850360fe45b1d3a6ccd716c3601d3d08e8",
+      "resolvedAt": "2026-12-01T17:10:38.592Z",
+      "skills": {
+        "prd-writer": {
+          "integrity": "sha256-9151595fd413c2f8e1b71577a599e9fb04e5d885256b6a71d00f005b8e58911e"
+        }
+      },
+      "skillSelection": [
+        "prd-writer"
+      ],
+      "skillsPath": "."
+    },
+    "better-auth/better-icons": {
+      "requestedRef": "main",
+      "resolvedRef": "033316ecb8f4982235af4111a2257e80231f5ab1",
+      "resolvedAt": "2026-12-01T17:10:43.525Z",
+      "skills": {
+        "better-icons": {
+          "integrity": "sha256-2263571bb878ef1033fd4893f7769198efed04ff9bd8906c5ebfc5a1614271d4"
+        }
+      },
+      "skillSelection": [
+        "better-icons"
+      ],
+      "skillsPath": "skills"
+    },
+    "lottiefiles/motion-design-skill": {
+      "requestedRef": "main",
+      "resolvedRef": "d77a9fc8cb371cab1ba5420df5bfd232cd14c9bb",
+      "resolvedAt": "2026-12-01T17:10:48.171Z",
+      "skills": {
+        "motion-design": {
+          "integrity": "sha256-34324eee3e83a2f33dec36a5e7918d7e11957a3efd76aa95caf8a1d10a95effa"
+        }
+      },
+      "skillSelection": [
+        "motion-design"
+      ],
+      "skillsPath": "skills"
+    },
+    "pbakaus/impeccable": {
+      "requestedRef": "main",
+      "resolvedRef": "2fc5e1459efbbf06d92c7306517c286bf12490cf",
+      "resolvedAt": "2026-12-01T17:10:56.784Z",
+      "skills": {
+        "impeccable": {
+          "integrity": "sha256-af85bb538c2c239368d01af36686f43d1af0e913a30117ea7c79a8d8310ca33b"
+        }
+      },
+      "skillSelection": [
+        "impeccable"
+      ],
+      "skillsPath": ".agents/skills"
+    },
     "southleft/figma-console-mcp-skills": {
       "requestedRef": "main",
       "resolvedRef": "807fcc1c4ca4b12176be7633b70db5849e54de60",
-      "resolvedAt": "2026-11-27T17:17:55.591Z",
+      "resolvedAt": "2026-12-01T17:11:00.787Z",
       "skills": {
         "figjam-create-content": {
           "integrity": "sha256-aaf1e05ca2c4e3ea0fcf53bed1d5b9974208f4729f5a4558f6e2aef69a6d6564"
@@ -186,291 +270,6 @@
         "figma-scan-code-accessibility",
         "figma-setup-design-tokens",
         "figma-slides"
-      ],
-      "skillsPath": "skills"
-    },
-    "nextlevelbuilder/ui-ux-pro-max-skill": {
-      "requestedRef": "main",
-      "resolvedRef": "11ca2b3bdd555649f278ee348c32a9302b24dcf1",
-      "resolvedAt": "2026-11-27T18:15:09.042Z",
-      "skills": {
-        "ui-ux-pro-max": {
-          "integrity": "sha256-6f60059cbb664b652e869be2a8a28f6537949ac868398aab067196cf4ca18658"
-        }
-      },
-      "skillSelection": [
-        "ui-ux-pro-max"
-      ],
-      "skillsPath": ".claude/skills"
-    },
-    "product-on-purpose/pm-skills": {
-      "requestedRef": "main",
-      "resolvedRef": "3456e5e309f38ac2a66943f20d4aaf8031268dfb",
-      "resolvedAt": "2026-11-27T18:18:38.454Z",
-      "skills": {
-        "define-hypothesis": {
-          "integrity": "sha256-1538a33f562a0de922c343b074f909a8017e18d7fe1f198c8208ec3a6de75329"
-        },
-        "define-jtbd-canvas": {
-          "integrity": "sha256-abc16bf2e095f6e6dfdb58ef4eb2ee7a07ecd50af1f08b5613074751cca8e592"
-        },
-        "define-opportunity-tree": {
-          "integrity": "sha256-aa0c0b0c5672a9821f4a46b05895c122fd55dc44a51c84b9238638ee263883fa"
-        },
-        "define-prioritization-framework": {
-          "integrity": "sha256-b44ef5ea5454f0f358a9dc449c92db3d5eae7e43b7537b6eee15b6827e4a4cd1"
-        },
-        "define-problem-statement": {
-          "integrity": "sha256-a904a015ff5be3a55ca3d97d067a1b8c46761691b6a862d6541b626ad97334f9"
-        },
-        "deliver-acceptance-criteria": {
-          "integrity": "sha256-6121ba9138f7274a60fa1e0a7af05844cc3bcc54866f54b6d37258f285eae4fe"
-        },
-        "deliver-edge-cases": {
-          "integrity": "sha256-b5c9a92f69d5ac158a482760102b2efcf340ab63b2de55b453094d2fd0c1ecce"
-        },
-        "deliver-launch-checklist": {
-          "integrity": "sha256-f71b4fa06d116a7c13c6cae5a20e01c11d533a09605eacc967f7b5872e67d0b2"
-        },
-        "deliver-prd": {
-          "integrity": "sha256-fe82d1943c3cde9a3b07b23e042e1bb1d6d91fa26d03180e2409453195f944c6"
-        },
-        "deliver-release-notes": {
-          "integrity": "sha256-c2f44222ab1bc9c079d3b55c51963ee68c8473e5dae34d052f52c9691ed6a066"
-        },
-        "deliver-user-stories": {
-          "integrity": "sha256-0c7e5134d65458c286cbdd7986f512ec684f479f50e456fdc9f9f4c0911ad131"
-        },
-        "develop-adr": {
-          "integrity": "sha256-cf3adfecedde2d8c50dd4a46561df6eef7104d269d7240877f9876708b220975"
-        },
-        "develop-design-rationale": {
-          "integrity": "sha256-ce7f69268cb3bb2d2a0b800f50a9ab30fd3c10c1c9521f29de2aca0517a4f139"
-        },
-        "develop-solution-brief": {
-          "integrity": "sha256-229e1f6d85db8ad71f15c2f4334f5bc84fd277a1de7af5c6a327bb763f37cbfe"
-        },
-        "develop-spike-summary": {
-          "integrity": "sha256-059bf3b5ae1254cea12fb44702c41a0a7dd296ceb96c118982e3ff24bff1450d"
-        },
-        "discover-competitive-analysis": {
-          "integrity": "sha256-66ba51e2528807cbf712701167d482f6ff34efd22a3b6383499eb020bb02d02b"
-        },
-        "discover-interview-synthesis": {
-          "integrity": "sha256-854e6cee8864da3b25e10045cd664941ad14c4367ebaa4e60c45cd6f7f433bbc"
-        },
-        "discover-journey-map": {
-          "integrity": "sha256-cf5bebf8dfbbb194f9b40c2f8fd9d3c02e9f03f7b7af469eda7494030e2d8b45"
-        },
-        "discover-market-sizing": {
-          "integrity": "sha256-910b2144b6846c0f6601164dfdc63f3461026c530a0c5a124a3dff09a2bdc9c7"
-        },
-        "discover-stakeholder-summary": {
-          "integrity": "sha256-9460319ad5cce75cf66a3cdb65e0e8a8160f53568348c1039458d5f860765860"
-        },
-        "foundation-build-risk-review": {
-          "integrity": "sha256-e5187b014ad72c6d2af2cc9d63edfd798bb9a313456c066543290c1fbfb6a133"
-        },
-        "foundation-lean-canvas": {
-          "integrity": "sha256-c5e3230640b31d5b97b84fbd5f25f3b01272384da61bfb9da8d69b32d31933f2"
-        },
-        "foundation-meeting-agenda": {
-          "integrity": "sha256-60d04b3eaf4d5b273c7510bfc760ed0e9374ecda99e8dc4ca06612d36c258930"
-        },
-        "foundation-meeting-brief": {
-          "integrity": "sha256-a4afccb331d00181bbb39394ae309db664c429230f494fd94532da130189d083"
-        },
-        "foundation-meeting-recap": {
-          "integrity": "sha256-9727dad7110123d67679dcc82b9f99fa8af2c4fe445229f9fa4170061f72132c"
-        },
-        "foundation-meeting-synthesize": {
-          "integrity": "sha256-e077cc11ef7b20eae775da624ccc0a46761ad4562bd97f5f70f612ed84070d9d"
-        },
-        "foundation-okr-writer": {
-          "integrity": "sha256-4121eecd5fd0ce68697478f409271103749a69c18b17a2d4d6b2d1c31e40e132"
-        },
-        "foundation-persona": {
-          "integrity": "sha256-21b63fc204f0ea3d10e8d3c45684d5548cb0682f6c8bda903d26a16dcda5f55b"
-        },
-        "foundation-prioritized-action-plan": {
-          "integrity": "sha256-a1f9dfec3c3c9e5711c70e4843042efe5ace2f93c06c280efa83754857a6227a"
-        },
-        "foundation-stakeholder-briefings": {
-          "integrity": "sha256-430b168fde5d65e52ccc48ccbd0101281f6c48123af5cf8ab563a53248e4246d"
-        },
-        "foundation-stakeholder-update": {
-          "integrity": "sha256-9d687e45db7fd5af3b9f050a9c636ac779095704879b293d70a4cbdab1f839e7"
-        },
-        "iterate-lessons-log": {
-          "integrity": "sha256-f77afda70fe3d365efd9c2f896358d2ab54a08a3b6f519c0c0278f72ca838bd3"
-        },
-        "iterate-pivot-decision": {
-          "integrity": "sha256-fe785444160f3e5d62d74c7d9f3089083d2347a81eb20953b4c08e43b487d8a8"
-        },
-        "iterate-refinement-notes": {
-          "integrity": "sha256-ea19f42824a4824261fde66e2e7c2a55b0b67d90bff7b06e7d1505f3fbdafa20"
-        },
-        "iterate-retrospective": {
-          "integrity": "sha256-539f62401bf86e3caf5693932fdc2ce30d3249bdca61f5b6f386084a63a00553"
-        },
-        "measure-dashboard-requirements": {
-          "integrity": "sha256-f1946531b5b2ac0de04ee2aa809d33b422a211a0640d13c474311cb50f385b62"
-        },
-        "measure-experiment-design": {
-          "integrity": "sha256-185611d1fa9ca0b39ce6188974ef3a5f2e7a96c2b6570864329a38023fc75218"
-        },
-        "measure-experiment-results": {
-          "integrity": "sha256-8cac08a330aff5ef44f1f25b3f6e45c67c3f1b1b411467e06f4eb3bd14e1ea67"
-        },
-        "measure-instrumentation-spec": {
-          "integrity": "sha256-b54f16231b0f49b66c3a3ff0071bb4d3b3b82dd77a979203ccf1c43b6c87f2b2"
-        },
-        "measure-okr-grader": {
-          "integrity": "sha256-11343342097ce72e336eb4f8232687aa14dbeb8934e48d3218bce58faba1b2bc"
-        },
-        "measure-survey-analysis": {
-          "integrity": "sha256-302347c036b0f547bb6705dc3fbd5ade734df17e4bf78057997e86b8267f7667"
-        },
-        "tool-design-sprint-brief": {
-          "integrity": "sha256-f4fbce61691c9fc5398a244a434f5bd204a7cc1fd29508562d20867995289dcd"
-        },
-        "tool-design-sprint-decide-and-storyboard": {
-          "integrity": "sha256-41e49486ded402460d0f1ccfc66c85e06b417f46dd4401de9a249b7db00d164e"
-        },
-        "tool-design-sprint-map-and-target": {
-          "integrity": "sha256-db4c691cbc0766a281ce35281fd9f82ee9fba84cf2b22881f607e672eb197c42"
-        },
-        "tool-design-sprint-prototype-plan": {
-          "integrity": "sha256-6e83730592604008aafc0486e4422a7778ee9ed522c81049ab215f726c8c5c14"
-        },
-        "tool-design-sprint-readiness": {
-          "integrity": "sha256-f71d9d4f00f229cbd372970ab0d8b6ae1e585827208cb13be59db144eec3e043"
-        },
-        "tool-design-sprint-sketch": {
-          "integrity": "sha256-7851321cc6fce0010d3805e169c56c9f1f927218dd94b90a7de406612fb68017"
-        },
-        "tool-design-sprint-test-and-score": {
-          "integrity": "sha256-df27a0ef7b97975915a59df1d18e044f4cd50557e9590cee3567fb6e7e09c884"
-        },
-        "tool-foundation-sprint-approach-options": {
-          "integrity": "sha256-5a47b6d7f94be15207b97011077da513769e482a487d9af116f29c7294f61d16"
-        },
-        "tool-foundation-sprint-basics": {
-          "integrity": "sha256-46e6b40f431c7614069961aa265b1682b123431f6552ecb19b78d004d6f6ff34"
-        },
-        "tool-foundation-sprint-brief": {
-          "integrity": "sha256-c6a169b397846c104be667690579fc31a8e2a1ccd4867fdacdf6ae63f760ad92"
-        },
-        "tool-foundation-sprint-differentiation": {
-          "integrity": "sha256-a06f97f076aa7a4ed33ec9ac9cf04f3aa137a5789b48a714722381473129afea"
-        },
-        "tool-foundation-sprint-founding-hypothesis": {
-          "integrity": "sha256-a435eabddddfff9d395c864f4e21ea46d4daf72543f749c146fdd72b0144bc74"
-        },
-        "tool-foundation-sprint-magic-lenses": {
-          "integrity": "sha256-9a07c4592aa01e1c94cb8c935f1158aa05b99292890bd0da8b49dfce9b36126e"
-        },
-        "tool-foundation-sprint-readiness": {
-          "integrity": "sha256-bd10ec0bcd5fe0883223085ad1bd7d8c2be8705748fd4697b30f0779086cf153"
-        },
-        "tool-note-and-vote": {
-          "integrity": "sha256-733187ed335406e02c61cc7d517e8724fee059ca370eff4f5c13acc55fc28f12"
-        },
-        "utility-mermaid-diagrams": {
-          "integrity": "sha256-05831aa7d3432b9a9ff568e40f3b90b5bde6e59ae9d215c7d1084b10a6512537"
-        },
-        "utility-pm-changelog-curator": {
-          "integrity": "sha256-425f2161487e857fef7ea61de760612a8f4d762dde17162d20a2f86ba24514fc"
-        },
-        "utility-pm-critic": {
-          "integrity": "sha256-f82b3d8f4809f52cecd048575ab5825edf7bfb0d8b0f3d2546b3cf189690c8fe"
-        },
-        "utility-pm-release-conductor": {
-          "integrity": "sha256-33d09a57f100e88288e6fc76eb91fed2809bf1456d0bc39038b803ec391a33eb"
-        },
-        "utility-pm-skill-auditor": {
-          "integrity": "sha256-c6929bc4ca3b838b845cd161092669068a8c2b47634101e9ecb51e80a0d9042c"
-        },
-        "utility-pm-skill-builder": {
-          "integrity": "sha256-3f04fa9316db3f0661d3b82ef5733fe6dd8b0a89aaff8a1a87b8f0a2a5ee537e"
-        },
-        "utility-pm-skill-iterate": {
-          "integrity": "sha256-c28a0dc0e882b026589a1051dd4bbacceba31ab20d9a3821938c7e120fb38545"
-        },
-        "utility-pm-skill-validate": {
-          "integrity": "sha256-a509ca62f67cf181439539bdadfbbb8a518daf170441bd3902ee155b578aa8aa"
-        },
-        "utility-pm-workflow-builder": {
-          "integrity": "sha256-dfe4ede13ec92602048aebc3e4fd229021bb36c18915c778764311ecd94764ad"
-        },
-        "utility-pm-workflow-orchestrator": {
-          "integrity": "sha256-d30e838bcefcab480f5fa652c6dc8c147dc08f4bee170750a2e9db58a2d5398c"
-        },
-        "utility-slideshow-creator": {
-          "integrity": "sha256-324f92a016049eea5df41c833b0376cf288def0fd567f04907b2c015a6ee3a59"
-        },
-        "utility-update-pm-skills": {
-          "integrity": "sha256-13d9fb4fb8ba7bc6c1651028532aa77034196253208f01ee443d70b7a719db5b"
-        }
-      },
-      "skillSelection": [
-        "*"
-      ],
-      "skillsPath": "skills"
-    },
-    "better-auth/better-icons": {
-      "requestedRef": "main",
-      "resolvedRef": "033316ecb8f4982235af4111a2257e80231f5ab1",
-      "resolvedAt": "2026-11-27T18:50:42.168Z",
-      "skills": {
-        "better-icons": {
-          "integrity": "sha256-2263571bb878ef1033fd4893f7769198efed04ff9bd8906c5ebfc5a1614271d4"
-        }
-      },
-      "skillSelection": [
-        "better-icons"
-      ],
-      "skillsPath": "skills"
-    },
-    "lottiefiles/motion-design-skill": {
-      "requestedRef": "main",
-      "resolvedRef": "d77a9fc8cb371cab1ba5420df5bfd232cd14c9bb",
-      "resolvedAt": "2026-11-28T11:01:39.127Z",
-      "skills": {
-        "motion-design": {
-          "integrity": "sha256-34324eee3e83a2f33dec36a5e7918d7e11957a3efd76aa95caf8a1d10a95effa"
-        }
-      },
-      "skillSelection": [
-        "motion-design"
-      ],
-      "skillsPath": "skills"
-    },
-    "pbakaus/impeccable": {
-      "requestedRef": "main",
-      "resolvedRef": "2fc5e1459efbbf06d92c7306517c286bf12490cf",
-      "resolvedAt": "2026-11-28T12:49:57.090Z",
-      "skills": {
-        "impeccable": {
-          "integrity": "sha256-af85bb538c2c239368d01af36686f43d1af0e913a30117ea7c79a8d8310ca33b"
-        }
-      },
-      "skillSelection": [
-        "impeccable"
-      ],
-      "skillsPath": ".agents/skills"
-    },
-    "mblode/agent-skills": {
-      "requestedRef": "main",
-      "resolvedRef": "56bf97e8f6078bfada4c91c23fcf7c14b6e84a07",
-      "resolvedAt": "2026-11-29T17:36:53.320Z",
-      "skills": {
-        "agents-md": {
-          "integrity": "sha256-77f78cd7de8d762a68280d16dc2191f2475782a42903c8b6e4ecaac2765743de"
-        }
-      },
-      "skillSelection": [
-        "agents-md"
       ],
       "skillsPath": "skills"
     }
