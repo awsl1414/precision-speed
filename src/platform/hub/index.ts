@@ -2,10 +2,10 @@ import type { HubCommunityBinding, HubCommunityPort, HubSessionSnapshot } from '
 import type { Credential, HubResult } from './protocol.ts'
 import type { HubHttpResponse, HubSessionHost, HubTask, SessionCall } from './transport.ts'
 import { scopedRequest, validCommunityPrefix } from './community-port.ts'
-import { fail, ok, readCredential, readResponse, readUser, validCode } from './protocol.ts'
+import { fail, isUnauthorized, ok, readCredential, readResponse, readUser, validCode } from './protocol.ts'
 import { appBase, sessionRequest } from './transport.ts'
 
-export type { HubCommunityBinding, HubCommunityPort, HubSessionSnapshot } from './community-port.ts'
+export type { HubCommunityBinding, HubCommunityPort, HubCommunityTermination, HubSessionSnapshot } from './community-port.ts'
 export type { HubFailure, HubResult } from './protocol.ts'
 export type { HubHttpRequest, HubHttpResponse, HubSessionHost, HubTask } from './transport.ts'
 
@@ -66,7 +66,7 @@ export function createHubSessionClient(
   let snapshot: HubSessionSnapshot = Object.freeze({ kind: 'unavailable', generation: nextGeneration() ?? 0 })
   let transitioning = 0
 
-  function transition(kind: 'guest' | 'unavailable' | 'member', except?: () => void) {
+  function transition(kind: 'guest' | 'unavailable' | 'member', except?: () => void, settleOrigin?: () => void) {
     const generation = nextGeneration()
     if (generation === undefined) {
       available = false
@@ -81,6 +81,13 @@ export function createHubSessionClient(
     snapshot = next
     transitioning++
     try {
+      // 先关授权，再收尾导致失效的原任务，避免它被同代广播改判成普通换号。
+      try {
+        settleOrigin?.()
+      }
+      catch {
+        // 原任务的接收方抛错也不能阻断取消和通知。
+      }
       for (const cancel of [...active]) {
         if (cancel !== except)
           cancel()
@@ -314,9 +321,9 @@ export function createHubSessionClient(
         listeners.add(listener)
         return () => { listeners.delete(listener) }
       },
-      requestOnce(expected, request) {
+      requestOnce(expected, request, onTermination) {
         const captured = snapshotNow()
-        const operation = run<HubHttpResponse>(async ({ borrow, isActive }) => {
+        const operation = run<HubHttpResponse>(async ({ borrow, isActive, complete }) => {
           if (!available || transitioning || !send || captured.kind === 'unavailable' || !matches(captured, expected))
             return fail('unavailable')
           const outgoing = scopedRequest(base, pathPrefix, access, captured.kind, request)
@@ -327,8 +334,12 @@ export function createHubSessionClient(
           if (captured !== snapshotNow() || !isActive())
             return fail('cancelled')
           if (response.status === 401) {
-            invalidateExcept()
-            return fail('signed-out')
+            const reason = isUnauthorized(response) ? 'unauthorized' : 'invalid-401'
+            if (captured !== snapshotNow() || !isActive())
+              return fail('cancelled')
+            const result = complete(fail(reason === 'unauthorized' ? 'signed-out' : 'protocol'))
+            transition('unavailable', undefined, () => onTermination?.(reason))
+            return result
           }
           return response.status >= 300 && response.status < 400 ? fail('protocol') : ok(response)
         })
@@ -340,11 +351,6 @@ export function createHubSessionClient(
           }),
           cancel: operation.cancel,
         }
-      },
-      invalidateUnauthorized(expected) {
-        const captured = snapshot
-        if (captured.kind === 'member' && matches(captured, expected) && captured === snapshot)
-          invalidateExcept()
       },
     })
   }

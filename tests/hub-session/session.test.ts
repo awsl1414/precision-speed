@@ -442,15 +442,20 @@ test('登录、待确认、换号、退出、宿主未知与过期等号同步�
   const stop = f.port.onChange(() => { views.push(f.port.current().kind) })
   await login(f)
   const before = f.port.current()
-  const old = f.r7.list()
+  let oldTermination = 0
+  const old = f.port.requestOnce(before, readRequest, () => { oldTermination++ })
   const late = last(f.calls).response
+  const old404 = f.r7.post('p')
+  const late404 = last(f.calls).response
   const swap = f.client.loginFromIntent()
   assert.equal(f.port.current().kind, 'unavailable')
   assert.equal(views.at(-1), 'unavailable')
   assert.equal(late.cancelled, 1)
   old.cancel()
   assert.equal(late.cancelled, 1)
-  assert.deepEqual(await old.result, { ok: false, error: { code: 'SESSION_CHANGED', retryable: false } })
+  await assert.rejects(old.result)
+  assert.equal(late404.cancelled, 1)
+  assert.deepEqual(await old404.result, { ok: false, error: { code: 'SESSION_CHANGED', retryable: false } })
   assert.equal(f.client.confirmGuest(f.port.current()), false)
   await startCode(f)
   last(f.calls).response.resolve(issued(secondUser, otherToken))
@@ -462,9 +467,10 @@ test('登录、待确认、换号、退出、宿主未知与过期等号同步�
   const fresh = f.port.current()
   assert.deepEqual(fresh, { kind: 'member', generation: fresh.generation, userId: secondUser })
   assert.ok(fresh.generation > before.generation)
-  late.resolve(response(401))
-  f.port.invalidateUnauthorized(before)
+  late.resolve(response(401, { code: 'unauthorized', message: 'old', details: null }, { 'WWW-Authenticate': 'Bearer' }))
+  late404.resolve(response(404, { code: 'not_found', message: 'old', details: null }))
   await Promise.resolve()
+  assert.equal(oldTermination, 0)
   assert.equal(f.port.current(), fresh)
   const revoke = f.client.revokeCurrent()
   assert.equal(f.port.current().kind, 'unavailable')
@@ -504,17 +510,22 @@ test('当前 401 才清成员代，404 和依赖故障不重试、不转游客�
   const sibling = f.r7.list()
   const pending = last(f.calls).response
   const unauthorized = f.r7.context()
-  last(f.calls).response.resolve(response(401, { code: 'unauthorized', message: 'expired', details: null }, { 'WWW-Authenticate': 'Bearer' }))
-  assert.deepEqual(await unauthorized.result, { ok: false, error: { code: 'SESSION_CHANGED', retryable: false } })
+  const origin = last(f.calls).response
+  const notified: { kind: string, siblingCancels: number, originCancels: number }[] = []
+  f.r7.onSessionChange(() => {
+    notified.push({ kind: f.port.current().kind, siblingCancels: pending.cancelled, originCancels: origin.cancelled })
+  })
+  origin.resolve(response(401, { code: 'unauthorized', message: token, details: null }, { 'WWW-Authenticate': 'Bearer' }))
+  assert.deepEqual(await unauthorized.result, { ok: false, error: { code: 'AUTH_REQUIRED', status: 401, retryable: false } })
+  assert.deepEqual(notified, [{ kind: 'unavailable', siblingCancels: 1, originCancels: 0 }])
   assert.equal(f.port.current().kind, 'unavailable')
-  assert.equal(pending.cancelled, 1)
-  assert.equal((await sibling.result).ok, false)
+  assert.deepEqual(await sibling.result, { ok: false, error: { code: 'SESSION_CHANGED', retryable: false } })
   const count = f.calls.length
   assert.equal((await f.r7.list().result).ok, false)
   assert.equal(f.calls.length, count)
   assert.equal(f.client.confirmGuest(f.port.current()), true)
   const guest = f.port.current()
-  f.port.invalidateUnauthorized(member)
+  await assert.rejects(f.port.requestOnce(member, readRequest).result)
   assert.equal(f.port.current(), guest)
   const hung = controlled<HubHttpResponse>()
   const closed = createHubSessionClient(target, {
@@ -529,6 +540,66 @@ test('当前 401 才清成员代，404 和依赖故障不重试、不转游客�
   assert.equal(closed.confirmGuest(closed.community.current()), false)
   hung.reject(new Error(token))
   await assert.rejects(request.result, { message: 'Hub community request unavailable' })
+})
+
+test('坏 401 同样闭锁，但错误挑战、响应头和 JSON 不得归因为 AUTH_REQUIRED', async () => {
+  const valid = { code: 'unauthorized', message: token, details: null }
+  const challenge = { 'WWW-Authenticate': 'bEaReR' }
+  const malformed = [
+    response(401, valid),
+    response(401, valid, { ...challenge, 'www-authenticate': 'Bearer' }),
+    response(401, valid, { 'WWW-Authenticate': 'Bearer, Bearer' }),
+    response(401, valid, { ...challenge, 'Content-Type': 'text/html' }),
+    response(401, valid, { ...challenge, 'Cache-Control': 'public' }),
+    response(401, valid, { ...challenge, 'X-Request-Id': ' ' }),
+    response(401, '{invalid JSON', challenge),
+    response(401, { ...valid, extra: token }, challenge),
+    response(401, { ...valid, details: {} }, challenge),
+    response(401, { ...valid, code: 'not_found' }, challenge),
+  ]
+  for (const reply of malformed) {
+    const f = composition()
+    await login(f)
+    const task = f.r7.context()
+    last(f.calls).response.resolve(reply)
+    assert.deepEqual(await task.result, { ok: false, error: { code: 'PROTOCOL', retryable: false } })
+    assert.equal(f.port.current().kind, 'unavailable')
+    assert.equal(f.calls.length, 2)
+  }
+})
+
+test('写请求的合法 401 保留原动作待查，不补发或泄露服务正文', async () => {
+  const f = composition()
+  await login(f)
+  const prepared = f.r7.prepareReply('p', { body: '回复' }, { key: 'reply-one', startedAtMs: f.now() })
+  assert.ok(prepared.ok)
+  const writing = f.r7.confirm(prepared.value)
+  const origin = last(f.calls).response
+  origin.resolve(response(401, { code: 'unauthorized', message: token, details: null }, { 'WWW-Authenticate': 'bEaReR' }))
+  assert.deepEqual(await writing.result, { attribution: 'unknown', error: { code: 'AUTH_REQUIRED', status: 401, retryable: false } })
+  assert.equal(origin.cancelled, 0)
+  assert.equal(f.port.current().kind, 'unavailable')
+  assert.equal(f.calls.length, 2)
+})
+
+test('B2 同形 GET 终止回调仅收脱敏归因；先关授权再回调，通知和后续请求不可绕过', async () => {
+  const f = composition()
+  assert.equal(f.client.confirmGuest(f.port.current()), true)
+  const guest = f.port.current()
+  const events: unknown[] = []
+  f.port.onChange(() => { events.push('change') })
+  let blocked: Promise<HubHttpResponse> | undefined
+  const topic = f.port.requestOnce(guest, { ...readRequest, url: `${root}/topics/t-a/posts` }, (reason) => {
+    events.push(reason, f.port.current().kind, f.client.confirmGuest(f.port.current()))
+    blocked = f.port.requestOnce(guest, readRequest).result
+  })
+  assert.equal('Authorization' in last(f.calls).request.headers, false)
+  last(f.calls).response.resolve(response(401, { code: 'unauthorized', message: token, details: null }, { 'WWW-Authenticate': 'Bearer' }))
+  await assert.rejects(topic.result, { message: 'Hub community request unavailable' })
+  assert.deepEqual(events, ['unauthorized', 'unavailable', false, 'change'])
+  assert.ok(blocked)
+  await assert.rejects(blocked)
+  assert.equal(f.calls.length, 1)
 })
 
 test('范围回调改变会话时不出站；宿主启动中失效仍对原任务仅取消一次', async () => {

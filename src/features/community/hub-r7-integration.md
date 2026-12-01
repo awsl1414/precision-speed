@@ -6,10 +6,11 @@
 
 `createHubR7Community()`（`hub-r7-client.ts`）仅供接受可信配置的组合层调用。`origin/app/environment` 缺失、不匹配或能力未开放时不发送受影响操作；读与写可独立关闭。不要从页面、调试链接或服务响应更换权威。`capabilities` 是组合层传入的可用性，不是 Hub 的另一个社区注册开关。
 
-B6 `createHubSessionClient()` 只有显式登录、换号确认、`getMe()`、撤销及本机失效；没有业务请求出口或公开凭据／身份代次。需要在**同一 B6 凭据持有方**提供 `CommunitySessionPort`，不能从社区复制令牌甚至通过存储取回它，也不能拿 `checkSession` 或旧 `/me` 证明微信未换号：
+B6 `createHubSessionClient()` 的 [受限社区出口](../../platform/hub/README.md#同代社区出口仅组合层) 与会话共享同一凭据持有方，组合层只把该 `CommunitySessionPort` 注入社区客户端。不能从社区复制令牌或通过存储取回，也不能拿 `checkSession` 或旧 `/me` 证明微信未换号：
 
 - 提供同一配置绑定的 `appBase/environment` 和 `current()`。`member` 必须是 B6 当前已确认且有效的同应用 UUID；真正无会话才用 `guest`，待确认、身份不可确定、过期/401 待重新验证或依赖故障用 `unavailable`。代次不可复用；退出、换号、过期、环境或访问权变化时同步通知 `onChange`。
-- `requestOnce(expectedSession, request)` 必须在同一代检查发生之后才真正发出请求；只给对应 `member` 注入唯一 `Authorization: Bearer …`，游客完全不加认证头。需真实宿主验证 HTTPS、目标源约束、禁止所有重定向、无 Cookie、无缓存、有限时限、零隐式重发、实际取消原生任务，以及请求/响应中凭据不进入日志。必须返回可辨认的单值头与严格 JSON；JSON 重复成员（含嵌套）须在解码为 `body` 前拒绝，一旦折叠成 JS 对象客户端无法恢复重复键。`invalidateUnauthorized()` 只能清理捕获的当前代，不能清另一代或降为游客后自动重读。当前仅在替身证明接口行为，不声明 `wx.request` 能满足这些义务。
+- `requestOnce(expectedSession, request, onTermination?)` 必须核验同代再发；只有当前 `member` 带唯一 Bearer。宿主必须提供可辨认的单值头及严格 JSON，重复成员（含嵌套）必须在解码前拒绝，客户端无法从折叠的对象恢复证据。其余传输门槛见 B6 接线说明；合成端口不声明 `wx.request` 能满足这些义务。
+- B6 负责 401 失效；`onTermination` 是专属原任务的同步收尾机会，发生在旧代封闭后、会话变更广播前。消费者在回调中只结算并移除仍在途的原任务，使用 `sessionTermination(reason)` 映射 `AUTH_REQUIRED` 或 `PROTOCOL`，不要重验当前代、启动新请求或自行清会话。普通回包仍须检查代次；旧代或已取消任务不能收到终止回调。B2 合流时将话题帖的旧 `invalidateUnauthorized` 分支替换为这个收尾接缝，并拒绝话题帖 `result` 上未由 B6 结算的裸 401；匿名搜索端口和解码不变。
 - 不在工厂或登录里自动读取或发送确认动作。会话通知到来时组合层清空旧视图、作者快照、游标及其它受保护缓存并取消未完任务；使用 `current()/isCurrent()` 守护调用方异步回填。失去处置权即禁用相应按钮。若环境配置被撤回，停用或销毁原实例，不将其原动作转发到另一个实例。临时停写且授权读仍开放时保留原实例。
 
 ## 页面写窗的使用方式
@@ -26,4 +27,4 @@ node --test tests/community-hub-r7/client.test.ts tests/hub-session/session.test
 tsc --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --noUnusedLocals --noUnusedParameters --target ES2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --lib ES2022 src/features/community/hub-r7-*.ts src/features/community-author/hub-r7-author.ts
 ```
 
-Node v26.13.1 / TS 7.0.2：社区替身 13/13、基线 B6 9/9，定向源码类型检查和新测试的定向类型检查通过（测试引用 Pi 本地已有 `@types/node`）。两组用例分别验证消费层和共享会话，不是已接通的会话联验。没有连真实 Hub、微信、测速节点或其他外网，也没有构建、安装依赖、切换现有流量或运行真实授权/案件保全验收。无真实宿主、真实资格或可信配置仍须保持关闭；不据本切片勾选 OpenSpec 或判全包退云完成。
+Node v26.13.1 / TS 7.0.2：定向用例 31/31，包含 R7 消费层和 B6 合成装配；定向源码及测试严格类型检查通过（测试引用 Pi 本地已有 `@types/node`）。原候选在同一合法 401 回放返回 `SESSION_CHANGED`，现在仅原任务返回 `AUTH_REQUIRED`，同代其它任务仍取消。没有连真实 Hub、微信、测速节点或其他外网，也没有构建、安装依赖、切换现有流量或运行真实授权/案件保全验收。无真实宿主、真实资格或可信配置仍须保持关闭；不据本切片勾选 OpenSpec 或判全包退云完成。

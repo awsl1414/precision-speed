@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { prepareAuthorRemoval, prepareAuthorRetry, prepareAuthorRevision } from '../../src/features/community-author/hub-r7-author.ts'
 import { createHubR7Community } from '../../src/features/community/hub-r7-client.ts'
+import { isUnauthorized } from '../../src/platform/hub/protocol.ts'
 
 const origin = 'https://hub.example.test'
 const base = `${origin}/api/v1/apps/precision-speed`
@@ -33,20 +34,16 @@ function fixture(initial: CommunitySession = { kind: 'member', generation: 1, us
   const queue: Array<HubHttpResponse | Error | Promise<HubHttpResponse>> = []
   let cancels = 0
   let invalidations = 0
-  function change(kind: 'guest' | 'unavailable' | 'member', userId = alice) {
+  function change(kind: 'guest' | 'unavailable' | 'member', userId = alice, settleOrigin?: () => void) {
     const version = ++generation
     session = kind === 'member' ? { kind, userId, generation: version } : { kind, generation: version }
+    settleOrigin?.()
     listeners.forEach(listener => listener())
   }
   const port: CommunitySessionPort = {
     appBase: base, environment: 'test', current: () => session,
     onChange: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
-    invalidateUnauthorized: (reported) => {
-      assert.deepEqual(reported, session)
-      ++invalidations
-      change('unavailable')
-    },
-    requestOnce: (reported, input) => {
+    requestOnce: (reported, input, onTermination) => {
       assert.deepEqual(reported, session)
       const request = reported.kind === 'member'
         ? { ...input, headers: { ...input.headers, Authorization: 'Bearer synthetic-session' } }
@@ -56,7 +53,19 @@ function fixture(initial: CommunitySession = { kind: 'member', generation: 1, us
       assert.deepEqual([request.cache, request.retries, request.redirect, request.credentials], ['no-store', 0, 'error', 'omit'])
       const next = queue.shift()
       assert.ok(next, `unexpected ${request.method} ${request.url}`)
-      return { result: next instanceof Error ? Promise.reject(next) : Promise.resolve(next), cancel: () => { ++cancels } }
+      const captured = session
+      let cancelled = false
+      return {
+        result: (next instanceof Error ? Promise.reject(next) : Promise.resolve(next)).then((reply) => {
+          if (!cancelled && captured === session && reply.status === 401) {
+            ++invalidations
+            change('unavailable', alice, () => onTermination?.(isUnauthorized(reply) ? 'unauthorized' : 'invalid-401'))
+            throw new Error('session terminated')
+          }
+          return reply
+        }),
+        cancel: () => { cancelled = true; ++cancels },
+      }
     },
   }
   const options = { origin, app: 'precision-speed', environment: 'test', session: port, capabilities: () => controls, now: () => now }

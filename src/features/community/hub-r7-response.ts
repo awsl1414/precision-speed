@@ -1,5 +1,7 @@
+import type { HubCommunityTermination } from '../../platform/hub/community-port.ts'
 import type { HubHttpResponse } from '../../platform/hub/transport.ts'
 import type { Issue } from './hub-r7-contract.ts'
+import { hasJsonResponseMetadata, isUnauthorized, responseHeader } from '../../platform/hub/protocol.ts'
 import { issues, positive, shape, string } from './hub-r7-contract.ts'
 
 type LocalCode = 'UNAVAILABLE' | 'AUTH_REQUIRED' | 'SESSION_CHANGED' | 'CANCELLED' | 'PROTOCOL' | 'BAD_REQUEST' | 'CURSOR_INVALID' | 'CONFLICT' | 'REQUEST_EXPIRED'
@@ -23,9 +25,8 @@ export function fail(code: ServiceCode, detail?: Omit<CommunityFailure, 'code' |
   return { ok: false, error: { code, retryable: code === 'UNAVAILABLE' || code === 'REVIEW_UNAVAILABLE' || code === 'RATE_LIMITED', ...detail } }
 }
 
-function header(response: HubHttpResponse, name: string) {
-  const keys = Object.keys(response.headers).filter(key => key.toLowerCase() === name)
-  return keys.length === 1 ? response.headers[keys[0]] : undefined
+export function sessionTermination(reason: HubCommunityTermination): Failed {
+  return reason === 'unauthorized' ? fail('AUTH_REQUIRED', { status: 401 }) : fail('PROTOCOL')
 }
 const errorBody = shape<{ code: string, message: string, details: unknown }>({ code: string, message: string, details: (_): _ is unknown => true })
 const issueDetails = shape({ issues })
@@ -37,11 +38,10 @@ const dependencyFailure = ['408/request_timeout', '500/internal_error', '502/bad
 
 export function decode<T>(response: HubHttpResponse, allowed: readonly number[], guard: (value: unknown) => value is T, submission: boolean): CommunityResult<{ status: number, data: T }> {
   const { status, body } = response
-  if (!header(response, 'x-request-id')?.trim()
-    || !header(response, 'cache-control')?.split(',').some(value => value.trim().toLowerCase() === 'no-store')
-    || header(response, 'content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+  if (status === 401)
+    return sessionTermination(isUnauthorized(response) ? 'unauthorized' : 'invalid-401')
+  if (!hasJsonResponseMetadata(response))
     return fail('PROTOCOL')
-  }
   if (allowed.includes(status)) {
     return guard(body) ? ok({ status, data: body }) : fail('PROTOCOL')
   }
@@ -50,10 +50,8 @@ export function decode<T>(response: HubHttpResponse, allowed: readonly number[],
 
   const { details } = body
   const pair = `${status}/${body.code}`
-  if (pair === '401/unauthorized' && details === null && header(response, 'www-authenticate')?.toLowerCase() === 'bearer')
-    return fail('AUTH_REQUIRED', { status })
   if (pair === '429/too_many_requests' && details === null) {
-    const seconds = header(response, 'retry-after')
+    const seconds = responseHeader(response, 'retry-after')
     if (seconds && /^\d+$/.test(seconds) && positive(Number(seconds)))
       return fail('RATE_LIMITED', { status, retryAfterSeconds: Number(seconds) })
   }

@@ -4,13 +4,18 @@ import { requestPolicy } from './transport.ts'
 export type HubSessionSnapshot = { readonly generation: number, readonly kind: 'guest' | 'unavailable' }
   | { readonly generation: number, readonly kind: 'member', readonly userId: string }
 
+export type HubCommunityTermination = 'unauthorized' | 'invalid-401'
+
 export interface HubCommunityPort {
   readonly appBase: string
   readonly environment: string
   readonly current: () => HubSessionSnapshot
   readonly onChange: (listener: () => void) => () => void
-  readonly requestOnce: (session: HubSessionSnapshot, request: HubHttpRequest) => HubTask<HubHttpResponse>
-  readonly invalidateUnauthorized: (session: HubSessionSnapshot) => void
+  readonly requestOnce: (
+    session: HubSessionSnapshot,
+    request: HubHttpRequest,
+    onTermination?: (reason: HubCommunityTermination) => void,
+  ) => HubTask<HubHttpResponse>
 }
 
 export interface HubCommunityBinding {

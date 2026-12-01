@@ -6,7 +6,7 @@ import type { CommunityHttpRequest, CommunitySession, CommunitySessionPort } fro
 import { appBase } from '../../platform/hub/transport.ts'
 import { deletePostSpec, deleteReplySpec, firstPostSpec, replySpec, revisionPostSpec } from './hub-r7-actions.ts'
 import { authorDetail, authorSummary, category, context, draftStatus, integer, page, pathSegment, positive, postDetail, postSummary, record, reply } from './hub-r7-contract.ts'
-import { decode, fail, ok } from './hub-r7-response.ts'
+import { decode, fail, ok, sessionTermination } from './hub-r7-response.ts'
 import type { ActionHeaders, ConfirmedAction } from './hub-r7-ledger.ts'
 import { createWriteLedger } from './hub-r7-ledger.ts'
 import { delivered, freezeJson, sameSession } from './hub-r7-session-utils.ts'
@@ -116,7 +116,7 @@ export function createHubR7Community(options: CommunityOptions) {
     function changed() { abort('SESSION_CHANGED') }
     active.add(changed)
     try {
-      task = enabledPort.requestOnce(session, request)
+      task = enabledPort.requestOnce(session, request, reason => finish(sessionTermination(reason)))
       if (!active.has(changed))
         task.cancel()
       void task.result.then((response) => {
@@ -130,17 +130,7 @@ export function createHubR7Community(options: CommunityOptions) {
           finish(fail('UNAVAILABLE'))
           return
         }
-        const value = decode(response, statuses, guard, write?.submission === true)
-        finish(value)
-        if (!value.ok && value.error.code === 'AUTH_REQUIRED' && session.kind === 'member') {
-          try {
-            enabledPort.invalidateUnauthorized(session)
-          }
-          catch {
-            transportFailed = true
-            notifyChange()
-          }
-        }
+        finish(response.status === 401 ? fail('PROTOCOL') : decode(response, statuses, guard, write?.submission === true))
       }).catch(() => finish(fail('UNAVAILABLE')))
     }
     catch {

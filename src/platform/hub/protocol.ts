@@ -33,21 +33,50 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function header(response: HubHttpResponse, name: string): string | undefined {
+export function responseHeader(response: HubHttpResponse, name: string): string | undefined {
+  if (!object(response.headers))
+    return
   const keys = Object.keys(response.headers).filter(key => key.toLowerCase() === name)
-  return keys.length === 1 ? response.headers[keys[0]] : undefined
+  const value = keys.length === 1 ? response.headers[keys[0]] : undefined
+  return typeof value === 'string' ? value : undefined
+}
+
+function hasResponseMetadata(response: HubHttpResponse): boolean {
+  return !!responseHeader(response, 'x-request-id')?.trim()
+    && responseHeader(response, 'cache-control')?.split(',').some(value => value.trim().toLowerCase() === 'no-store') === true
+}
+
+function hasJsonType(response: HubHttpResponse): boolean {
+  return responseHeader(response, 'content-type')?.split(';')[0].trim().toLowerCase() === 'application/json'
+}
+
+export function hasJsonResponseMetadata(response: HubHttpResponse): boolean {
+  return hasResponseMetadata(response) && hasJsonType(response)
+}
+
+export function isUnauthorized(response: HubHttpResponse): boolean {
+  const { body } = response
+  return response.status === 401 && hasJsonResponseMetadata(response)
+    && responseHeader(response, 'www-authenticate')?.toLowerCase() === 'bearer'
+    && object(body) && Object.getPrototypeOf(body) === Object.prototype && Object.keys(body).length === 3
+    && ['code', 'message', 'details'].every(key => Object.prototype.hasOwnProperty.call(body, key))
+    && body.code === 'unauthorized' && typeof body.message === 'string' && body.details === null
 }
 
 export function readResponse(response: HubHttpResponse, expected: 200 | 201 | 204): HubResult<unknown> {
   const { status, body } = response
-  if (!header(response, 'x-request-id')?.trim()
-    || !header(response, 'cache-control')?.split(',').some(value => value.trim().toLowerCase() === 'no-store')) {
+  if (status === 401) {
+    return expected !== 201 && isUnauthorized(response)
+      ? { ok: false, error: { kind: 'hub-error', status, code: 'unauthorized' } }
+      : fail('protocol')
+  }
+  if (!hasResponseMetadata(response)) {
     return fail('protocol')
   }
   if (expected === 204 && status === 204) {
     return body === undefined ? ok(undefined) : fail('protocol')
   }
-  if (header(response, 'content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+  if (!hasJsonType(response)) {
     return fail('protocol')
   }
   if (status === expected) {
@@ -55,10 +84,6 @@ export function readResponse(response: HubHttpResponse, expected: 200 | 201 | 20
   }
   if (!object(body) || typeof body.message !== 'string' || body.details !== null) {
     return fail('protocol')
-  }
-  if (status === 401 && expected !== 201 && body.code === 'unauthorized'
-    && header(response, 'www-authenticate')?.toLowerCase() === 'bearer') {
-    return { ok: false, error: { kind: 'hub-error', status, code: 'unauthorized' } }
   }
   if (Object.prototype.hasOwnProperty.call(errors, status)) {
     const codes = errors[status as keyof typeof errors]
