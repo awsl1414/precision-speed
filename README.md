@@ -60,6 +60,8 @@ MCP 源配置在 `.rulesync/mcp.jsonc`。`pnpm rulesync` 为 Codex、Claude Code
 
 微信开发者工具冷启动修复随 `pnpm install` 应用。macOS 使用官方 `cli auto` 建立 WebSocket，按 CLI 返回的实际端口连接，并等待 AppService 就绪后登记会话。等待监听和校验服务进程各有独立的时限。使用相同依赖版本的其他项目可复用 `patchedDependencies` 声明的三个补丁。 [pnpm 配置](pnpm-workspace.yaml)
 
+Arch 的 `wechat-devtools-linux` 软件包使用 `/usr/bin/wechat-devtools-cli` 启动 `/opt/wechat-devtools-linux` 中的应用。安装项目依赖后，已有的 CLI 配置无需修改。用 `pnpm wv ide devtools list --json` 确认系统入口返回实际应用路径、版本和渠道；此命令不会启动 IDE。Linux 下连接 IDE 需要安装 `lsof`，以校验监听端口的进程归属。用 `node --test tests/wechat-devtools-installation.test.mjs` 运行回归测试（监听进程归属用例也需要 `lsof`）。
+
 ### 本机 Figma MCP
 
 1. 安装项目依赖并运行 `pnpm rulesync`。升级前用旧版 `pnpm figma:stop` 停旧后台，在原终端按 `Ctrl+C` 停旧前台，或正常退出运行旧 stdio 实例的客户端。新版不会接管旧实例；回退前先用新版 `pnpm figma:stop` 停新版实例。
