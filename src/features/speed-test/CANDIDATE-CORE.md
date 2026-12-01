@@ -1,0 +1,22 @@
+# 新版候选与完成事实内核
+
+此内核未接线。旧入口仍是基线上原有路径，不是新版的兼容或回退路径；最终装配需退役旧 HTTP 测速。
+
+## 宿主接线边界
+
+- `platform/speed-test/candidate-source-v1.ts` 接收注入的匿名 GET、应用键、适配键查询及单调时钟。宿主须使用配置并获准的 Hub HTTPS origin，不发送凭据、不跟随跳转，在解码前限制响应体，返回原始响应字节。应长持有同一应用的 source 以保留 429 等待；每次用户主动发起用新的轮次 ID、同一时钟与该轮起点，不复用候选。没有请求口或允许运行的条件时不构造或调用它。
+- `platform/speed-test/candidate-dto-v1.ts` 检查整批后才允许按支持键筛选。WSS 按规范主机与实际端口去重；实际调用使用原始 URL。`matchesCandidateDomains` 只比对已归一化的两栏证据（HTTPS 保留显式端口形态）；它不证明 AppID 配置、运营许可或 TLS 生效。无获准参数时拒绝查询串，不从例址推导路径或参数。
+- `features/speed-test/candidate-measurement.ts` 接收本轮选中的 ID。`authorize` 必须是无网络的检查，按完整端点、真实用途、具体端口和许可决定是否提供可核对的端点指纹；缺证据即拒绝。`open` 只创建一个可控连接，不重试、不换站；`download`、`upload` 应按给定截止与载荷上限停止调度（包括控制、握手、尾量在内的协议约束仍须经许可确定）。注入操作的 `cancel` 和连接的 `close` 必须能立即停止新的调度并释放监听；已在途的物理传输可能不能追回。注入时钟和定时器须共用一个单调时间轴，定时回调不得同步触发。
+- 适配器只在确认应用层有效结束后归一化方向事实（内部边界，不是帧格式）。两方向都带 `snapshotVersion`、`endpointFingerprint`、`measurementRound`、`direction`、`validEnd` 和 `elapsedMs`；下载还带 `effectiveBytes`，上传还带 `serverReceivedBytes` 和 `ackRound`。握手及 `send` 完成不产生事实，活性标记不得计入有效载荷。短窗达到载荷上限但有效结束时标 `limited`；单向有效至多得到 `partial`，不填零。`complete` 只证明同站同轮双向完成，不等于成绩资格；必需时延、口径、落地与上报不在此切片内。
+- `selectionDeadlineMs` 提供共享选站起点下单站的截止计算，不负责选站调度、探测并行和时延排名。新宿主须自行负责单轮调度、取消入口（切网、离页、后台等）和身份隔离，不允许阶段或读数晚到后逃过当前轮检查。
+
+## 定向验证
+
+使用已对账的只读 `fixture-v1.json`（`ps-speed-score-v1-reconcile.2`）；测试先校验 SHA-256，再将夹具内嵌套方向事实投影成内部适配器结果。未发现本切片所用字段与冻结合同矛盾。不复制夹具，不导入 Hub 代码；所有请求与连接均为本仓内存替身。
+
+```sh
+PS_CANDIDATE_FIXTURE=/path/to/fixture-v1.json node --test tests/speed-test/candidate-core.test.ts
+tsc --ignoreConfig --noEmit --strict --allowImportingTsExtensions --module nodenext --target es2020 --lib es2020 src/features/speed-test/{candidate-measurement,candidate-round-contract,round-timed-operation}.ts src/platform/speed-test/{candidate-dto-v1,candidate-source-v1}.ts
+```
+
+未验：获准的真实协议和端点规则、目标 AppID 两栏生效、真实 SocketTask 与断网/切网/后台释放、关闭调试的 iOS/Android Wi-Fi/蜂窝用户手测、整仓构建与联调。本切片不签收完整 3.1 或生产能力。

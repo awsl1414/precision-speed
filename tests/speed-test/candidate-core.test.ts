@@ -1,0 +1,365 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { measureCandidate } from '../../src/features/speed-test/candidate-measurement.ts'
+import { selectionDeadlineMs } from '../../src/features/speed-test/candidate-round-contract.ts'
+import { matchesCandidateDomains, parseCandidateDtoV1 } from '../../src/platform/speed-test/candidate-dto-v1.ts'
+import { createCandidateSourceV1 } from '../../src/platform/speed-test/candidate-source-v1.ts'
+
+const fixturePath = process.env.PS_CANDIDATE_FIXTURE
+assert.ok(fixturePath, 'Set PS_CANDIDATE_FIXTURE to the reconciled fixture-v1.json path')
+const fixtureBytes = readFileSync(fixturePath)
+assert.equal(createHash('sha256').update(fixtureBytes).digest('hex'), '056e45b9bf21eeffe63edbfe812ce5893942850945821bc16d31ee3a29cc609b')
+const fixture = JSON.parse(fixtureBytes.toString('utf8')).candidate
+const { response, completion } = fixture
+const station = response.candidates[0]
+const readRound = { roundStartedMs: 100, measurementRound: completion.measurementRound }
+
+function body(value: unknown) {
+  return new TextEncoder().encode(JSON.stringify(value)).buffer
+}
+
+function operation<T>(value: T) {
+  return { result: Promise.resolve(value), cancel() {} }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let cancels = 0
+  const result = new Promise<T>(done => resolve = done)
+  return { result, resolve, cancel: () => { cancels++ }, cancels: () => cancels }
+}
+
+function fakeClock() {
+  let now = 100
+  const timers = new Map<() => void, number>()
+  return {
+    now: () => now,
+    schedule(delay: number, fn: () => void) {
+      timers.set(fn, now + delay)
+      return () => { timers.delete(fn) }
+    },
+    move(ms: number, fireTimers = true) {
+      now += ms
+      if (fireTimers) {
+        for (const [fn, at] of timers) {
+          if (now >= at) {
+            timers.delete(fn)
+            fn()
+          }
+        }
+      }
+    },
+    pending: () => timers.size,
+  }
+}
+
+function withStation(fields: Record<string, unknown>) {
+  return { ...response, candidates: [{ ...station, ...fields }] }
+}
+
+function parse(value: unknown) {
+  return parseCandidateDtoV1(body(value))
+}
+
+test('N01/N02: confirmed fields and additions; reject an entire structurally invalid batch', () => {
+  assert.ok(parse({ ...withStation({ extra: true }), extra: true }))
+  for (const bad of [
+    { ...response, version: 2 },
+    { ...response, version: '1' },
+    { ...response, snapshotVersion: 'bad\n' },
+    { ...response, asOfMs: response.expiresAtMs },
+    { ...response, expiresAtMs: Number.MAX_SAFE_INTEGER + 1 },
+    { ...response, candidates: [] },
+    { ...response, candidates: [station, { ping_url: 'https://node-a.example.invalid' }] },
+    { ...response, candidates: [station, { ...station, socketUrl: 'wss://node-b.example.invalid/ws' }] },
+    { ...response, candidates: [station, { ...station, id: 'different', adapterId: 'unknown' }] },
+    { ...response, candidates: [
+      { ...station, socketUrl: 'wss://NODE-A.example.invalid' },
+      { ...station, id: 'b', socketUrl: 'wss://node-a.example.invalid:443/other' },
+    ] },
+    withStation({ operator: undefined }),
+    withStation({ label: 'line\nbreak' }),
+    withStation({ expiresAtMs: response.expiresAtMs - 1 }),
+    withStation({ budget: { ...station.budget, selectionMaxRequests: 2 } }),
+    withStation({ budget: { ...station.budget, uploadMaxMs: 6001 } }),
+    withStation({ budget: { ...station.budget, totalMaxBytes: 10 } }),
+    withStation({ control: { kind: 'socket', url: station.control.url } }),
+    withStation({ control: { ...station.control, url: 'https://b.node-a.example.invalid/hello' } }),
+    withStation({ control: { ...station.control, url: 'http://node-a.example.invalid/hello' } }),
+    { ...response, extra: '界'.repeat(12_000) },
+  ]) {
+    assert.equal(parse(bad), undefined)
+  }
+  assert.equal(parseCandidateDtoV1(Uint8Array.of(0xFF).buffer), undefined)
+  for (const url of [
+    'ws://node-a.example.invalid/ws', 'wss://127.0.0.1/ws', 'wss://0x7f.1/ws', 'wss://[::1]/ws',
+    'wss://node-a.example.invalid./ws', 'wss://*.example.invalid/ws', 'wss://localhost/ws',
+    'wss://node-a.example.invalid:0/ws', 'wss://node-a.example.invalid:65536/ws', 'wss://node-a.example.invalid:/ws',
+    'wss://user@node-a.example.invalid/ws', 'wss://node-a.example.invalid/ws#f', 'wss://node-a.example.invalid/ws?q=1',
+    'wss://node-a.example.invalid\\ws', 'wss://node-a.example.invalid/ws\n',
+  ]) {
+    assert.equal(parse(withStation({ socketUrl: url, control: { kind: 'socket' } })), undefined, url)
+  }
+})
+
+test('N03: declared endpoints retain port form; HTTPS and WSS use distinct domain evidence', () => {
+  const candidate = parse(response)!.candidates[0]
+  assert.equal(candidate.socket.url, station.socketUrl)
+  assert.equal(candidate.socket.explicitPort, 51090)
+  assert.ok(matchesCandidateDomains(candidate, fixture.matchingDomains))
+  assert.ok(!matchesCandidateDomains(candidate, {
+    requestdomain: fixture.matchingDomains.wsrequestdomain,
+    wsrequestdomain: fixture.matchingDomains.requestdomain,
+  }))
+  const socketUrl = 'wss://node-a.example.invalid:443/not-a-frozen-path'
+  const control = { kind: 'https-request', url: 'https://NODE-A.example.invalid:443/elsewhere' }
+  const variant = parse(withStation({ socketUrl, control }))!.candidates[0]
+  assert.equal(variant.socket.explicitPort, 443)
+  assert.equal(variant.socket.url, socketUrl)
+  assert.equal(variant.control.kind === 'https-request' && variant.control.endpoint.url, control.url)
+  const { wsrequestdomain } = fixture.matchingDomains
+  assert.ok(!matchesCandidateDomains(variant, { wsrequestdomain, requestdomain: ['https://node-a.example.invalid'] }))
+  assert.ok(matchesCandidateDomains(variant, { wsrequestdomain, requestdomain: ['https://node-a.example.invalid:443'] }))
+  const implicit = parse(withStation({ socketUrl: 'wss://node-a.example.invalid', control: { kind: 'socket' } }))!.candidates[0]
+  assert.equal(implicit.socket.explicitPort, null)
+  assert.equal(implicit.socket.effectivePort, 443)
+  assert.ok(matchesCandidateDomains(implicit, { requestdomain: [], wsrequestdomain }))
+})
+
+test('N02: once per active read, Retry-After fences user attempts, no automatic retry or fallback', async () => {
+  const clock = fakeClock()
+  let calls = 0
+  const read = createCandidateSourceV1({ clock, appKey: 'ps-a', isSupportedAdapter: () => false, request(input) {
+    calls++
+    assert.deepEqual(input, {
+      path: '/api/v1/apps/ps-a/precision-speed/speed-tests/candidates?use_ip_hint=false',
+      method: 'GET', maxResponseBytes: 32768, deadlineMs: 30100,
+    })
+    return operation(calls === 1
+      ? { status: 429, headers: { 'Retry-After': '2' }, body: body({ code: 'too_many_requests', message: '限流', details: null }) }
+      : { status: 200, headers: {}, body: body(response) })
+  } })
+  const first = read(readRound)
+  assert.equal((await read(readRound).result).kind, 'busy')
+  assert.deepEqual(await first.result, { kind: 'rate-limited', retryAtMs: 2100 })
+  clock.move(1999)
+  assert.equal((await read(readRound).result).kind, 'rate-limited')
+  clock.move(1)
+  assert.equal(calls, 1)
+  assert.equal((await read(readRound).result).kind, 'unavailable')
+  assert.equal(calls, 2)
+  assert.equal(clock.pending(), 0)
+})
+
+test('N02/N04: filter unknown adapters only after whole-batch validation and keep original order', async () => {
+  const clock = fakeClock()
+  const other = { ...station, id: 'other', adapterId: 'unknown', socketUrl: 'wss://node-b.example.invalid/ws', control: { kind: 'socket' } }
+  const last = { ...other, id: 'last', adapterId: station.adapterId, socketUrl: 'wss://node-c.example.invalid/ws' }
+  for (const candidates of [[station, other, last], [station, { ...other, expiresAtMs: 0 }, last]]) {
+    const read = createCandidateSourceV1({
+      clock, appKey: 'ps-a', isSupportedAdapter: key => key === station.adapterId,
+      request: () => operation({ status: 200, headers: {}, body: body({ ...response, candidates }) }),
+    })
+    const outcome = await read(readRound).result
+    if (candidates[1].expiresAtMs === 0) {
+      assert.equal(outcome.kind, 'invalid')
+    }
+    else {
+      assert.equal(outcome.kind, 'ready')
+      if (outcome.kind !== 'ready') throw new Error('missing batch')
+      assert.deepEqual(outcome.batch.candidates.map(candidate => candidate.id), [station.id, 'last'])
+      assert.equal(outcome.batch.deadlineMs, 30_100)
+      assert.equal(selectionDeadlineMs(outcome.batch, outcome.batch.candidates[0], 100, true), 1300)
+    }
+  }
+})
+
+test('N04: request consumes snapshot TTL and selection takes the lowest deadline', async () => {
+  for (const elapsed of [699, 700]) {
+    const clock = fakeClock()
+    clock.move(200)
+    const pending = deferred<{ status: number, headers: {}, body: ArrayBuffer }>()
+    const read = createCandidateSourceV1({ clock, appKey: 'ps-a', isSupportedAdapter: () => true, request: () => pending })
+    const result = read(readRound).result
+    clock.move(elapsed)
+    pending.resolve({ status: 200, headers: {}, body: body({ ...response, expiresAtMs: response.asOfMs + 700 }) })
+    const outcome = await result
+    if (elapsed === 700) {
+      assert.equal(outcome.kind, 'timeout')
+    }
+    else {
+      assert.equal(outcome.kind, 'ready')
+      if (outcome.kind !== 'ready') throw new Error('missing batch')
+      const { batch } = outcome
+      assert.equal(batch.deadlineMs, 1000)
+      assert.equal(selectionDeadlineMs(batch, batch.candidates[0], 999, true), 1000)
+    }
+  }
+})
+
+test('N04/N05: candidate request cancellation and whole-round expiration discard late responses', async () => {
+  for (const cancel of [true, false]) {
+    const clock = fakeClock()
+    const pending = deferred<{ status: number, headers: {}, body: ArrayBuffer }>()
+    const read = createCandidateSourceV1({ clock, appKey: 'ps-a', isSupportedAdapter: () => true, request: () => pending })
+    const attempt = read(readRound)
+    if (cancel) attempt.cancel()
+    else clock.move(30_000)
+    assert.equal((await attempt.result).kind, cancel ? 'cancelled' : 'timeout')
+    assert.equal(pending.cancels(), 1)
+    pending.resolve({ status: 429, headers: { 'Retry-After': '10' }, body: body(null) })
+    assert.equal(clock.pending(), 0)
+  }
+})
+
+const { snapshotVersion, endpointFingerprint, measurementRound } = completion
+const identity = { snapshotVersion, endpointFingerprint, measurementRound }
+const downloadFact = { ...completion.download, ...identity, direction: 'download' }
+const uploadFact = { ...completion.upload, ...identity, direction: 'upload' }
+
+function measurement(options: {
+  download?: unknown
+  upload?: unknown
+  authorized?: boolean
+  supported?: boolean
+  deadlineMs?: number
+  budget?: typeof station.budget
+  socketUrl?: string
+  waitForDownload?: ReturnType<typeof deferred<unknown>>
+  waitForUpload?: ReturnType<typeof deferred<unknown>>
+  profile?: 'wifi' | 'conservative'
+} = {}) {
+  const clock = fakeClock()
+  const dto = parse(withStation({ budget: options.budget ?? station.budget, socketUrl: options.socketUrl ?? station.socketUrl }))!
+  const calls: string[] = []
+  const limits: { deadlineMs: number, maxBytes: number }[] = []
+  const job = measureCandidate({
+    batch: { snapshotVersion, measurementRound, candidates: dto.candidates, deadlineMs: options.deadlineMs ?? 30_100 },
+    candidateId: station.id,
+    clock,
+    profile: options.profile ?? 'conservative',
+    adapterFor: id => options.supported !== false && id === station.adapterId ? {
+      authorize: candidate => options.authorized !== false && candidate.socket.explicitPort === 51090 ? endpointFingerprint : undefined,
+      open(candidate, round) {
+        assert.equal(candidate.socket.url, station.socketUrl)
+        assert.deepEqual(round, identity)
+        calls.push('open')
+        return {
+          download(limit) {
+            calls.push('download')
+            limits.push(limit)
+            if (options.waitForDownload) return options.waitForDownload
+            clock.move(1024)
+            return operation(options.download ?? downloadFact)
+          },
+          upload(limit) {
+            calls.push('upload')
+            limits.push(limit)
+            if (options.waitForUpload) return options.waitForUpload
+            clock.move(512)
+            return operation(options.upload ?? uploadFact)
+          },
+          close: () => { calls.push('close') },
+        }
+      },
+    } : undefined,
+  })
+  return { job, clock, calls, limits }
+}
+
+test('N05: complete same-station, same-round download and server receipt; short complete capped upload is limited', async () => {
+  const { job, calls, limits, clock } = measurement()
+  assert.deepEqual(await job.result, {
+    kind: 'complete',
+    download: { bytes: 65536, elapsedMs: 1024, limited: false },
+    upload: { bytes: 65536, elapsedMs: 512, limited: true },
+  })
+  assert.deepEqual(calls, ['open', 'download', 'upload', 'close'])
+  assert.deepEqual(limits, [{ deadlineMs: 6100, maxBytes: 65536 }, { deadlineMs: 7124, maxBytes: 65536 }])
+  assert.equal(clock.pending(), 0)
+})
+
+test('N05: no formal upload after handshake, eight-byte marker, missing end, mismatched station or over-budget download', async () => {
+  for (const download of [
+    { opened: true }, new Uint8Array(8), { ...downloadFact, validEnd: undefined },
+    { ...downloadFact, endpointFingerprint: 'wrong' }, { ...downloadFact, effectiveBytes: 65537 },
+    { ...downloadFact, elapsedMs: 1025 },
+  ]) {
+    const { job, calls } = measurement({ download })
+    assert.equal((await job.result).kind, 'failed')
+    assert.deepEqual(calls, ['open', 'download', 'close'])
+  }
+})
+
+test('N05: send success, missing receipt, prior-round receipt, or wrong snapshot cannot complete the round', async () => {
+  for (const upload of [
+    { sent: true }, { ...uploadFact, serverReceivedBytes: undefined },
+    { ...uploadFact, ackRound: 'previous-round' }, { ...uploadFact, measurementRound: 'previous-round' },
+    { ...uploadFact, snapshotVersion: 'previous-publication' }, { ...uploadFact, serverReceivedBytes: 65537 },
+  ]) {
+    const { job } = measurement({ upload })
+    assert.deepEqual(await job.result, {
+      kind: 'partial', reason: 'failed', download: { bytes: 65536, elapsedMs: 1024, limited: false },
+    })
+  }
+})
+
+test('N02/N03: missing adapter or exact-endpoint permission makes zero connection attempts', async () => {
+  for (const options of [{ supported: false }, { authorized: false }, { socketUrl: 'wss://node-a.example.invalid:443/ws' }]) {
+    const { job, calls } = measurement(options)
+    assert.equal((await job.result).kind, 'unavailable')
+    assert.deepEqual(calls, [])
+  }
+})
+
+test('N04/N05: lower budget limits and consumed bytes forbid further work', async () => {
+  for (const profile of ['wifi', 'conservative'] as const) {
+    const { job, limits } = measurement({
+      profile, budget: { ...station.budget, downloadMaxBytes: 20_000_000, uploadMaxBytes: 20_000_000, totalMaxBytes: 20_000_000 },
+    })
+    assert.equal((await job.result).kind, 'complete')
+    const cap = profile === 'wifi' ? 12_681_216 : 3_244_032
+    assert.equal(limits[0].maxBytes, cap)
+    assert.equal(limits[1].maxBytes, cap - 65536)
+  }
+  const { job, calls } = measurement({ budget: { ...station.budget, totalMaxBytes: 65536 } })
+  assert.equal((await job.result).kind, 'partial')
+  assert.deepEqual(calls, ['open', 'download', 'close'])
+})
+
+test('N05: a capped upload at its own deadline is partial; cancellation hides even the download', async () => {
+  for (const cancel of [true, false]) {
+    const pending = deferred<unknown>()
+    const budget = { ...station.budget, uploadMaxMs: 513 }
+    const { job, calls, clock, limits } = measurement({ waitForUpload: pending, budget })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.deepEqual(limits[1], { deadlineMs: 1637, maxBytes: 65536 })
+    if (cancel) job.cancel()
+    else clock.move(513)
+    assert.equal((await job.result).kind, cancel ? 'cancelled' : 'partial')
+    pending.resolve(uploadFact)
+    assert.deepEqual(calls, ['open', 'download', 'upload', 'close'])
+    assert.equal(pending.cancels(), 1)
+    assert.equal(clock.pending(), 0)
+  }
+})
+
+test('N04/N05: expired before opening, cancel/timeout in flight, and equal-deadline callback without timer delivery', async () => {
+  const expired = measurement({ deadlineMs: 100 })
+  assert.equal((await expired.job.result).kind, 'timeout')
+  assert.deepEqual(expired.calls, [])
+  for (const mode of ['cancel', 'timer', 'callback']) {
+    const pending = deferred<unknown>()
+    const { job, clock, calls, limits } = measurement({ waitForDownload: pending, deadlineMs: 1200 })
+    assert.equal(limits[0].deadlineMs, 1200)
+    if (mode === 'cancel') job.cancel()
+    else clock.move(1100, mode === 'timer')
+    pending.resolve(downloadFact)
+    assert.equal((await job.result).kind, mode === 'cancel' ? 'cancelled' : 'timeout')
+    assert.deepEqual(calls, ['open', 'download', 'close'])
+    assert.equal(pending.cancels(), 1)
+    assert.equal(clock.pending(), 0)
+  }
+})

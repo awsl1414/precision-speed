@@ -1,0 +1,166 @@
+import type { CandidateBatch, RoundCandidate, RoundClock, RoundOperation } from './candidate-round-contract.ts'
+import { runTimedOperation } from './round-timed-operation.ts'
+
+export interface RoundIdentity {
+  readonly snapshotVersion: string
+  readonly endpointFingerprint: string
+  readonly measurementRound: string
+}
+
+export interface PhaseLimits {
+  readonly deadlineMs: number
+  readonly maxBytes: number
+}
+
+export interface MeasurementConnection {
+  download: (limits: PhaseLimits) => RoundOperation<unknown>
+  upload: (limits: PhaseLimits) => RoundOperation<unknown>
+  close: () => void
+}
+
+export interface MeasurementAdapter {
+  authorize: (candidate: RoundCandidate) => string | undefined
+  open: (candidate: RoundCandidate, identity: RoundIdentity, limits: PhaseLimits) => MeasurementConnection
+}
+
+interface DirectionReading {
+  readonly bytes: number
+  readonly elapsedMs: number
+  readonly limited: boolean
+}
+
+type MeasurementOutcome =
+  | { readonly kind: 'complete', readonly download: DirectionReading, readonly upload: DirectionReading }
+  | { readonly kind: 'partial', readonly download: DirectionReading, readonly reason: 'timeout' | 'failed' | 'budget' }
+  | { readonly kind: 'timeout' | 'failed' | 'cancelled' | 'unavailable' }
+
+const NETWORK_MAX_BYTES = { wifi: 12_681_216, conservative: 3_244_032 }
+
+type MeasurementInput = {
+  readonly batch: CandidateBatch
+  readonly candidateId: string
+  readonly clock: RoundClock
+  readonly profile: keyof typeof NETWORK_MAX_BYTES
+  readonly adapterFor: (id: string) => MeasurementAdapter | undefined
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readDirection(
+  fact: unknown,
+  direction: 'download' | 'upload',
+  identity: RoundIdentity,
+  maxBytes: number,
+  maxElapsedMs: number,
+): DirectionReading | undefined {
+  if (!record(fact) || fact.snapshotVersion !== identity.snapshotVersion
+    || fact.endpointFingerprint !== identity.endpointFingerprint || fact.measurementRound !== identity.measurementRound
+    || fact.direction !== direction || fact.validEnd !== true) {
+    return
+  }
+  if (direction === 'upload' && fact.ackRound !== identity.measurementRound) {
+    return
+  }
+  const bytes = direction === 'download' ? fact.effectiveBytes : fact.serverReceivedBytes
+  const { elapsedMs } = fact
+  if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > maxBytes
+    || typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs) || elapsedMs <= 0 || elapsedMs > maxElapsedMs) {
+    return
+  }
+  return { bytes, elapsedMs, limited: elapsedMs < 1000 && bytes === maxBytes }
+}
+
+export function measureCandidate(input: MeasurementInput): RoundOperation<MeasurementOutcome> {
+  const { batch, candidateId, clock, profile, adapterFor } = input
+  let cancelled = false
+  let connection: MeasurementConnection | undefined
+  let stopPhase: (() => void) | undefined
+  const close = () => {
+    const active = connection
+    connection = undefined
+    try {
+      active?.close()
+    }
+    catch {
+      // 宿主释放异常不能把已封存的轮次变回运行态。
+    }
+  }
+
+  const run = async (): Promise<MeasurementOutcome> => {
+    if (clock.now() >= batch.deadlineMs) {
+      return { kind: 'timeout' }
+    }
+    const candidate = batch.candidates.find(entry => entry.id === candidateId)
+    const adapter = candidate && adapterFor(candidate.adapterId)
+    const endpointFingerprint = candidate && adapter?.authorize(candidate)
+    if (!candidate || !adapter || !endpointFingerprint) {
+      return { kind: 'unavailable' }
+    }
+    const identity = Object.freeze({ snapshotVersion: batch.snapshotVersion, measurementRound: batch.measurementRound, endpointFingerprint })
+    const { budget } = candidate
+    const totalBytes = Math.min(budget.totalMaxBytes, NETWORK_MAX_BYTES[profile])
+
+    const phase = async (direction: 'download' | 'upload', maxMs: number, maxBytes: number) => {
+      const startedMs = clock.now()
+      const deadlineMs = Math.min(batch.deadlineMs, startedMs + maxMs)
+      const limits = Object.freeze({ deadlineMs, maxBytes })
+      const operation = runTimedOperation(clock, deadlineMs, () => {
+        const active = connection ?? adapter.open(candidate, identity, limits)
+        connection = active
+        if (clock.now() >= deadlineMs) {
+          throw new Error('deadline')
+        }
+        return active[direction](limits)
+      })
+      stopPhase = operation.cancel
+      const outcome = await operation.result
+      stopPhase = undefined
+      if (cancelled) {
+        return { kind: 'cancelled' } as const
+      }
+      const now = clock.now()
+      if (now >= deadlineMs) {
+        return { kind: 'timeout' } as const
+      }
+      if (outcome.kind !== 'received') {
+        return outcome
+      }
+      const reading = readDirection(outcome.value, direction, identity, maxBytes, now - startedMs)
+      return reading ? { kind: 'valid' as const, reading } : { kind: 'failed' as const }
+    }
+
+    const download = await phase('download', budget.downloadMaxMs, Math.min(totalBytes, budget.downloadMaxBytes))
+    if (cancelled) {
+      return { kind: 'cancelled' }
+    }
+    if (download.kind !== 'valid') {
+      return download
+    }
+    const uploadMax = Math.min(totalBytes - download.reading.bytes, budget.uploadMaxBytes)
+    if (uploadMax <= 0 || clock.now() >= batch.deadlineMs) {
+      return { kind: 'partial', download: download.reading, reason: uploadMax <= 0 ? 'budget' : 'timeout' }
+    }
+    const upload = await phase('upload', budget.uploadMaxMs, uploadMax)
+    if (cancelled) {
+      return { kind: 'cancelled' }
+    }
+    if (upload.kind === 'valid' && clock.now() < batch.deadlineMs) {
+      return { kind: 'complete', download: download.reading, upload: upload.reading }
+    }
+    return { kind: 'partial', download: download.reading, reason: upload.kind === 'failed' ? 'failed' : 'timeout' }
+  }
+
+  return {
+    result: run().catch((): MeasurementOutcome => ({ kind: 'failed' })).then((outcome): MeasurementOutcome => {
+      close()
+      return cancelled ? { kind: 'cancelled' } : outcome
+    }),
+    cancel() {
+      cancelled = true
+      stopPhase?.()
+      close()
+    },
+  }
+}

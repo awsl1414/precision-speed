@@ -1,0 +1,154 @@
+import type { CandidateBudget, CandidateEndpoint, RoundCandidate } from '../../features/speed-test/candidate-round-contract.ts'
+
+export const CANDIDATE_BODY_MAX_BYTES = 32 * 1024
+
+const TOKEN = /^[A-Z0-9._-]{1,128}$/i
+const CONTROL_CHAR = /[\x00-\x1F\x7F-\x9F]/
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const ENDPOINT = /^(https|wss):\/\/([a-z0-9.-]+)(?::([0-9]+))?(\/(?:[a-z0-9._~!$&'()*+,;=:@/-]|%[\da-f]{2})*)?$/i
+
+type Scheme = 'https' | 'wss'
+
+export interface CandidateDtoV1 {
+  readonly snapshotVersion: string
+  readonly asOfMs: number
+  readonly expiresAtMs: number
+  readonly candidates: readonly RoundCandidate[]
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function text(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && [...value].length <= 80 && !CONTROL_CHAR.test(value)
+}
+
+function nullableText(value: unknown): value is string | null {
+  return value === null || text(value)
+}
+
+function token(value: unknown): value is string {
+  return typeof value === 'string' && TOKEN.exec(value)?.[0] === value
+}
+
+function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
+}
+
+function endpoint(url: unknown, scheme: Scheme): CandidateEndpoint | undefined {
+  if (typeof url !== 'string' || url.length > 2048) {
+    return
+  }
+  const match = ENDPOINT.exec(url)
+  if (!match || match[0] !== url || match[1].toLowerCase() !== scheme) {
+    return
+  }
+  const hostname = match[2].toLowerCase()
+  const labels = hostname.split('.')
+  const lastLabel = labels[labels.length - 1]
+  const explicitPort = match[3] === undefined ? null : Number(match[3])
+  if (hostname.length > 253 || labels.length < 2 || !labels.every(label => DNS_LABEL.test(label))
+    || /^(?:[0-9]+|0x[0-9a-f]*)$/.test(lastLabel)
+    || (explicitPort !== null && !integer(explicitPort, 1, 65535))) {
+    return
+  }
+  return { url, hostname, explicitPort, effectivePort: explicitPort ?? 443 }
+}
+
+function budget(value: unknown): CandidateBudget | undefined {
+  if (!record(value)) {
+    return
+  }
+  const { selectionMaxMs, selectionMaxRequests, downloadMaxMs, uploadMaxMs, downloadMaxBytes, uploadMaxBytes, totalMaxBytes } = value
+  if (!integer(selectionMaxMs, 1, 2000) || selectionMaxRequests !== 1
+    || !integer(downloadMaxMs, 1, 6000) || !integer(uploadMaxMs, 1, 6000)
+    || !integer(totalMaxBytes, 1) || !integer(downloadMaxBytes, 1, totalMaxBytes) || !integer(uploadMaxBytes, 1, totalMaxBytes)) {
+    return
+  }
+  return { selectionMaxMs, selectionMaxRequests, downloadMaxMs, uploadMaxMs, downloadMaxBytes, uploadMaxBytes, totalMaxBytes }
+}
+
+function readNode(node: unknown, batchExpiresAtMs: number): RoundCandidate | undefined {
+  if (!record(node)) {
+    return
+  }
+  const { id, label, operator, province, city, adapterId, expiresAtMs, socketUrl, control } = node
+  if (!token(id) || !text(label) || !nullableText(operator) || !nullableText(province) || !nullableText(city)
+    || !token(adapterId) || !integer(expiresAtMs, batchExpiresAtMs) || !record(control)) {
+    return
+  }
+  const socket = endpoint(socketUrl, 'wss')
+  const limits = budget(node.budget)
+  if (!socket || !limits) {
+    return
+  }
+  const common = { id, label, operator, province, city, adapterId, socket, budget: limits }
+  if (control.kind === 'https-request') {
+    const https = endpoint(control.url, 'https')
+    if (https?.hostname === socket.hostname) {
+      return { ...common, control: { kind: 'https-request', endpoint: https } }
+    }
+  }
+  else if (control.kind === 'socket' && !('url' in control)) {
+    return { ...common, control: { kind: 'socket' } }
+  }
+}
+
+export function readCandidateJson(body: ArrayBuffer): unknown {
+  if (body.byteLength > CANDIDATE_BODY_MAX_BYTES) {
+    return
+  }
+  try {
+    let encoded = ''
+    const hex = '0123456789abcdef'
+    for (const byte of new Uint8Array(body)) {
+      encoded += `%${hex[byte >> 4]}${hex[byte & 15]}`
+    }
+    return JSON.parse(decodeURIComponent(encoded)) as unknown
+  }
+  catch {
+    return undefined
+  }
+}
+
+export function parseCandidateDtoV1(body: ArrayBuffer): CandidateDtoV1 | undefined {
+  const data = readCandidateJson(body)
+  if (!record(data) || data.version !== 1 || !token(data.snapshotVersion)
+    || !integer(data.asOfMs, 0) || !integer(data.expiresAtMs, data.asOfMs + 1)
+    || !Array.isArray(data.candidates) || data.candidates.length < 1 || data.candidates.length > 3) {
+    return
+  }
+  const candidates: RoundCandidate[] = []
+  const ids = new Set<string>()
+  const destinations = new Set<string>()
+  for (const node of data.candidates as unknown[]) {
+    const candidate = readNode(node, data.expiresAtMs)
+    if (!candidate) {
+      return
+    }
+    // 同一接收主机和实际端口不因路径或显式默认端口不同而获得第二个探测名额。
+    const destination = `${candidate.socket.hostname}:${candidate.socket.effectivePort}`
+    if (ids.has(candidate.id) || destinations.has(destination)) {
+      return
+    }
+    ids.add(candidate.id)
+    destinations.add(destination)
+    candidates.push(candidate)
+  }
+  return { snapshotVersion: data.snapshotVersion, asOfMs: data.asOfMs, expiresAtMs: data.expiresAtMs, candidates }
+}
+
+export function matchesCandidateDomains(
+  candidate: RoundCandidate,
+  domains: { readonly requestdomain: readonly string[], readonly wsrequestdomain: readonly string[] },
+): boolean {
+  if (!domains.wsrequestdomain.includes(`wss://${candidate.socket.hostname}`)) {
+    return false
+  }
+  if (candidate.control.kind === 'socket') {
+    return true
+  }
+  const origin = /^https:\/\/[^/]+/i.exec(candidate.control.endpoint.url)?.[0]
+  return origin !== undefined && domains.requestdomain.includes(origin.toLowerCase())
+}

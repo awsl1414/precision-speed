@@ -1,0 +1,134 @@
+import type { CandidateBatch, RoundClock, RoundOperation } from '../../features/speed-test/candidate-round-contract.ts'
+import { ROUND_LIMIT_MS } from '../../features/speed-test/candidate-round-contract.ts'
+import { runTimedOperation } from '../../features/speed-test/round-timed-operation.ts'
+import { CANDIDATE_BODY_MAX_BYTES, parseCandidateDtoV1, readCandidateJson } from './candidate-dto-v1.ts'
+
+interface CandidateResponse {
+  readonly status: number
+  readonly body: ArrayBuffer
+  readonly headers: Readonly<Record<string, unknown>>
+}
+
+interface SourceDependencies {
+  readonly clock: RoundClock
+  readonly appKey: string
+  readonly isSupportedAdapter: (adapterId: string) => boolean
+  readonly request: (input: {
+    readonly path: string
+    readonly method: 'GET'
+    readonly maxResponseBytes: number
+    readonly deadlineMs: number
+  }) => RoundOperation<CandidateResponse>
+}
+
+type CandidateRead =
+  | { readonly kind: 'ready', readonly batch: CandidateBatch }
+  | { readonly kind: 'rate-limited', readonly retryAtMs: number | null }
+  | { readonly kind: 'cancelled' | 'timeout' | 'failed' | 'invalid' | 'unavailable' | 'busy' }
+
+function retryDelayMs(headers: CandidateResponse['headers']): number | undefined {
+  const names = Object.keys(headers).filter(name => name.toLowerCase() === 'retry-after')
+  const value = names.length === 1 ? headers[names[0]] : undefined
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const delay = Number(value.trim()) * 1000
+    if (Number.isSafeInteger(delay) && delay > 0) {
+      return delay
+    }
+  }
+}
+
+const ERROR_CODES = new Map<number, string>([
+  [400, 'bad_request'], [404, 'not_found'], [422, 'invalid_input'], [429, 'too_many_requests'], [503, 'service_unavailable'],
+])
+
+function validError(status: number, body: ArrayBuffer): boolean {
+  const expected = ERROR_CODES.get(status)
+  const value = readCandidateJson(body)
+  if (!expected || typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  const { code, message, details } = value as Record<string, unknown>
+  return code === expected && typeof message === 'string' && message.trim().length > 0 && details === null
+}
+
+function finished(value: CandidateRead): RoundOperation<CandidateRead> {
+  return { result: Promise.resolve(value), cancel() {} }
+}
+
+export function createCandidateSourceV1(deps: SourceDependencies) {
+  const { appKey, clock, request, isSupportedAdapter } = deps
+  const path = appKey.length <= 63 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.exec(appKey)?.[0] === appKey
+    ? `/api/v1/apps/${appKey}/precision-speed/speed-tests/candidates`
+    : null
+  let inFlight = false
+  let retryAtMs: number | null = null
+
+  return function read(input: {
+    readonly roundStartedMs: number
+    readonly measurementRound: string
+    readonly useIpHint?: boolean
+    readonly hasSystemProxy?: boolean
+  }): RoundOperation<CandidateRead> {
+    const { roundStartedMs, measurementRound, useIpHint, hasSystemProxy } = input
+    const now = clock.now()
+    if (retryAtMs !== null && now < retryAtMs) {
+      return finished({ kind: 'rate-limited', retryAtMs })
+    }
+    if (inFlight) {
+      return finished({ kind: 'busy' })
+    }
+    if (!path || !measurementRound || !Number.isFinite(roundStartedMs) || roundStartedMs > now
+      || (hasSystemProxy !== undefined && typeof hasSystemProxy !== 'boolean')) {
+      return finished({ kind: 'invalid' })
+    }
+    const proxy = hasSystemProxy === undefined ? '' : `&has_system_proxy=${hasSystemProxy}`
+    const requestPath = `${path}?use_ip_hint=${useIpHint === true}${proxy}`
+    const roundDeadline = roundStartedMs + ROUND_LIMIT_MS
+    let requestedAtMs = now
+    let cancelled = false
+    inFlight = true
+    const operation = runTimedOperation(clock, roundDeadline, () => {
+      requestedAtMs = clock.now()
+      return request({ path: requestPath, method: 'GET', maxResponseBytes: CANDIDATE_BODY_MAX_BYTES, deadlineMs: roundDeadline })
+    })
+    const result = operation.result.then((outcome): CandidateRead => {
+      inFlight = false
+      if (cancelled) {
+        return { kind: 'cancelled' }
+      }
+      if (outcome.kind !== 'received') {
+        return outcome
+      }
+      const { status, body, headers } = outcome.value
+      if (status === 429) {
+        const delay = retryDelayMs(headers)
+        retryAtMs = delay === undefined ? null : clock.now() + delay
+        return validError(status, body) && retryAtMs !== null
+          ? { kind: 'rate-limited', retryAtMs }
+          : { kind: 'invalid' }
+      }
+      if (status !== 200) {
+        return { kind: validError(status, body) ? 'unavailable' : 'invalid' }
+      }
+      const dto = parseCandidateDtoV1(body)
+      if (!dto) {
+        return { kind: 'invalid' }
+      }
+      const deadlineMs = Math.min(roundDeadline, requestedAtMs + (dto.expiresAtMs - dto.asOfMs))
+      const candidates = dto.candidates.filter(candidate => isSupportedAdapter(candidate.adapterId))
+      if (clock.now() >= deadlineMs) {
+        return { kind: 'timeout' }
+      }
+      return candidates.length > 0
+        ? { kind: 'ready', batch: { measurementRound, snapshotVersion: dto.snapshotVersion, deadlineMs, candidates } }
+        : { kind: 'unavailable' }
+    })
+    return {
+      result,
+      cancel() {
+        cancelled = true
+        operation.cancel()
+      },
+    }
+  }
+}
