@@ -7,7 +7,7 @@ import { createIdentityService } from '../../server/modules/identity/index.ts'
 import { createMemoryIdentityStore } from '../../server/modules/identity/memory.ts'
 import { createCommunityClient } from '../../src/features/community/index.ts'
 import { bindCommunityOwnership } from '../../src/features/community/ownership.ts'
-import { validatePostDraft, validateReplyDraft } from '../../src/features/community/text-draft.ts'
+import { countCommunityText, validatePostDraft, validateReplyDraft } from '../../src/features/community/text-draft.ts'
 import { communityCommand, createCommunityWriter } from '../../src/features/community/write.ts'
 import { createIdentityClient } from '../../src/features/identity/index.ts'
 import { createWechatCloud } from '../../src/platform/wechat/cloud.ts'
@@ -91,6 +91,15 @@ test('先校验分类、去除首尾空白，并校验中英文长度边界', ()
   assert.ok('input' in validatePostDraft('draft', { ...draft, title: '👩‍💻'.repeat(40) }))
   assert.deepEqual(validateReplyDraft('post', '  👩‍💻 '), { input: { postId: 'post', body: '👩‍💻' } })
   assert.deepEqual(validatePostDraft(draft.draftId, { ...draft, title: `  ${draft.title}\n` }), { input: draft })
+})
+
+test('标题计数按可见字素计算，宿主缺少字素分割能力时不猜测复合字素', async ({ mock }) => {
+  assert.equal(countCommunityText('网络e\u0301👩‍💻'), 4)
+  mock.property(Intl, 'Segmenter', undefined)
+  const moduleUrl = new URL('../../src/features/community/text-draft.ts?without-segmenter', import.meta.url)
+  const fallback = await import(moduleUrl.href) as typeof import('../../src/features/community/text-draft.ts')
+  assert.equal(fallback.countCommunityText('网速Wi-Fi'), 7)
+  assert.equal(fallback.countCommunityText('网络e\u0301👩‍💻'), undefined)
 })
 
 test('取消和失败保留原确认，登录成功后要由用户再确认，期间拦截并发操作', async () => {

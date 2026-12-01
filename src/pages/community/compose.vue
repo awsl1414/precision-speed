@@ -45,10 +45,12 @@ const sheetTopInset = computed(() => layout.value.statusBarHeight + layout.value
 const { identity } = cloudRuntime
 const current = ref(createAuthorDraft(undefined, createComposeImages))
 const draft = computed(() => current.value.text)
-const bodyLimitLabel = computed(() => {
-  const count = countCommunityText(draft.value.body.trim())
-  return count === undefined ? `最多 ${textLimits.post} 字` : `${count} / ${textLimits.post}`
-})
+function textLimitLabel(value: string, limit: number) {
+  const count = countCommunityText(value.trim())
+  return count === undefined ? `最多 ${limit} 字` : `${count} / ${limit}`
+}
+const titleLimitLabel = computed(() => textLimitLabel(draft.value.title, textLimits.title))
+const bodyLimitLabel = computed(() => textLimitLabel(draft.value.body, textLimits.post))
 const confirmationOpen = ref(false)
 const busy = ref(false)
 const prompt = ref<IdentityPrompt | null>(null)
@@ -118,7 +120,14 @@ const resultTitles = {
 } as const
 const currentPost = computed(() => current.value.post)
 const revisionMessage = computed(() => current.value.revisionMessage)
-const confirmationImageCount = computed(() => current.value.retryInput?.imageIds.length ?? imageSnapshot.value?.images.length ?? 0)
+const lockedSubmissionInput = computed(() => current.value.attempt?.command.input ?? current.value.retryInput)
+const confirmationImageCount = computed(() => lockedSubmissionInput.value?.imageIds.length ?? imageSnapshot.value?.images.length ?? 0)
+const confirmationVisibility = computed(() => confirmationImageCount.value
+  ? '图片通过审核后，社区用户可看到这篇帖子。'
+  : '发布后，社区用户可看到这篇帖子。')
+const pendingReceipt = ref<{ title: string, imageCount: number }>()
+const receiptCover = computed(() => previewImages.value[0]?.path)
+const receiptOtherImages = computed(() => previewImages.value.slice(1))
 const scoreIssue = computed(() => current.value.scoreIssue)
 const hasConfirmedAttachment = computed(() => !!current.value.confirmedAttachment)
 const topics = computed(() => current.value.topics ?? [])
@@ -736,11 +745,19 @@ async function publish() {
   if (!confirmationOpen.value || busy.value || readOnly.value) {
     return
   }
+  // 回执只返回帖子状态和版本；查证或原样重审以原提交输入为准，而非表单尚存的内容。
+  const receipt = {
+    title: lockedSubmissionInput.value?.title ?? draft.value.title.trim(),
+    imageCount: confirmationImageCount.value,
+  }
   busy.value = true
   try {
     const message = await submission.submit(current.value)
     if (unloaded) {
       return
+    }
+    if (result.value?.state === 'pending') {
+      pendingReceipt.value = receipt
     }
     if (current.value.revisionMessage || current.value.post?.state === 'takenDown') {
       boundImages.leave()
@@ -810,7 +827,7 @@ async function back() {
   <view class="ps-theme community-page">
     <AppHeader :title="result || retryingReview ? '发帖结果' : '发布帖子'" :layout="layout" show-back @back="back">
       <template #actions>
-        <button v-if="account" class="community-more compose-mine" :disabled="busy" @tap="openMine">
+        <button v-if="account && result?.state !== 'pending'" class="community-more compose-mine" :disabled="busy" @tap="openMine">
           我的发帖
         </button>
       </template>
@@ -821,20 +838,30 @@ async function back() {
         <view class="compose-result">
           <text class="community-author-state" :data-state="result.state">{{ authorStateLabels[result.state] }}</text>
           <text class="compose-result__title">{{ resultTitles[result.state] }}</text>
-          <text v-if="result.state === 'pending'" class="compose-result__hint">图片通过审核后，帖子会公开。你可以在「我的发帖」查看结果。</text>
+          <template v-if="result.state === 'pending'">
+            <text class="compose-receipt__post-title">{{ pendingReceipt?.title }}</text>
+            <text class="compose-result__hint">帖子暂未公开。图片通过审核后，社区用户才可看到。</text>
+          </template>
         </view>
         <template v-if="result.state === 'pending'">
+          <view v-if="pendingReceipt?.imageCount" class="compose-receipt__media" aria-label="已提交的图片">
+            <view class="compose-receipt__cover">
+              <view class="compose-receipt__cover-frame" aria-hidden="true">
+                <image v-if="receiptCover" class="compose-receipt__cover-image" :src="receiptCover" mode="aspectFill" />
+              </view>
+              <view>
+                <text class="compose-receipt__count">首图 · {{ pendingReceipt.imageCount }} 张图片</text>
+                <text class="compose-receipt__visibility">仅自己可见</text>
+              </view>
+            </view>
+            <view v-if="receiptOtherImages.length" class="compose-receipt__images">
+              <image v-for="photo in receiptOtherImages" :key="photo.localImageId" class="compose-receipt__image" :src="photo.path" mode="aspectFill" />
+            </view>
+          </view>
           <view v-if="topicRows.length" class="compose-receipt__topics">
             <text v-for="topic in topicRows" :key="topic.normalizedName" class="compose-receipt__topic">#{{ topic.displayName }}</text>
           </view>
-          <view v-if="previewImages.length" class="compose-receipt__images" aria-label="已提交的图片">
-            <image v-for="photo in previewImages" :key="photo.localImageId" class="compose-receipt__image" :src="photo.path" mode="aspectFill" />
-          </view>
-          <view class="compose-receipt__actions">
-            <button class="community-primary compose-action" @tap="openMine">查看我的发帖</button>
-            <button class="compose-outline-action" @tap="returnToCommunity">返回社区</button>
-            <AuthorDeleteAction :post="result" :top-inset="sheetTopInset" :bottom-inset="layout.bottomInset" @removed="postRemoved" />
-          </view>
+          <AuthorDeleteAction :post="result" :top-inset="sheetTopInset" :bottom-inset="layout.bottomInset" @removed="postRemoved" />
         </template>
       </view>
       <view v-else-if="readOnly" class="community-page__content compose-form">
@@ -865,7 +892,10 @@ async function back() {
           </button>
         </view>
 
-        <text class="compose-form__label">标题</text>
+        <view class="compose-field-header">
+          <text class="compose-form__label">标题</text>
+          <text class="compose-form__hint compose-form__limit">{{ titleLimitLabel }}</text>
+        </view>
         <input
           class="compose-form__input"
           :aria-label="`帖子标题，最多 ${textLimits.title} 字`"
@@ -946,6 +976,7 @@ async function back() {
             @add="openImageSources"
             @preview="previewImage"
           />
+          <text v-if="failedImages" class="compose-images-retained">草稿已保留。</text>
         </view>
         <view id="compose-score-section" class="compose-score">
           <button v-if="!hasConfirmedAttachment" class="compose-score__entry" :disabled="formLocked" @tap="openScoreAttachment">
@@ -959,13 +990,19 @@ async function back() {
       </view>
     </scroll-view>
 
-    <BottomActionBar v-if="!readOnly && result?.state !== 'pending'" :bottom-inset="layout.bottomInset">
+    <BottomActionBar v-if="result?.state === 'pending'" :bottom-inset="layout.bottomInset">
+      <view class="compose-receipt__actions">
+        <button class="compose-outline-action" @tap="returnToCommunity">返回社区</button>
+        <button class="community-primary compose-action" @tap="openMine">查看我的发帖</button>
+      </view>
+    </BottomActionBar>
+    <BottomActionBar v-else-if="!readOnly" :bottom-inset="layout.bottomInset">
       <button v-if="result" class="community-primary compose-action" :disabled="navigating" @tap="openResult">
         {{ result.state === 'published' ? '查看帖子' : '查看发帖详情' }}
       </button>
       <view v-else-if="uploading" class="compose-upload-actions">
         <button class="community-primary compose-action" disabled>{{ progressLabel }}</button>
-        <button class="compose-outline-action" @tap="stopUploadOpen = true">停止上传</button>
+        <button class="community-more compose-upload-actions__stop" @tap="stopUploadOpen = true">停止上传</button>
       </view>
       <button v-else class="community-primary compose-action" :disabled="publishDisabled" @tap="prepare">
         {{ busy && !confirmationOpen ? '正在提交…' : recovering ? '确认提交状态' : retryingReview ? '原样重提' : failedImages ? '重试上传' : currentPost ? '重新提交' : '发布' }}
@@ -1097,7 +1134,7 @@ async function back() {
       :open="confirmationOpen && !readOnly"
       kind="sheet"
       :title="recovering ? '确认提交状态' : retryingReview ? '原样重提审核？' : '确认发布'"
-      :description="recovering ? '先查询原草稿的提交结果，必要时重传原请求。' : retryingReview ? '沿用原帖、已绑定图片及附件。' : '通过审核后，社区用户可看到这篇帖子。'"
+      :description="recovering ? '先查询原草稿的提交结果，必要时重传原请求。' : retryingReview ? '沿用原帖、已绑定图片及附件。' : undefined"
       :busy="busy"
       :covered="!!prompt"
       :bottom-inset="layout.bottomInset"
@@ -1106,26 +1143,29 @@ async function back() {
       :close-label="retryingReview ? '取消' : '返回草稿'"
       :confirm-label="busy ? '处理中…' : recovering ? '查询提交状态' : retryingReview ? '确认重提' : '确认发布'"
       :confirm-tone="retryingReview && !recovering ? 'outline' : 'primary'"
+      :stacked-actions="!recovering && !retryingReview"
+      :hide-dismiss="!recovering && !retryingReview"
       @close="closeConfirmation"
       @confirm="publish"
     >
       <view v-if="!retryingReview || recovering" class="compose-preview">
-        <text class="compose-form__hint">{{ draft.category ? categoryLabels[draft.category] : '' }}</text>
+        <text class="compose-preview__category">{{ draft.category ? categoryLabels[draft.category] : '' }}</text>
         <text class="compose-preview__title">{{ draft.title }}</text>
         <text class="compose-preview__body">{{ draft.body }}</text>
-        <view class="compose-preview__topics">
-          <view v-for="topic in topicRows" :key="topic.normalizedName">
-            <text>#{{ topic.displayName }}</text>
-            <text v-if="topic.issue" class="compose-topics__issue" role="alert">{{ topic.issue }}</text>
+        <view v-if="topicRows.length || confirmationImageCount" class="compose-preview__meta">
+          <view class="compose-preview__topics">
+            <view v-for="topic in topicRows" :key="topic.normalizedName">
+              <text>#{{ topic.displayName }}</text>
+              <text v-if="topic.issue" class="compose-topics__issue" role="alert">{{ topic.issue }}</text>
+            </view>
           </view>
+          <text v-if="confirmationImageCount" class="compose-preview__count">{{ confirmationImageCount }} 张图片</text>
         </view>
-        <text v-if="confirmationImageCount" class="compose-form__hint">
-          {{ confirmationImageCount }} 张图片
-        </text>
       </view>
       <view v-if="selectedScore && (!retryingReview || recovering)" class="compose-score">
         <ScoreAttachmentCard :record="selectedScore" preview />
       </view>
+      <text v-if="!recovering && !retryingReview" class="compose-preview__visibility">{{ confirmationVisibility }}</text>
       <text v-if="error" class="compose-form__error" role="alert">{{ error }}</text>
     </ActionOverlay>
     <IdentityLogin :prompt="prompt" @login="confirmation.login" @cancel="confirmation.cancelLogin" />
@@ -1147,15 +1187,26 @@ async function back() {
   border-radius: 16px;
 }
 
+.compose-result .community-author-state[data-state='pending'] {
+  color: var(--ps-color-warning);
+  background: var(--ps-color-warning-soft);
+}
+
 .compose-result__title,
+.compose-receipt__post-title,
 .compose-result__hint {
   display: block;
   margin-top: 12px;
   overflow-wrap: anywhere;
 }
 
-.compose-receipt__topics,
-.compose-receipt__actions {
+.compose-receipt__post-title {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
+}
+
+.compose-receipt__topics {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -1164,7 +1215,7 @@ async function back() {
 
 .compose-receipt__actions {
   display: grid;
-  padding-bottom: 16px;
+  gap: 12px;
 }
 
 .compose-receipt__topic {
@@ -1176,6 +1227,50 @@ async function back() {
   overflow-wrap: anywhere;
   background: var(--ps-color-accent-soft);
   border-radius: 8px;
+}
+
+.compose-receipt__media {
+  margin-top: 18px;
+}
+
+.compose-receipt__cover {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+}
+
+.compose-receipt__cover-frame {
+  width: 84px;
+  height: 84px;
+  overflow: hidden;
+  background: var(--ps-color-panel);
+  border-radius: 10px;
+}
+
+.compose-receipt__cover-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.compose-receipt__count,
+.compose-receipt__visibility {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.compose-receipt__count {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 21px;
+}
+
+.compose-receipt__visibility {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ps-color-muted);
 }
 
 .compose-receipt__images {
@@ -1300,12 +1395,17 @@ async function back() {
   border-radius: 8px;
 }
 
+.compose-field-header,
 .compose-topics__header,
 .compose-topics__notice {
   display: flex;
   gap: 8px;
   align-items: center;
   justify-content: space-between;
+}
+
+.compose-field-header .compose-form__limit {
+  margin-bottom: 0;
 }
 
 .compose-topics__list,
@@ -1398,12 +1498,18 @@ async function back() {
 .compose-preview {
   padding: 12px;
   color: var(--ps-color-text);
-  background: var(--ps-color-panel);
-  border-radius: 10px;
+  background: var(--ps-color-canvas);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 12px;
 }
 
-.compose-preview .compose-form__hint {
-  margin-bottom: 4px;
+.compose-preview__category {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  color: var(--ps-color-accent);
 }
 
 .compose-preview__title,
@@ -1412,9 +1518,37 @@ async function back() {
   white-space: pre-wrap;
 }
 
+.compose-preview__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 20px;
+}
+
 .compose-preview__topics {
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--ps-color-accent);
   overflow-wrap: anywhere;
+}
+
+.compose-preview__count,
+.compose-preview__visibility {
+  color: var(--ps-color-muted);
+}
+
+.compose-preview__count {
+  margin-left: auto;
+}
+
+.compose-preview__visibility {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 20px;
 }
 
 .compose-preview__body {
@@ -1475,6 +1609,17 @@ async function back() {
 .compose-upload-actions {
   display: grid;
   gap: 8px;
+}
+
+.compose-images-retained {
+  display: block;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ps-color-muted);
+}
+
+.compose-upload-actions__stop {
+  margin: 0 auto;
 }
 
 .compose-outline-action {

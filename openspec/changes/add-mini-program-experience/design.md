@@ -2,26 +2,25 @@
 
 ## Context
 
-单轮测速流程和测量契约由 `add-network-speed-test` 负责，本变更使用其测量状态和成功成绩。界面布局、状态映射和宿主实现在界面决策中维护。微信云开发的接口和部署边界在云业务决策中维护。 [正式设计](https://www.figma.com/design/h5kEfXMxmHn6mYVNgOKEPl/precision-speed?node-id=12-2749) · [界面决策](visual-delivery.md) · [云业务决策](cloud-delivery.md)
+单轮测速流程和测量契约由 `add-network-speed-test` 负责，本变更使用其测量状态和成功成绩。界面布局、状态映射和宿主实现在界面决策中维护。目标自有业务只使用同一 Miniapp Hub 配置。[旧云业务决策](cloud-delivery.md)仅记录历史，不是目标迁移、回退或验收指令。基线 `6865ea3aebac498e31776fd14485d4cf461085c6` 同路径原规格保留「跨设备撤回本人记录」「成绩字段无效或提交冲突」和旧云信封/兼容场景证据；现行保持跨设备本人撤回和确认冲突、去掉旧信封与传输。公开呈现不再含设备型号、网络类型（成绩用途最小化），本机仍有网络类型；原生详情仍有 IP，不写进成绩。 [正式设计](https://www.figma.com/design/h5kEfXMxmHn6mYVNgOKEPl/precision-speed?node-id=12-2749) · [界面决策](visual-delivery.md)
 
 ## Scaffold
 
 - `src/pages/` 中的一级入口按测速、排行、社区、说明分别落在 `index/index`、`ranking/index`、`community/index`、`about/index`。历史保留列表和详情，当前网络保留详情，社区保留帖子详情和发布，举报处理保留列表和详情。这些入口由 weapp-vite 自动注册，页面内容和底部导航随功能开发接入。
 - 测速各阶段都由测速页承载。刷新和错误状态属于对应页面，单位选择、登录、公开确认、附件选择和回复等弹层由所属流程承载。页面协调模块交互，业务状态归 `src/features/` 下的所属模块。历史保存在本机，排行和社区通过公开接口读取所需数据。
-- `server/modules/identity/` 承接微信身份和权限校验。`server/modules/ranking/` 承接主动公开、撤回、有效期与近期查询和百分位。`server/modules/community/` 承接帖子、回复、附件快照、举报和下架。举报处理归社区，复用帖子和回复的归属与可见性规则。
-- 小程序通过业务接口访问云端。客户端的微信云开发调用与配置归 `src/platform/wechat/`。服务端的身份上下文、存储和部署入口归 `server/adapters/cloudbase/`，业务模块负责所有权、幂等与业务失败语义。更换接入方式时由适配层对齐同一业务契约。
+- Hub 权威负责当前应用/主体所有权、隐私、成绩、排行和社区。客户端保留 features 模块及原生能力，共用 Hub 唯一入口。社区由配对社区变更定义；成绩只交已确认本人私存版本、权威摘要和口径；社区独立登记、保存及展示 `userShared`，不得从榜单 `userShare` 或本机报告构造。
 
 ## Goals / Non-Goals
 
 - 将本机数据、微信身份和公开内容分开管理，让基础功能可以独立使用。
-- 保持模块之间的接口稳定，微信云开发接入可通过适配层更换。单轮测速服务的采样、计时和接入由测速变更维护。
+- 保持模块的业务边界，移除旧云及其运行回退，不同时装配两套后端。单轮测速服务的采样、计时和接入由测速变更维护。
 
 ## Decisions
 
-- **本机记录和公开记录分别管理。** 本机记录由历史模块维护。公开排行以具备已登记口径的成绩为来源，一条成绩使用稳定的记录标识执行公开与撤回。Hub 选站模式的结果仅供当次查看，旧有本机历史与成绩资格继续由原流程维护。社区附件保存发帖时确认的指标。这样可以独立处理公开、撤回、过期和个人历史容量。
+- **本机、私存与公开分开。** 本机保留完整成功，独立同意后自动私下提交。历史详情在原 Hub/应用/环境/主体查本人私有状态；无权威关联只显示本机。认领用当前账号和同应用原游客证据，逐条确认，登录不自动执行。排行预览和撤回各用同版动作。
 - **业务操作触发身份校验。** 导航和草稿保留在客户端。需要身份时，由业务入口发起登录并返回原操作。拥有者和维护权限由服务端校验，失败时返回可由各页处理的业务结果。
 - **排行查询区分记录与对比。** 列表和对比可以独立成功或失败。公开数据、有效期及样本按统一时间口径筛选，两种查询分别提供自己的更新时间。
-- **当前网络字段分别读取。** 网络信息模块持有详情的公网字段和可取消的查询句柄。微信装配层仅在独立发布配置有效时注入查询端口，并用测速运行状态暂停和恢复手动入口。设备字段和第三方所见地址均关联触发时的连接。目标设备的可用性和降级行为通过微信真机验证。 [网络信息规格](specs/network-information/spec.md)
+- **网络详情独立。** 保留原生网络、信号、局域网与复制；公网自查移到本应用同一 Hub，仅显式查一次本次连接所见出口，不用旧独立供应商，不复用于选站或身份。保留超时、切网、测速期间互斥以及离页清除。
 - **广告随业务状态判断。** 测速状态和页面业务内容由各自模块提供。广告模块根据状态决定加载和展示，广告加载失败可以在模块内消化。
 
 ## Risks / Trade-offs
@@ -32,4 +31,52 @@
 
 ## Migration Plan
 
-历史和排行依赖[历史规格](specs/speed-test-history/spec.md)与[排行规格](specs/speed-test-ranking/spec.md)定义的可保存、可公开成绩。身份、云端公开数据与原型走查通过后，再对外开放发布、举报和内容处理。
+不补传旧本机记录或迁旧云业务记录。直接替换服务适配并核源码和构建闭包，原生 UI 不因此退役。前端只跑本仓受影响替身、类型与构建，交用户手测，无先升旧云或双仓联调。
+
+## Result HTTP Contract
+
+根为 /api/v1/apps/{app}/precision-speed。资源 ID、roundId 和动作键采用规范小写 UUID v4，客户端仅用经验证的宿主安全随机源生成轮次和动作键。纯匿名入口不消费会话，客户端不带身份。一律 HTTPS、no-store、可信 x-request-id；沿用 {code,message,details}，无安全细节为 null，消费端严格核必要字段并接受相容新增字段。
+
+**统一错误**：语法无效 JSON、畸形查询编码或损坏 HTTP 报文给 400 bad_request；语法有效但重复成员（含嵌套）、未知字段、类型/值域/前置头或语义输入不符，给 422 invalid_input；禁止解析成会静默覆盖的 map 后再校验。此处沿受控社区“先读原始合法 JSON、再严格 DTO”的边界，不给重复成员单立业务码；重复查询键也为 422。认证失败 401 unauthorized（见下）；当前有效主体缺上报授权 403 consent_required；应用未启用/不符、资源不存在或不属于当前主体 404 not_found；409 idempotency_conflict / revision_conflict / claim_conflict / notice_changed 仅返回有权归因的冲突；资格无效按 422 invalid_input，必要时安全 details.kind=result_ineligible；429 too_many_requests 带正秒 Retry-After；503 service_unavailable 不提示盲重试。保持 413/415 原边界，不输出坏字段原值、令牌或版本归属。
+
+**仅产品结果路由的认证**：A 是既有 Authorization: Bearer <session>，原路径与解析、挑战、登录/撤销/失效行为不变；G 是单值 Authorization: PrecisionGuest <opaque>（按认证方案规则不区分 scheme 大小写，秘密区分大小写）。令牌由本站 results/guest-credentials 签发，高熵不透明、持久但有界、绑定 Hub 环境/应用 UUID/游客主体，仅证明身份。私存写意向绑定由当前同意事实签发的不透明授权代次，撤回不轮换身份凭证；不作平台会话、社区写凭证、榜单会话或请求第三方节点。G/A 路由任选其一且不得降级；AG 仅在认领预览/确认及 claim 回执用一个有效 Bearer 加单值 X-Precision-Guest-Token，不能用两个 Authorization。其它成绩路由若带单个不适用的专用头则 422；重复 Authorization、折叠列表/逗号、AG 重复或缺失专用头、错误方案、无效或跨应用凭据均 401，绝不选首值或退成游客。
+
+**挑战与客户端／OAS**：A 或 AG 401 仅 WWW-Authenticate: Bearer（AG 的缺/坏游客证据不触发自动登录或自动补签，须在原确认页处理）；任选 A/G 若已清楚选择 A 则保留原 Bearer challenge，已选 G 则仅 PrecisionGuest，缺头或无法选择时同时声明两个挑战（独立 header 值或等价列表）。登录专用路由收到 G 也是 401 Bearer。客户端依原请求模式区分 G 与 A/AG，游客失效只回到本机/重新明确授权，不清账号会话、不触发现有登录拦截器；账号原登录/撤销流程照旧，失败不重放写。OAS 仅成绩标准路由新建 http scheme precisionGuest；A/G 用并列 Security Requirement（OR），AG 用原 bearer 与仅用于认领的 header apiKey 置于同一 requirement（AND）；匿名 security: []，未交付不发布。不得修改平台共用 auth、OAS Bearer 或其他路径。
+
+| Method / Path | operationId | 权限 | 请求 → 成功响应 |
+| --- | --- | --- | --- |
+| GET `/results/reporting-notice` | `getPrecisionResultReportingNotice` | 匿名 | 无 → 200 `Notice`（有合规政策才可用） |
+| POST `/results/guest-credentials` | `issuePrecisionResultGuestCredential` | 匿名，无账号头 | `{noticeVersion}`（仅在已读告知并明确同意后请求；不代替授权同意写入）→ 201 `{guestToken,expiresAtMs}`；只为本应用、不可预测、可撤销，无轮次和权限来自客户端 |
+| GET `/me/results/reporting-consent` | `getPrecisionResultReportingConsent` | G/A | 无 → 200 `Consent` |
+| PUT `/me/results/reporting-consent` | `grantPrecisionResultReportingConsent` | G/A | `{noticeVersion,expectedRevision}` + 动作键 → 200 `Receipt`（`result: Consent`）；仅明确同意操作 |
+| DELETE `/me/results/reporting-consent` | `withdrawPrecisionResultReportingConsent` | G/A | `X-Expected-Revision` + 动作键 → 200 `Receipt`（`result: Consent`，状态 withdrawn），先停发再请求，失联标未确认 |
+| PUT `/results/{roundId}` | `savePrecisionResult` | G/A | `SaveBody`，轮次即幂等键；201 首写/200 同键同摘要，均 `Receipt` 含 `{resultId,revision,retainedUntilMs,comparisonKey}` |
+| GET `/me/results` | `listOwnPrecisionResults` | G/A | `limit` 默认 20、1–50，`cursor` 可选 → 200 `{items:[PrivateResult],nextCursor,asOfMs}`，按 `completedAtMs DESC,resultId DESC`，每页重验本人、未到期 |
+| GET `/me/results/{resultId}` | `getOwnPrecisionResult` | G/A | 无 → 200 `PrivateResult` |
+| DELETE `/me/results/{resultId}` | `deleteOwnPrecisionResult` | G/A | `X-Expected-Revision` + 动作键 → 200 `Receipt`，同事务退出私读、榜单、对比；不承诺备份物理消除 |
+| POST `/me/results/{resultId}/claim-previews` | `previewPrecisionResultClaim` | AG | 无正文 → 201 `{claimToken,expiresAtMs,resultId,revision,summary,retainedUntilMs}`，仅已有未过期同应用游客成绩、当前会话；客户端确认 UI 展示当前账号目标与历史留存，不批量 |
+| PUT `/me/results/{resultId}/claim` | `claimPrecisionResult` | AG | `{claimToken}` + 动作键 → 200 `Receipt`；短票绑定应用、游客、原结果版、当前精确会话及该账号，取这些资格和领取期限最早；同票原动作才可查验/重放 |
+| GET `/me/results/{resultId}/publication-preview` | `previewPrecisionResultPublication` | A | 无 → 200 `{resultId,publicationRevision,state,publicItem,eligible,expiresAtMs}`；不可发布时 `publicItem:null`，仍可识别可撤回的已公开版；此接口不发布 |
+| PUT `/me/results/{resultId}/publication` | `publishPrecisionResult` | A | `{expectedPublicationRevision}` + 动作键 → 200 `Receipt`，含 `{resultId,publicationRevision,state,expiresAtMs}`；仅确认预览中的同一版及固定公开范围 |
+| DELETE `/me/results/{resultId}/publication` | `withdrawPrecisionResultPublication` | A | `X-Expected-Publication-Revision` + 动作键 → 200 `Receipt`，含相同状态字段；已撤回/未公开按当前版幂等无副作用，不能撤掉未知新版 |
+| GET `/me/results/receipts/{action}/{key}` | `getPrecisionResultReceipt` | 原 G/A；claim 用原 AG | `action=save|consent-grant|consent-withdraw|delete|claim|publish|unpublish`，save 的 key 为 roundId，其他为原 `Idempotency-Key` → 200 `Receipt` 或 200 `{action,key,outcome:"unresolved"}`，后者不证明未提交；普通 404 不解释为确定失败 |
+| GET `/leaderboard` | `listPrecisionLeaderboard` | 匿名 | `limit`/`cursor` 如上 → 200 `{items:[PublicItem],nextCursor,asOfMs}`，`completedAtMs DESC,publishedAtMs DESC,publicationId DESC` |
+| POST `/leaderboard/comparisons` | `comparePrecisionLeaderboardSamples` | 匿名 | `{summary,comparisonKey?}` → 200 `{asOfMs,sampleCount,downloadPercentile,uploadPercentile}`；无写入、不缓存，使用 POST 避免读数或私有排除键进入 URL |
+
+## DTO 与资格
+
+- `Notice={purpose:"precision-speed-result-reporting",noticeVersion,recipient,purposeText,fields,retentionMs,withdrawalText,deletionText}`；`fields` 只列 Summary 字段。`Consent={state:"notGranted"|"granted"|"withdrawn",revision,noticeVersion,grantedAtMs,expiresAtMs}`；无授权时各时刻 null；声明换版或期限等号不有效。授权 revision 不透明，后端代次单调变动；无记录也提供稳定初始 revision。授权动作加 `Idempotency-Key`，显式确认，脚本不得自动授予；删同意不删既有私存、不自动撤榜、不影响已另行公开的帖子。暂定单独产品用途，不把成绩纳入 `/me/profile-data`，消费平台当前会话/隐私事实，不改公共会话协议。
+- `Summary={nodeId,methodId,completedAtMs,downloadBps,uploadBps,latencyMs}`；`SaveBody={summary,consentRevision}`。ID 1–128 ASCII `[A-Za-z0-9._-]`，网络读数采用正安全整数 bit/s（应用层有效字节 ×8 /有效秒，取最接近整数，半数向上）、延迟为非负整数毫秒（同取舍），完成时间为从轮次设备取得的 Unix 毫秒安全整数；小程序仅在展示时换 Mbps 或 MB/s 与取舍小数，百分位用登记的原始 bit/s 整数。除业务明示的 canonical 字段外拒绝其他请求字段，不收网络制式、原 IP、设备/用户标识、网络标识、原始流量或候选内容。服务端上限按已核准登记的 `maxDownloadBps/maxUploadBps/maxLatencyMs`，完成时间须不晚于 `now+maxFutureSkewMs` 且在 `[grantedAtMs, now+maxFutureSkewMs]`，并满足 `now < completedAtMs+maxSubmitAgeMs`；当前授权与完成时有效同一代次都要求，客户端只从本轮开始已知授权上下文发送，不补传授权前旧轮；政策按绝对时钟与事务最终复核，不因断网/回拨复活。上述指标为设备报告，不是服务端测速证明。
+- `PrivateResult={resultId,roundId,revision,summary,savedAtMs,retainedUntilMs,publication,comparisonKey}`，`publication={state:"notPublished"|"published"|"withdrawn"|"expired",publicationId,publicationRevision,expiresAtMs}`，无相应事实的 ID/截止为 null。登录者从本人列表按 `publicationId` 对照榜单，不在匿名榜单标出本人或附版本。`PublicItem={publicationId,nodeId,nodeLabel,methodId,completedAtMs,downloadBps,uploadBps,latencyMs,publishedAtMs,expiresAtMs,source:"userShare"}`，无 roundId、主体、设备或网络字段。`Receipt={action,key,outcome:"applied",appliedAtMs,result}` 为授权可见的原效果最小回执；delete 的 result 只含 `{resultId}`；授权动作为 `Consent`；claim 为 `{resultId,revision,retainedUntilMs,comparisonKey}`。无权、已删除/到期的旧敏感回执不再回传摘要或键，原动作有权且仍在回执窗口时可降到脱敏 `{action,key,outcome:"applied",appliedAtMs,result:null}`；其余 unresolved/404，客户端不得据此复活旧状态。`revision` ≤128 ASCII token，不透明私存版本，认领、私有删除改变有效权属/版本；`publicationRevision` 是独立不透明上榜并发令牌，写入仍最终核本人和私存有效性，发布或撤榜不改该私存令牌。两者不互用，也不是社区帖的正安全整数 revision。公开投影同版等价动作不刷新发布时刻。
+- 成绩域按上报、上榜及匿名比分别登记同应用节点/方法，口径/时间/读数范围显式；社区自行管理独立附件用途登记，候选 ID、握手/测速成功、其他资格、旧清单/CloudBase 都不替代登记。私存 `retainedUntilMs=savedAtMs+retentionMs`（可因合规收短，不续期）；期满等号立即断读及公开，清理由可信有界作业另行完成。上榜固定截止 `completedAtMs+168h`，撤回再发不延长；私有保留提前结束也立即退出；发布/撤回/删除与榜单及比较投影同事务。页面以服务端状态为准，失败保留本机，未知不假显示原操作成功。
+- 比较不要求保存、登录、同意私传或上榜；仅在用户主动查看比较并明示会发送本轮摘要后执行，拒绝则零请求。仅核 `summary` 的独立比较登记、数值及 168h 时窗；查询按同 app/node/method、当前有效的公开投影，在同一读快照中计算；匿名排除凭据 `comparisonKey` 是私存确认后才发给本人的高熵不透明用途键，仅绑定该应用、该结果和不可变摘要，只能从聚合中排除该本轮，不用于读写其它资源，匹配失败返回 422 通用 `invalid_input` 不暴露主体；未保存/未发布的本轮无样本可排，曾确认私存的本轮必须传键，未确认且不能排除已从其他端发布时先查原回执、显示不可比较，不用匿名公开 ID 猜排。少于 20：两百分位 `null`；否则各为 `floor(100 * strictlyLower/sampleCount)`，平分占分母；榜单退出的记录下一次查询不计。聚合响应不含私有或单条样本。客户端展示时清除已到期旧项，查询失败旧列表/比例标上次查询，不声称已离线验证当前可见性。
+
+## 原动作、授权与存储边界
+
+- 起测前固定当前部署、应用、主体、本机凭证实例、已确认同意代次及期限、`roundId` 和回调代号；异步派发及采用结果前复核仍为同一上下文。晚授、撤后再授、换号或无法复原的重启只保留本机测量。已出站原请求可能仍以原授权完成，不能将其迟到回执贴到新作用域。起测和完成事件沿用 [`add-network-speed-test`](../add-network-speed-test/design.md) 的轮次边界，不增加起测前取票往返，不将候选或握手视作完成。
+- 旧同意回执不是当前授权；撤回发起先停发，重新明确授权只供新轮。Hub 以当前身份、同意、登记、可信时窗及原作用域保存，不能辨认完全重构的合法请求是否描述同一物理轮次；客户端不能把禁补传的责任转交给 Hub。
+
+- 除匿名发票和只读预览外的显式动作需要动作键；签发凭据如响应未知，不返回/查找原游客秘密、不自动重签，孤儿凭据没有同意也无记录并按 TTL 清理；用户可明确重新开始首次授权，绝不替换已有已知游客主体。凭证在 Hub/应用 UUID/环境隔离，存有限期限的不透明高熵凭证与服务端摘要，按部署环境发行空间隔离，永不在 URL/日志；不可用时只用本机，不能重建原归属。游客授权撤回拒绝新写/重试，已有未到期成绩可读删或明确认领（产品告知此区别）；认领不复制授权、不重传、不重新公开，首个有效账号绑定永久不可改绑。认领后 G 不再读删该成绩，只在原 AG 窗口查原动作，其他账号即使拿到相同游客凭据也不能改绑。
+- 结果写以 (应用, 原签发主体, roundId) 定位，认领只改变当前所有者，不改变原幂等归属；同轮同规范摘要在仍有效的原授权下重放，异摘要冲突，客户端同轮不因登出/换号、重新授权或认领向新主体重写；服务器不会拿别的主体相同 roundId 推断归属或向其泄露原结果。保存回执查询也复验当前原授权代次；认领后原 G 不再领到可读私有 resultId/键。显式动作以 (应用, 原主体, 动作, 原键) 占位并绑定原资源/请求摘要/授权代次及必要精确会话（撤回同意的确认响应丢失仍可按原有效身份查原撤回；授权已被此次动作撤回不构成查证障碍）；先验证原资格和作用域，同键等价返回原效果，不再执行，不同意图冲突。版本变更、撤权、删除/到期与事务效果排序；拒绝与完成回执不是同一状态；游标 opaque、完整性保护，绑定 app、读者/匿名投影、排序和查询，换作用域拒绝，不固定旧可见性。限额按应用/可验证主体/动作，匿名瞬时保护不得成为身份资料。
+- 未确认只查原 `GET receipts` 或仍具原条件时有界同键重放；私传可以在原授权内自动重试，认领/上榜/撤回/删除须重新确认仍是原动作才可重放，同版本变化则新预览新动作，不得把未知当未写。退出/换号/作用域变化丢弃确认与待发送；清理后保留最小防重墓碑至原允许写窗关闭，动作到期不复活。停新收/新发布时不试可能首次落地的写，已确认权限下保留读、查原回执、撤回、删除及到期。生产政策/额度的具体值（notice、`retentionMs`、授权/凭证/票据/动作查证期限、保存时窗与时钟偏差、登记上下限和限流）须受批准输入，缺失拒绝新增，不能把夹具值上生产。成绩候选不依赖测速目录新鲜、真实节点或社区可用。
+- 社区只传 `attachment:{resultId,expectedRevision}`。此 `expectedRevision` 是上游私有 `revision` 不透明令牌（1–128 ASCII `[A-Za-z0-9._-]`），不解析为数字，不与帖外层 `expectedRevision` 或榜单令牌混用。成绩狭接口在同事务给当前同应用已登录本人提供仍有效、已确认、未删未过期私存 `{resultId,revision}`、权威规范 `Summary`、稳定摘要及登记口径版本；不读、不接客户端自报附件结果，也不从榜单、本机、候选或游客凭据推定。最终复核当前会话/私存/期限，与认领、删除串行。跨应用、非本人或无记录不交事实，当前版本冲突只给有权本人，依赖故障不降级。社区掌管独立附件登记、确认和同版存储/公开；按自身登记裁剪固定快照 `attachment:{source:"userShared",nodeLabel,downloadBps,uploadBps,latencyMs}`，没有成绩或轮次 ID、网络制式、IP、设备、原报告或额外字段。榜单继续独立使用 `source:"userShare"`；未上榜不妨碍合法附帖，上榜不授附件权。已另行公开的帖子快照不因撤榜、私存到期/删除或清本机而回写；帖子与榜单独立行权。

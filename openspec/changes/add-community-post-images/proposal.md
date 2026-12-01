@@ -23,3 +23,5 @@
 ## Impact
 
 涉及社区列表、发帖、帖子详情、作者发布记录及举报详情。实施时需要验证微信真机的媒体选择、上传与审核链路。产品看稿见[精准测速产品文档](../../../docs/product/precision-speed.md#帖子配图)。
+
+目标包按 [`adapt-community-to-miniapp-hub`](../adapt-community-to-miniapp-hub/proposal.md) 接入标准 Hub；旧云只作历史，不并行兼容或回退。保留原交互，采用前端单仓验证及用户手测。

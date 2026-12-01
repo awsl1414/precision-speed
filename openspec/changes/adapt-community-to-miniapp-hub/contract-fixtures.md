@@ -39,7 +39,7 @@
 | 另一应用令牌请求 `GET C/me/posts` | `401 {"code":"unauthorized","message":"未认证","details":null}`，`WWW-Authenticate: Bearer`，不取出甲的内容；对 `GET C/posts` 可匿名且无 `mine`，依赖故障另测 `503`，不伪装游客。 |
 | 甲 `DELETE S/sessions/current` | `204` 无体；重放 `401`；模拟响应丢失时本机同样清旧会话，甲另一会话不受影响。 |
 
-模拟 `400 invalid_login_code` 与兑换超时：只在用户显式重试时拿新码；登录过程零社区写和上传。乙虽同昵称但不同 UUID；另一应用、环境和旧响应都不能回填甲的内容。甲重新验证同一原 Hub 主体后才可查证，不复用旧图授权。会话与写最终授权需联验撤销先提交和业务写先提交两序。
+模拟 `400 invalid_login_code` 与兑换超时：只在用户显式重试时拿新码；登录过程零社区写和上传。乙虽同昵称但不同 UUID；另一应用、环境和旧响应都不能回填甲的内容。甲重新验证同一原 Hub 主体后才可查证，不复用旧图授权。Hub 单仓核撤销与最终事务先后，前端替身核换号/迟答与零写。
 
 ### F2 — 公开读、作者投影、分页和字段（P1）
 
@@ -92,9 +92,9 @@ x-request-id: fx-submit-1
 
 ### F5 — 签名上传、读图与局部失败（B3，P0）
 
-- 待 B3 实际签收：用 `POST C/me/drafts/d-image/image-reservations` 预留，按实际返回的签发字段、可信私有目标、时效和成功条件传 multipart；不继承旧 COS `204`、根 URL 或供应商字段。错域、过期、非法 ACL/重定向、错误状态、取消均不封存。仅发授权字段与 `file`，不附会话令牌。
+- B3 目标（非 R7）：用 `POST C/me/drafts/d-image/image-reservations` 预留，按实际返回的签发字段、可信私有目标、时效和成功条件传 multipart；F1 同应用私有 POST 先 `uploadGrant` 后 `file`，其 204 仅为暂存；不沿用旧 COS 字段或目标。错域、过期、非法 ACL/重定向、错误状态、取消均不封存。仅发授权字段与 `file`，不附会话令牌。
 - `POST C/me/drafts/d-image/image-reservations/img-a/completion`，`{}` → `200 {"imageId":"img-a","state":"ready","expiresAtMs":1800086400000}`；仅此后可提交绑定。成功传输但封存超时，保留原草稿/槽位查证，重放不覆盖已封存字节；已封存预留回包 `uploaded:true` 无地址/表单。另在未绑定夹具 `POST C/me/drafts/d-cancel/image-cancellations`，`{"imageIds":["img-unused"]}` → `200 {"cancelledImageIds":["img-unused"]}`；取消重复、已绑定或异主槽位不新增副作用。测 9 图边界和非法字节；不能自动改发纯文字。
-- 预留回包模拟丢失，原会话、原键和精确原输入显式查证。合成分支 A：全批已封存，`200` 仅有原槽且 `uploaded:true`，零表单、零重复上传。分支 B：混合批 `409 conflict`，`details:{"kind":"image_reservation_not_replayable","slots":[{"localImageId":"a","imageId":"img-ready","state":"ready","expiresAtMs":1800086400000},{"localImageId":"b","imageId":"img-unsealed","state":"unsealed"}]}`。只取消 `img-unsealed`；取消未知或普通 `404` 仍待查，确认取消或原键查得 `closed` 后，用户才能用新动作仅预留 b，a 不变。分支 C：确知原预留未提交，仍可写时再次确认原键原样才首做；缺证、错会话、停写不发任何写或上传。Hub 隔离验停写后旧表单不能再领取或提交，已开始对象 I/O 不当可追回。
+- 预留回包模拟丢失，原会话、原键和精确原输入显式查证。合成分支 A：全批已封存，`200` 仅有原槽且 `uploaded:true`，零表单、零重复上传。分支 B：混合批 `409 conflict`，`details:{"kind":"image_reservation_not_replayable","slots":[{"localImageId":"a","imageId":"img-ready","state":"ready","expiresAtMs":1800086400000},{"localImageId":"b","imageId":"img-unsealed","state":"unsealed"}]}`。只取消 `img-unsealed`；取消未知或普通 `404` 仍待查，确认取消或原键查得 `closed` 后，用户才能用新动作仅预留 b（以 `replacesImageId` 指明确认关闭前槽），a 不变。分支 C：确知原预留未提交，仍可写时再次确认原键原样才首做；缺证、错会话、停写不发任何写或上传。Hub 隔离验停写后旧表单不能再领取或提交，已开始对象 I/O 不当可追回。
 - 在 B3 已交付字段及持久审核接线下，带图首次 `202 pending`；丢响应同主体查询草稿。末图通过后同键合法 `200 published` 确认原版，验证只公开一次且 `publishedAtMs` 合法；同键改负载、未通过审核及坏回执不能公开。
 - B3 公开后，匿名 `POST C/posts/p-image/image-grants`（无动作头），`{"imageIds":["img-a"],"variant":"thumb","view":"public"}` → `201` 短期授权。向受信授权 URL `GET` 仅发图授权 Bearer，`200 image/png`、`Cache-Control: private, no-store`、无跳转；大图单独授权。错图/变体/应用/帖版、90 秒边界及失效 `404` 无挑战；存储 `503` 不留失败文件，文字及其余图可用。
 - 私有本人帖图仅本人 `view:"mine"`，授权绑定当前会话；另用对应帖子举报 `view:"report"` 带 `reportId`，去权后旧凭证立即不能用于新请求（已下载不可追回）。非维护者申请案件图 `404`，回复举报不能访问父帖图。受控字节为合成净化图，不测试真实微信回调；由 Hub B3 复用 M1 与唯一 A2 `/webhooks/wechat/apps/{app}` 验审核乱序、重复与失效不会提前公开；客户端回调请求数为零。
@@ -102,12 +102,12 @@ x-request-id: fx-submit-1
 ### F6 — 错误语义和未知结果（P0/P1）
 
 - R7 用正文拒绝 `422 content_rejected`、审核不可用 `503 service_unavailable` 带 `details.kind="review_unavailable"` 和安全字段问题；无该标记的 `503` 不是审核结论。B2 签收后再测试话题问题索引。保留草稿，`429` 尊重 `Retry-After`，`409` 按稳定码区分冲突、动作过期及 B3 授权过期，皆不自动重写。
-- 注入 `408/500/502/503/504`、传输中断与畸形 `2xx`；写不报成功，也不凭单次私有 `404`、空草稿或文字相同证明结果。依具体合同查原草稿、本人详情、原目标或案件；发帖当前视图没有原动作出处，不能独自确认。另测旧服务对旧键给后版 `200`，不得以旧协议样本证明成功；目标回环只能使用已核固定 R7 候选。`submission_superseded` 停止原键重放，`action_unattributed` 保持待查；均不自动写、不靠文案分类。
+- 注入 `408/500/502/503/504`、传输中断与畸形 `2xx`；写不报成功，也不凭单次私有 `404`、空草稿或文字相同证明结果。依具体合同查原草稿、本人详情、原目标或案件；发帖当前视图没有原动作出处，不能独自确认。另测旧服务对旧键给后版 `200`，不得以旧协议样本证明成功；前端本仓只对照冻结的目标 R7 向量。`submission_superseded` 停止原键重放，`action_unattributed` 保持待查；均不自动写、不靠文案分类。
 
 ### F7 — 话题与附件（B2/B4，P1）
 
 - `GET C/topics?query=%E5%AE%BD%E5%B8%A6&limit=20` → `200 {"items":[{"topicId":"tag-a","name":"宽带","publicPostCount":1}],"exactTopicId":"tag-a"}`。`GET C/topics/tag-a/posts?limit=20` 返回 `Page<PostSummary>` 加相同 `topic`；最后一帖移除后搜索无该项、直达 `200 {"items":[],"nextCursor":null,"asOfMs":1800000002000,"topic":{"topicId":"tag-a","name":"宽带","publicPostCount":0}}`，未知 ID `404`。分别注入非法查询、预算不足和有序 3 标签的投影，概要显示 2 和 `remainingTopicCount:1`、详情显示全部 3；仅公开时计数。
-- 在 B4 合成登记中提交 `scoreReport`，样例 `{"v":1,"roundId":"AAAAAAAAAAAAAAAAAAAAAA","nodeId":"fixture-node","methodId":"fixture-method","finishedAtMs":1799999999000,"downloadBps":10000000,"uploadBps":1000000,"latencyMs":20,"networkType":"wifi"}`。只在公开版的 `attachment` 读到 `{"nodeLabel":"合成节点","source":"userShared","downloadBps":10000000,"uploadBps":1000000,"latencyMs":20,"networkType":"wifi"}`；待审不可公开，无报告、设备或 IP。将 `methodId` 换未登记组合，同轮换摘要或异主在独立用例拒绝整次提交（`422 invalid_score` 对应输入错误），原有草稿和用户选择不丢失，不自动发送无附件版、不产生排行请求。具体正数范围按合成登记配置，不从真实测速结果采样。
+- 按成绩 `ps-speed-score-v1-reconcile.2` 的 `attachment.request`：`{"attachment":{"resultId":"d0000000-0000-4000-8000-000000000003","expectedRevision":"fixture-result-rev-3"}}`。同一已确认本人私存成绩、独立附件登记，随帖公开后只读 `attachment:{"source":"userShared","nodeLabel":"合成节点","downloadBps":10000000,"uploadBps":4000000,"latencyMs":28}`。拒绝帖子数值版 `3`、榜单版 `fixture-publication-rev-9`、异主及失效结果、未登记口径；撤榜后同一未过期私存令牌仍可合法单独附帖。失败不自动剥离附件发布，不入榜单，旧报告/网络制式样本保留在历史记录。
 
 ### F8 — 闭锁与原 Hub 查证（P0）
 
@@ -124,20 +124,13 @@ x-request-id: fx-submit-1
 
 在受控候选的社区实际消费链（而非独立 mock 函数）测游客读、明确登录、确认写、只读查证、故障/缺配置及能力关闭。记录 HTTP/宿主调用并断言只到可信 Hub 及已签收的私有对象传输；对旧 SDK、云函数、旧媒体及存储以及 Hub 代理用失败哨兵，零触发。检查接线和可达构建入口不接受旧 DTO、开关或凭据。禁网空配置构建只证明可构建与缺配置闭锁；全包旧依赖退出由 C3、双端贯通由 C4 另验，不以 C2 替代。
 
-## 5. 受控执行顺序
+## 5. 独立执行顺序
 
-1. 先行：固定前端候选和 B6，先跑 F1–F4/F6/F8/F9 的文字/作者子集及定向测试。验证实际消费链、方法/路径/头/状态/空值与恶劣分支；案件夹具布置使用受控 Hub 或替身，维护端只作受信取证。仅替身可用时如实登记，不能签回环。
-2. 先行回环：固定目标 R7 文字与 R7-D 组合，在本机 TCP、独享 PostgreSQL 与获准受控替身运行；对照当批契约、可用 OpenAPI 和 Bruno，记录尚缺的正式生成/Bruno 门。验证数据库读回、零旧云、停写零新增、同键不复写。Hub 正式 R7 另需标准启动/T1、实际 OpenAPI 同步和维护/作者新 Bruno 序列。
-3. 完整 C2/V0：待 B2/B3/B4、正式维护及适用原型证据齐备，再联验 F4/F5/F7 和能力组合。每次记录双端版本、装配、命令、请求与非零断言数、失败或跳过及缺证；诊断仅脱敏 request ID，清理专库、替身与临时文件。受控证据不批准上线。
+保留 F1–F9 原场景定位，当前映射 F-COM-01（F1/F8）、02（F2）、03（F3/F4/F6/F8 的文字作者）、04（F4 举报维护）、05（F7 话题）、06/07（F5 写图／读图）、08（F7 附件）、09（F9/C3）。各仓用同一请求口径独立验证；前端真实装配仅换传输和宿主，不接 Hub。无新回环，以下历史编号及记录不计当轮进度。
 
 ## 6. 独立的正式前置（未签收）
 
-| 前置 | 须独立核对的证据 |
-| --- | --- |
-| 真实资格 | 微信应用归属、会话兑换、近期访问、文字/图片审核资格、出口和签名安全回调；正式成绩附件登记另按同版节点/口径、协议测量档、限制、许可与真机实测核对，不能从候选节点、合成成绩或排行推断。 |
-| 生产环境与授权 | 合法请求/上传/下载域名、网关头、私有对象最小权限/回收、跨实例一致和撤权、正式 R4 可信作业及 R8 媒体环境。未签不启用。 |
-| 真机 | 由用户在目标 AppID 的 iOS/Android 双账号分别验证登录回跳、换号、相机/相册与权限、HEIC 实际转换、长图/顺序/失败清理、慢网进度/取消/重试、输入法/光标与返回。原型、IDE、Node 与替身不能代签。 |
-| 旧包与库存迁移 | 另授权的脱敏库存、可信归属/角色映射、孤儿/冲突裁决、对象和案件引用、计数对账、保留/删除义务、单写切换、在途审核和恢复点。令牌、图授权、回执不迁；不恢复旧云写入作为目标止损。 |
+R7 首发只 12 操作；Hub 正式接线须标准静态产品绑定、唯一 Bearer 401、T1 可信主体和 R2 最终栅栏、标准 OpenAPI 与受影响 Bruno。本仓可先模拟 DTO，坏 JSON 语法与坏查询编码为 `400 {code:"bad_request",message,details:null}`，合法重复（含嵌套）/未知/语义无效为 `422 invalid_input`；错误不可当成功。将另一应用 Bearer、成绩 PrecisionGuest、重复 Authorization 分别送可选公开读，401 仅 Bearer，不悄悄游客。纯文字不发 `202`，案件或媒体不得造假上架。正式维护角色、精确证据、F1 停写与各图用途、媒体收敛和用户手测分别记录；受控证据不代签。
 
 ## 7. 文字／作者受控联验记录
 

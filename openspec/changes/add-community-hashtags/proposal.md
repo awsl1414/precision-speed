@@ -22,3 +22,5 @@
 ## Impact
 
 涉及发帖、社区列表、帖子详情及话题聚合页。依赖 `add-mini-program-experience` 的发帖和权限规则，可与 `add-community-post-images` 组合使用。 [产品文档](../../../docs/product/precision-speed.md#自定义话题)
+
+目标包按 [`adapt-community-to-miniapp-hub`](../adapt-community-to-miniapp-hub/proposal.md) 接入标准 Hub；旧云只作历史，不并行兼容或回退。保留原交互，采用前端单仓验证及用户手测。
