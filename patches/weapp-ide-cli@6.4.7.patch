@@ -47,7 +47,7 @@ index b83abb8dbd20131cfaac1e65c47d2265b7d25857..282daaac8dc8634d34b9be7920ea6d9f
  		...result,
  		updatedSecurityCount: 0,
 diff --git a/dist/automatorProject-BRzwoez0.js b/dist/automatorProject-BRzwoez0.js
-index 2ec07dbc98fcc1b4cc105f3af9641490d83338ca..bce9a982c8412dd7696edf5b0385aca75e4263d4 100644
+index 2ec07dbc98fcc1b4cc105f3af9641490d83338ca..2cb4ca50580240084c3124c44476fc2c9f9bb48a 100644
 --- a/dist/automatorProject-BRzwoez0.js
 +++ b/dist/automatorProject-BRzwoez0.js
 @@ -237,7 +237,7 @@ async function readPackageFile(filePath) {
@@ -67,7 +67,7 @@ index 2ec07dbc98fcc1b4cc105f3af9641490d83338ca..bce9a982c8412dd7696edf5b0385aca7
  		const size = entry.size;
  		const offset = typeof entry.offset === "string" && /^\d+$/.test(entry.offset) ? Number(entry.offset) : NaN;
  		const position = 8 + headerSize + offset;
-@@ -264,28 +265,68 @@ async function readAsarPackage(asarPath) {
+@@ -264,28 +265,74 @@ async function readAsarPackage(asarPath) {
  	}
  }
  /** 产品版本来自应用 package.json，不能使用外层 Electron 的版本。 */
@@ -120,13 +120,19 @@ index 2ec07dbc98fcc1b4cc105f3af9641490d83338ca..bce9a982c8412dd7696edf5b0385aca7
 +		// 系统入口是普通脚本，realpath 无法定位安装；静态校验启动脚本依赖的文件。
 +		const installDir = await fs.realpath(root);
 +		const appPath = path.join(installDir, "resources", "app.asar");
++		// 2.02.2609250_2-2 起 bin/wechat-devtools 是指向 /usr/bin/wechat-devtools 的软链接，
++		// 因此启动依赖只校验存在且可执行；应用本体与 Electron 仍必须落在所选安装内。
 +		const launchers = ["bin/wechat-devtools-cli", "bin/node", "bin/wechat-devtools", "electron/electron"];
-+		for (const file of [...launchers, "resources/app.asar", "resources/app.asar.unpacked/package.json", "resources/app.asar.unpacked/js/common/cli/index.js"]) {
-+			const candidate = path.join(installDir, file);
-+			const resolved = await fs.realpath(candidate);
-+			if (!resolved.startsWith(`${installDir}${path.sep}`) || !(await fs.stat(resolved)).isFile()) return;
-+			if (launchers.includes(file)) await fs.access(resolved, fs.constants.X_OK);
++		for (const file of launchers) {
++			await fs.access(path.join(installDir, file), fs.constants.X_OK);
 +		}
++		for (const file of ["resources/app.asar", "resources/app.asar.unpacked/package.json", "resources/app.asar.unpacked/js/common/cli/index.js"]) {
++			const resolved = await fs.realpath(path.join(installDir, file));
++			if (!resolved.startsWith(`${installDir}${path.sep}`) || !(await fs.stat(resolved)).isFile()) return;
++		}
++		// 宿主归属按 Electron 可执行文件推导，链接到其他安装会误判当前安装。
++		const electron = await fs.realpath(path.join(installDir, "electron/electron"));
++		if (!electron.startsWith(`${installDir}${path.sep}`)) return;
 +		await fs.access(cliPath, fs.constants.X_OK);
 +		// 宿主校验从 appPath 推导安装根，归档必须保留在该布局对应的位置。
 +		if (await fs.realpath(appPath) === appPath) return appPath;
@@ -141,7 +147,7 @@ index 2ec07dbc98fcc1b4cc105f3af9641490d83338ca..bce9a982c8412dd7696edf5b0385aca7
  		path.join(root, "app.asar"),
  		path.join(root, "app"),
  		path.join(root, "package.nw")
-@@ -297,23 +338,29 @@ async function resolveApplicationPath(cliPath, platform) {
+@@ -297,23 +344,29 @@ async function resolveApplicationPath(cliPath, platform) {
  	];
  	for (const candidate of candidates) try {
  		const stat = await fs.stat(candidate);
@@ -175,7 +181,7 @@ index 2ec07dbc98fcc1b4cc105f3af9641490d83338ca..bce9a982c8412dd7696edf5b0385aca7
  	};
  }
  // src/devtoolsTarget/registry.ts
-@@ -570,7 +617,9 @@ async function assertWechatDevtoolsHost(target, options = {}) {
+@@ -570,7 +623,9 @@ async function assertWechatDevtoolsHost(target, options = {}) {
  		for (const entry of entries) assertExecutable(target, entry.executable, platform);
  		return;
  	}

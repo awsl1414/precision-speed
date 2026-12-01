@@ -27,7 +27,8 @@ async function fixture(t, metadata = communityPackage) {
   const executable = join(root, 'electron/electron')
   const packagePath = join(`${appPath}.unpacked`, 'package.json')
   const nodeLauncher = join(root, 'bin/node')
-  for (const file of [cliPath, executable, nodeLauncher, join(root, 'bin/wechat-devtools')]) {
+  const guiLauncher = join(root, 'bin/wechat-devtools')
+  for (const file of [cliPath, executable, nodeLauncher, guiLauncher]) {
     await mkdir(dirname(file), { recursive: true })
     await writeFile(file, '', { mode: 0o755 })
   }
@@ -36,7 +37,7 @@ async function fixture(t, metadata = communityPackage) {
   await writeFile(cliEntry, '')
   await writeFile(packagePath, JSON.stringify(metadata))
   await writeArchive(appPath)
-  return { root, cliPath, appPath, executable, nodeLauncher, packagePath }
+  return { root, cliPath, appPath, executable, nodeLauncher, guiLauncher, packagePath }
 }
 
 // 社区版在 ASAR 索引中登记 package.json，元数据内容存放在 unpacked 目录。
@@ -174,6 +175,15 @@ test('社区版拒绝不可执行或缺失的启动依赖及跨安装链接', li
   for (const candidate of [missing, nonExecutable, linked, linkedMetadata]) {
     await assert.rejects(inspect(candidate.cliPath), /Cannot identify the selected WeChat DevTools installation/)
   }
+})
+
+// 2.02.2609250_2-2 的 bin/wechat-devtools 指向 /usr/bin，不能因此拒绝整个安装。
+test('社区版接受指向安装目录外的 GUI 启动脚本', linuxOnly, async (t) => {
+  const { root, cliPath, guiLauncher } = await fixture(t)
+  await rm(guiLauncher)
+  await writeFile(join(root, 'usr-bin-wechat-devtools'), '', { mode: 0o755 })
+  await symlink(join(root, 'usr-bin-wechat-devtools'), guiLauncher)
+  assert.equal((await inspect(cliPath)).appPath, join(root, 'resources/app.asar'))
 })
 
 test('社区版不使用归档内与 CLI 侧车文件不同的元数据', linuxOnly, async (t) => {
