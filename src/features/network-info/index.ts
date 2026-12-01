@@ -27,13 +27,13 @@ export interface NetworkDetails {
 
 export type PublicIpField
   = | { readonly status: 'disabled' }
-    | ({ readonly provider: string } & (NetworkField<string> | { readonly status: 'ready' | 'offline' | 'paused' }))
+    | NetworkField<string>
+    | { readonly status: 'checking' | 'ready' | 'offline' | 'paused' }
 
 export type IpField = 'publicIp' | 'localIp'
 export type CopyIpResult = 'copied' | 'failed' | 'unavailable' | 'stale'
 
 export interface PublicIpSource {
-  readonly provider: string
   readonly read: () => SpeedTestRequest<string | null>
 }
 
@@ -108,13 +108,15 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
     try {
       pending?.abort()
     }
-    catch {}
+    catch {
+      // 代次已失效，即使宿主释放失败也不接收旧回执。
+    }
     if (!publicIpSource) {
       return initialNetworkDetails.publicIp
     }
     const offline = connection.status === 'available' && connection.value === 'offline'
-    const status = speedTestActive ? 'paused' : offline ? 'offline' : 'ready'
-    return { provider: publicIpSource.provider, status }
+    const status = speedTestActive ? 'paused' : offline ? 'offline' : connection.status === 'loading' ? 'checking' : 'ready'
+    return { status }
   }
 
   function setOffline(fieldRevision: number) {
@@ -137,7 +139,12 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
       return
     }
     if (!knownConnection) {
-      publish({ ...details, summary: { ...details.summary, connection: available(connection) } })
+      const field = available(connection)
+      publish({
+        ...details,
+        summary: { ...details.summary, connection: field },
+        publicIp: details.publicIp.status === 'checking' ? resetPublicIp(field) : details.publicIp,
+      })
     }
     if (!canApply(fieldRevision)) {
       return
@@ -233,8 +240,7 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
       return
     }
     const lookupRevision = ++publicIpRevision
-    const { provider } = source
-    publish({ ...details, publicIp: { ...loading, provider } })
+    publish({ ...details, publicIp: loading })
     if (publicIpRevision !== lookupRevision) {
       return
     }
@@ -252,10 +258,12 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
       }
       address = publicIp(await request.promise)
     }
-    catch {}
+    catch {
+      address = null
+    }
     if (publicIpRevision === lookupRevision) {
       publicIpRequest = undefined
-      publish({ ...details, publicIp: { ...fieldFrom(address), provider } })
+      publish({ ...details, publicIp: fieldFrom(address) })
     }
   }
 

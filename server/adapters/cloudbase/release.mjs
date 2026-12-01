@@ -109,7 +109,6 @@ function writeConfiguration(directory, { appId, envId, region }) {
     VITE_PRECISION_AD_PUBLIC_POST: null,
     VITE_PRECISION_AD_HISTORY: null,
     VITE_PRECISION_AD_ABOUT: null,
-    VITE_PRECISION_NETWORK_INFO_PUBLIC_IP: null,
   })
 }
 

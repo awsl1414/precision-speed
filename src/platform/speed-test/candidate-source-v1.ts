@@ -1,13 +1,10 @@
 import type { CandidateRead, RoundClock, RoundOperation } from '../../features/speed-test/candidate-round-contract.ts'
+import type { AnonymousHubResponse } from './anonymous-hub.ts'
 import { ROUND_LIMIT_MS } from '../../features/speed-test/candidate-round-contract.ts'
 import { runTimedOperation } from '../../features/speed-test/round-timed-operation.ts'
 import { CANDIDATE_BODY_MAX_BYTES, parseCandidateDtoV1, readCandidateJson } from './candidate-dto-v1.ts'
 
-export interface CandidateResponse {
-  readonly status: number
-  readonly body: ArrayBuffer
-  readonly headers: Readonly<Record<string, unknown>>
-}
+export type CandidateResponse = AnonymousHubResponse
 
 interface SourceDependencies {
   readonly clock: RoundClock

@@ -1,19 +1,14 @@
-import type { RoundOperation } from '../../features/speed-test/candidate-round-contract.ts'
 import type { SpeedTestClock, SpeedTestDependencies } from '../../features/speed-test/contracts.ts'
 import type { V1MeasurementAdapter } from '../../features/speed-test/home/v1-round.ts'
+import type { AnonymousHubGet } from './anonymous-hub.ts'
 import type { CandidateResponse } from './candidate-source-v1.ts'
 import { createV1RoundSession } from '../../features/speed-test/home/v1-round.ts'
 import { createV1HomeView } from '../../features/speed-test/home/v1-view.ts'
+import { isHubAppKey } from './anonymous-hub.ts'
 import { readHttpsOrigin } from './candidate-dto-v1.ts'
 import { createCandidateSourceV1 } from './candidate-source-v1.ts'
 
-export interface AnonymousCandidatePort {
-  readonly get: (input: {
-    readonly url: string
-    readonly maxResponseBytes: number
-    readonly deadlineMs: number
-  }) => RoundOperation<CandidateResponse>
-}
+export type AnonymousCandidatePort = AnonymousHubGet<CandidateResponse>
 
 interface QualifiedPorts {
   readonly clock: SpeedTestClock
@@ -33,8 +28,7 @@ interface HomeInputs {
 export function composeV1SpeedTest(input: HomeInputs) {
   const { trusted, appKey } = input
   const origin = readHttpsOrigin(input.origin)
-  const readCandidates = origin && typeof appKey === 'string' && appKey.length <= 63
-    && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.exec(appKey)?.[0] === appKey && trusted
+  const readCandidates = origin && isHubAppKey(appKey) && trusted
     ? createCandidateSourceV1({
         clock: trusted.clock,
         appKey,

@@ -27,7 +27,8 @@ const connectionIcon = computed(() => {
     : '/features/network-info/wifi.png'
 })
 const publicIpLabels = {
-  disabled: '未启用',
+  disabled: '暂不可用',
+  checking: '检查连接中…',
   ready: '待查询',
   offline: '离线时无法查询',
   paused: '测速中暂停',
@@ -51,14 +52,11 @@ const addresses = computed(() => {
     },
   ]
 })
-const publicIpHelp = computed(() => {
-  const { publicIp } = details.value
-  return publicIp.status === 'disabled'
-    ? '自查启用后可查看服务商看到的公网地址。'
-    : `点击查询时，${publicIp.provider} 会看到此连接的公网出口地址。返回的地址仅在本机显示和复制。`
-})
 const publicIpAction = computed(() => {
   switch (details.value.publicIp.status) {
+    case 'disabled': return { label: '查询公网出口 IP', disabled: true }
+    case 'checking': return { label: '检查连接中…', disabled: true }
+    case 'offline': return { label: '联网后可查询', disabled: true }
     case 'loading': return { label: '查询中…', disabled: true }
     case 'paused': return { label: '测速结束后可查询', disabled: true }
     case 'ready': return { label: '查询公网出口 IP', disabled: false }
@@ -196,12 +194,11 @@ async function viewSignalHelp() {
             {{ address.text }}
           </text>
         </view>
-        <text class="network-info__ip-help">{{ publicIpHelp }} 测速启用归属查询时，只使用当轮的粗略地区和运营商选点。</text>
+        <text class="network-info__ip-help">点按查询后，Precision Speed 的 Hub 服务将看到本次连接的公网出口地址。返回的地址仅在本页显示，可手动复制。</text>
         <text v-if="details.publicIp.status === 'unavailable'" class="network-info__ip-failure" aria-live="polite">
           本次未取得公网地址，请稍后重试。
         </text>
         <button
-          v-if="publicIpAction"
           class="network-info__button network-info__query"
           hover-class="network-info__button--pressed"
           :disabled="publicIpAction.disabled"

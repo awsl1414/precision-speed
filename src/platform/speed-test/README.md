@@ -1,6 +1,6 @@
 # 微信首页 V1 测速接线
 
-首页从 `src/platform/wechat/speed-test-runtime.ts` 取得会话。`composeV1SpeedTest` 只认一个无凭据的 HTTPS DNS origin（含可选端口）及应用键（`VITE_PRECISION_SPEED_HUB_ORIGIN` / `VITE_PRECISION_SPEED_HUB_APP`）。配置信息本身不授予网络权限。固定微信装配不注入可信传输；即使两项都有值，点按仍只确认粗粒度连接，随后提示「测速服务暂不可用」，不会向候选目录或节点发送请求。保留可重试入口，不回退到旧应用根路径、静态节点、UAPI、旧 HTTP 协议或云。旧静态试验和成绩登记代码不参与首页 V1 路径；独立网络详情不在本次迁移范围内。
+首页从 `src/platform/wechat/speed-test-runtime.ts` 取得会话。`composeV1SpeedTest` 只认一个无凭据的 HTTPS DNS origin（含可选端口）及应用键（`VITE_PRECISION_SPEED_HUB_ORIGIN` / `VITE_PRECISION_SPEED_HUB_APP`）。配置信息本身不授予网络权限。固定微信装配不注入可信传输；即使两项都有值，点按仍只确认粗粒度连接，随后提示「测速服务暂不可用」，不会向候选目录或节点发送请求。保留可重试入口，不回退到旧应用根路径、静态节点、UAPI、旧 HTTP 协议或云。旧静态试验和成绩登记代码不参与首页 V1 路径。
 
 ## 组合契约
 
@@ -11,24 +11,11 @@
 
 ## 网络详情自查及恢复条件
 
-详情有独立的 `VITE_PRECISION_NETWORK_INFO_PUBLIC_IP`。缺少有效配置时，详情的公网出口 IP 显示「未启用」，设备字段照常读取。只有用户点按专用按钮才查询。请求同时最多一份，限 1.2 秒及 4 KiB，无自动重试。开始测速、切换连接或离开详情会取消在途查询及清除旧地址。原始地址仅供在本机显示和复制。
+公网出口自查与首页共用 `VITE_PRECISION_SPEED_HUB_ORIGIN` 和 `VITE_PRECISION_SPEED_HUB_APP`，但不经过候选目录、归属授权、B6、旧供应商或旧云。连接检查完成、设备未报告离线且未测速时，详情才响应手动点按，向唯一的 `GET /api/v1/apps/{app}/precision-speed/network-info/public-egress` 查询。无查询参数、请求体、身份、会话或 Cookie。只接受来自精确 HTTPS 目标的 `200 application/json` 单字段 `{ "ipAddress": "…" }` 公网 IPv4 或 IPv6。失败（含 503、429）、超时或无合格入口均显示「暂不可用」，不自动重发。
 
-由协调者取得单一第三方运营方对「当前网络详情手动自查」的正式许可。记录供应商显示名称、固定 GET 路径、匿名设备直连且无包内密钥、响应结构、共享出口限速和月额度，以及 IP 处理和保留说明。该供应商不用于 Hub 测速选点。旧测速调研仅提供历史线索，不是详情联调授权。
+固定微信装配没有可信匿名自查端口。即使配置 Hub 或设置旧供应商环境项，公网字段仍为「暂不可用」且不发请求；手动查询按钮保留并禁用，设备字段和局域网 IP 的复制不受影响。
 
-微信管理员在正式 AppID 下登记该供应商唯一的公网 HTTPS `request` origin。核对公网 DNS、所需 ICP、证书信任链及 TLS 1.2+。详情构建只接受默认 HTTPS 端口，配置省略 `:443`、路径和尾部斜杠，另填单一固定 `path`。接口不带标识参数或请求体。回执须为未压缩、未缓存且有精确 `Content-Length` 的 `200 application/json`，`ip` 为本次连接的公网 IPv4 或 IPv6 字符串，回执不含 `code` 字段。
-
-先在获准入口取得 iOS 和 Android 微信体验设备的协议证据。按目标基础库与 renderer 核对域名及证书校验、HTTPS 302 不跟随、响应头、体积和超时取消。随后使用获批配置构建体验版，检查点按前零请求、Wi-Fi/蜂窝切换和迟到回执、复制、暂停及恢复，记录 AppID、版本、基础库、renderer 和配置修订，不记录原始公网地址。两端由协调者签收后才进入发布配置。 [传输准入依据](../../../openspec/changes/add-network-speed-test/transport-decision.md#真实验收与人工恢复)
-
-独立配置要求 `enabled: true`、`version: 1`，以及 `provider`（详情用户可见的供应商名）、`approval`、`disclosure`、`domainRegistration`、`verification.ios`、`verification.android`、`requestOrigins`（只含上述一个 origin）和 `path`。记录字段填写 1–64 位可公开引用的记录标识，使用字母或数字开头，可含点、短横线、下划线。由发布流程注入已核准 JSON，详情自查单独验收时将 Hub 配置留空。
-
-```sh
-details_json=$(jq -ce . "$APPROVED_NETWORK_INFO_PUBLIC_IP_FILE") && \
-VITE_PRECISION_SPEED_HUB_ORIGIN='' VITE_PRECISION_SPEED_HUB_APP='' \
-VITE_PRECISION_NETWORK_INFO_PUBLIC_IP="$details_json" \
-pnpm build
-```
-
-停用时清空 `VITE_PRECISION_NETWORK_INFO_PUBLIC_IP` 后重新构建并发布。
+启用前，协调者须签收目标 AppID、基础库、renderer 及 iOS/Android 上的自查用途、`request` 合法域名和准确端口。先证明端口能校验实际 TLS 响应地址、禁止跳转、缓存、隐式凭据和重发，在缓冲前可靠限体 ≤4 KiB，并能在 ≤1200 ms 或退出时取消。再使用含该端口的构建确认点按前告知及零请求、单在途、切网（以可观测的切换为限）、离页或起测清除和取消、迟到不渲染、结束后手动重试和完整复制。原始地址仅在当前详情内存显示和复制，不进首页、选站、历史、成绩、日志或追踪；Hub 和反代也不能缓存或记录来源和结果。记录验证版本和条件，不记录原始地址。内存夹具与编译页探针不能替代上述真实宿主证据。
 
 ## 本窗验证与用户手测边界
 
@@ -38,15 +25,16 @@ pnpm build
 sandbox-exec -p '(version 1) (allow default) (deny network*)' ./node_modules/.bin/wv prepare
 PS_CANDIDATE_FIXTURE=/path/to/ps-speed-score-reconciled.HE1rfb9i/fixture-v1.json \
   sandbox-exec -p '(version 1) (allow default) (deny network*)' node --test \
-  tests/speed-test/candidate-core.test.ts tests/speed-test-home/{v1-home,release-runtime,rendered-start}.test.ts
+  tests/speed-test/candidate-core.test.ts tests/speed-test-home/{v1-home,release-runtime,rendered-start}.test.ts \
+  tests/network-info/*.test.ts tests/speed-test-http/*.test.ts
 tsc --ignoreConfig --noEmit --strict --skipLibCheck --allowImportingTsExtensions --module esnext --moduleResolution bundler --target es2022 --lib es2022 --types miniprogram-api-typings,weapp-vite/client src/platform/wechat/speed-test-runtime.ts
 tsc --ignoreConfig --noEmit --strict --allowImportingTsExtensions --module nodenext --target es2022 --lib es2022 --types node tests/speed-test-home/v1-home.test.ts
 VITE_PRECISION_SPEED_HUB_ORIGIN='https://hub.example.invalid' VITE_PRECISION_SPEED_HUB_APP='ps-a' \
-VITE_PRECISION_CLOUD_ENV='' VITE_PRECISION_NETWORK_INFO_PUBLIC_IP='' \
+VITE_PRECISION_CLOUD_ENV='' \
   sandbox-exec -p '(version 1) (allow default) (deny network*)' ./node_modules/.bin/wv build --outDir .tmp/ps-v1-screen
 git diff --check
 ```
 
-固定的合成夹具校验 SHA-256，不复制到本仓。正向链路使用同一装配工厂的内存端口；固定发行装配的实际编译首页通过 Node 触发 UI 事件，检查不可用、待测/轮次/单位弹层和入口，未把替身放进默认构建。旧 Hub HTTP 验收见 Git 基线（不作为现行验收）；Hub WIRE 报告仅为本窗的只读合同输入。整仓 `vue-tsc` 仍报基线 B2 测试中 Node types 和相随收窄错误，已在干净基线复现；未改共享代码或类型配置。
+固定的合成夹具校验 SHA-256，不复制到本仓。正向链路使用同一装配工厂的内存端口；固定发行装配的实际编译首页通过 Node 触发 UI 事件，检查不可用、待测/轮次/单位弹层和入口，未把替身放进默认构建。详情内存端口覆盖回执、限时和生命周期；实际编译详情页验证预告知、旧环境项即使有效也不启用入口、设备字段正常。旧 Hub HTTP 验收见 Git 基线（不作为现行验收）；Hub WIRE 报告仅为本窗的只读合同输入。整仓 `vue-tsc` 仍报基线 B2 测试中 Node types 和相随收窄错误，已在干净基线复现；未改共享代码或类型配置。
 
 用户手测需另行授权：首先在目标 AppID / 基础库 / renderer 上证明匿名候选端口来源、TLS、重定向目标零命中、零环境凭据/隐式重发、限体与取消边界；再核 WSS 两栏与精确端口许可、协议、计量和字节事实。通过后，用明确含该适配的构建在 iOS/Android 微信的 Wi-Fi/蜂窝覆盖实测、短窗、尾量、切网、后台和无事件的同类 Wi-Fi 缺口，至少两站并单列待测律动与导航的真实宿主证据。本窗未访问 Hub/节点、DevTools 或真机，不是整页、整包、退云、双仓或 3.2 验收。

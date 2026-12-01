@@ -241,4 +241,3 @@ const wechatNetwork = createWechatNetwork(() => wx)
 export const { readConnection, subscribeConnection, readWifiSignal, readLocalIp } = wechatNetwork
 
 export const networkInformation = createNetworkInformation(wechatNetwork)
-export const { configurePublicIpReader } = networkInformation

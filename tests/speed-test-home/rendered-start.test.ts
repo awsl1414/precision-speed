@@ -16,8 +16,9 @@ const HUB_APP = 'ps-a'
 
 const pagePath = 'pages/index/index'
 const cardPath = 'features/speed-test/ui/SpeedTestCard'
+const detailsPath = 'pages/network-info/index'
 
-async function buildHome(t: TestContext, enabled = false, withAd = false) {
+async function buildHome(t: TestContext, enabled = false, withAd = false, legacyDetails = '') {
   await mkdir('.tmp', { recursive: true })
   const directory = await mkdtemp(resolve('.tmp', 'precision-speed-home-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -37,6 +38,7 @@ async function buildHome(t: TestContext, enabled = false, withAd = false) {
   process.env.VITE_PRECISION_SPEED_HUB_ORIGIN = enabled ? HUB_ORIGIN : ''
   process.env.VITE_PRECISION_SPEED_HUB_APP = enabled ? HUB_APP : ''
   process.env.VITE_PRECISION_AD_SPEED_TEST = withAd ? 'adunit-fixture' : ''
+  process.env.VITE_PRECISION_NETWORK_INFO_PUBLIC_IP = legacyDetails
   try {
     const artifact = await buildTestArtifact({ outDir: directory })
     return artifact.miniprogramRootPath
@@ -76,6 +78,8 @@ async function renderHome(directory: string, connection: Connection, visible = t
   const connections: ((connection: Connection) => void)[] = []
   const navigation: string[] = []
   let holdNetworkType = false
+  let requestAttempts = 0
+  let loginAttempts = 0
   let definition: Data | undefined
   const context = createContext({
     Component: (options: Data) => definition = options,
@@ -105,9 +109,16 @@ async function renderHome(directory: string, connection: Connection, visible = t
           success({ networkType: connection })
         }
       },
-      request: () => assert.fail('未准入的测速不可调用 wx.request'),
+      getLocalIPAddress: ({ success }: { success: (sample: { localip: string }) => void }) => success({ localip: '192.168.1.4' }),
+      request() {
+        requestAttempts++
+        assert.fail('未准入的测速及详情不可调用 wx.request')
+      },
       connectSocket: () => assert.fail('未准入的测速不可调用 wx.connectSocket'),
-      login: () => assert.fail('匿名测速不可登录'),
+      login() {
+        loginAttempts++
+        assert.fail('匿名测速及详情不可登录')
+      },
       navigateTo: ({ url }: { url: string }) => navigation.push(url),
     },
   })
@@ -188,6 +199,16 @@ async function renderHome(directory: string, connection: Connection, visible = t
     connections,
     navigation,
     projectedStatuses,
+    async openDetails() {
+      holdNetworkType = false
+      const detailDefinition = register(detailsPath)
+      const detail = mount(detailDefinition, {})
+      detailDefinition.onShow.call(detail)
+      await setImmediate()
+      return detail
+    },
+    get requestAttempts() { return requestAttempts },
+    get loginAttempts() { return loginAttempts },
     show,
     hide: () => pageDefinition.onHide.call(page),
     unload: () => pageDefinition.onUnload.call(page),
@@ -264,6 +285,39 @@ async function renderHome(directory: string, connection: Connection, visible = t
     },
   }
 }
+
+test('实际编译详情页保留告知和手动入口，旧供应商配置不能启用网络请求', async (t) => {
+  const legacyDetails = JSON.stringify({
+    enabled: true,
+    version: 1,
+    provider: '公网自查替身',
+    approval: 'fixture-approval',
+    disclosure: 'fixture-disclosure',
+    domainRegistration: 'fixture-request-domain',
+    verification: { ios: 'fixture-ios', android: 'fixture-android' },
+    requestOrigins: ['https://retired-egress.example.com'],
+    path: '/retired-details-ip',
+  })
+  const directory = await buildHome(t, true, false, legacyDetails)
+  const markup = readFileSync(join(directory, `${detailsPath}.wxml`), 'utf8')
+  assert.match(markup, /点按查询后，Precision Speed 的 Hub 服务将看到本次连接的公网出口地址/)
+  const query = markup.match(/<button[^>]*class="network-info__button network-info__query\b[^"]*"[^>]*>/)?.[0]
+  assert.ok(query)
+  const action = query.match(/disabled="\{\{(\w+)\.disabled\}\}"/)?.[1]
+  const handler = query.match(/data-wi-tap="([^"]+)"/)?.[1]
+  assert.ok(action && handler)
+  const home = await renderHome(directory, '4g')
+  const detail = await home.openDetails()
+  assert.strictEqual(detail.data[action].disabled, true)
+  assert.strictEqual(detail.data[action].label, '查询公网出口 IP')
+  assert.ok(Object.values(detail.data).some(value => Array.isArray(value)
+    && value.some(field => field.key === 'publicIp' && field.text === '暂不可用' && !field.canCopy)
+    && value.some(field => field.key === 'localIp' && field.text === '192.168.1.4' && field.canCopy)))
+  detail.__weapp_vite_inline({ type: 'tap', currentTarget: { dataset: { wd: 1, wi: handler } } })
+  await setImmediate()
+  assert.equal(home.requestAttempts, 0)
+  assert.equal(home.loginAttempts, 0)
+})
 
 test('待测速圆环只在首页可见且可操作时循环，开始确认或显示无节点时恢复静态', async (t) => {
   const directory = await buildHome(t)
