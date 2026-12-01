@@ -1,0 +1,70 @@
+export interface HubTask<T> {
+  readonly result: Promise<T>
+  cancel: () => void
+}
+
+export interface HubHttpRequest {
+  readonly url: string
+  readonly method: 'POST' | 'GET' | 'DELETE'
+  readonly headers: Readonly<Record<string, string>>
+  readonly body?: { readonly code: string }
+  readonly cache: 'no-store'
+  readonly redirect: 'error'
+  readonly retries: 0
+  readonly credentials: 'omit'
+}
+
+export interface HubHttpResponse {
+  readonly status: number
+  readonly headers: Readonly<Record<string, string>>
+  readonly body?: unknown
+}
+
+export interface HubSessionHost {
+  readonly requestOnce: (request: HubHttpRequest) => HubTask<HubHttpResponse>
+  readonly requestLoginCode: () => HubTask<string>
+}
+
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+
+export function appBase(origin: unknown, app: unknown): string | undefined {
+  if (typeof origin !== 'string' || typeof app !== 'string' || app.length > 63
+    || app.trim() !== app || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(app)) {
+    return
+  }
+  const match = /^https:\/\/([a-z\d.-]+)(?::([1-9]\d{0,4}))?\/?$/i.exec(origin)
+  if (!match || match[0] !== origin) {
+    return
+  }
+  const hostname = match[1].toLowerCase()
+  const names = hostname.split('.')
+  const finalLabel = names[names.length - 1]
+  const port = match[2] ? Number(match[2]) : 443
+  if (hostname.length > 253 || names.length < 2 || !names.every(name => DNS_LABEL.test(name))
+    || !/^[a-z]/.test(finalLabel) || /^0x[0-9a-f]+$/.test(finalLabel) || port > 65535) {
+    return
+  }
+  return `https://${hostname}${port === 443 ? '' : `:${port}`}/api/v1/apps/${app}`
+}
+
+export type SessionCall = { readonly kind: 'login', readonly code: string }
+  | { readonly kind: 'me' | 'revoke', readonly token: string }
+
+export function sessionRequest(base: string, call: SessionCall): HubHttpRequest {
+  const policy = { cache: 'no-store', redirect: 'error', retries: 0, credentials: 'omit' } as const
+  if (call.kind === 'login') {
+    return {
+      ...policy,
+      url: `${base}/sessions`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      body: { code: call.code },
+    }
+  }
+  return {
+    ...policy,
+    url: `${base}${call.kind === 'me' ? '/me' : '/sessions/current'}`,
+    method: call.kind === 'me' ? 'GET' : 'DELETE',
+    headers: { 'Authorization': `Bearer ${call.token}`, 'Cache-Control': 'no-store' },
+  }
+}
