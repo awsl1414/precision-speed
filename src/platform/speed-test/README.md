@@ -1,17 +1,13 @@
-# 微信测速 Hub 接线与验收
+# 微信首页 V1 测速接线
 
-小程序只从 Miniapp Hub 获取候选。公开配置是无凭据的 `VITE_PRECISION_SPEED_HUB_ORIGIN`（HTTPS DNS origin，可带端口）和 `VITE_PRECISION_SPEED_HUB_APP`（应用键，不是凭据）。任一缺失或无效时，测速不发请求。仅用户开始且宿主未报告离线时请求一次；选择「按出口归属推荐并测速」才传 `use_ip_hint=true`，普通开始不传。无登录、旧清单或测速 UAPI 回退，不把节点域名打进客户端下载清单。
+首页从 `src/platform/wechat/speed-test-runtime.ts` 取得会话。`composeV1SpeedTest` 只认一个无凭据的 HTTPS DNS origin（含可选端口）及应用键（`VITE_PRECISION_SPEED_HUB_ORIGIN` / `VITE_PRECISION_SPEED_HUB_APP`）。配置信息本身不授予网络权限。固定微信装配不注入可信传输；即使两项都有值，点按仍只确认粗粒度连接，随后提示「测速服务暂不可用」，不会向候选目录或节点发送请求。保留可重试入口，不回退到旧应用根路径、静态节点、UAPI、旧 HTTP 协议或云。旧静态试验和成绩登记代码不参与首页 V1 路径；独立网络详情不在本次迁移范围内。
 
-受控构建只用空配置或固定替身，不执行联网。下列命令只验证测速入口关闭的构建：
+## 组合契约
 
-```sh
-VITE_PRECISION_SPEED_HUB_ORIGIN='' VITE_PRECISION_SPEED_HUB_APP='' \
-VITE_PRECISION_NETWORK_INFO_PUBLIC_IP='' pnpm build --outDir .tmp/precision-speed-disabled
-```
-
-在合成输入的接线检查中，可把 Hub origin 设为 `https://hub.example.invalid`、应用键设为 `precision-speed`；只运行请求/时钟/连接替身。旧 `VITE_PRECISION_SPEED_TEST_MANIFEST`、`VITE_PRECISION_SPEED_TEST_EGRESS`、`VITE_PRECISION_SPEED_TEST_QUALIFICATION` 已不被小程序入口读取。旧传输用例用于守住复用的字节及宿主校验，不代表支持旧发布入口。
-
-候选响应和字段按[跨端用例](../../../openspec/changes/add-network-speed-test/transport-decision.md#候选-api-与两端共用用例)校验。上下行用 `wx.request`，均直连锁定的 HTTPS 节点，不经 Hub。结果仅当次展示，不写历史、不进入排行或社区成绩报告。生产启用需协调者另行签收。
+- 可信的候选 GET 端口绑定唯一配置的 origin；起测且未离线才发一次 `/api/v1/apps/{app}/precision-speed/speed-tests/candidates?use_ip_hint=false`。只有起测时独立设置已同意才传 `true`，缺该设置的装配显式返回不同意；首页不再以单轮按钮请求授权。未读取系统代理时不传该字段。端口必须在宿主层保证精确 TLS 目标、无跳转、无 cookie/会话/隐式凭据、无隐式重发、解码前限体及有界取消；接口不提供可选凭据或请求体。关闭生产装配不是这些特性的验证。
+- 支持键查询只筛出候选，适配器还须离线按完整地址和用途验证同一候选的许可、目标 AppID 和端点指纹。控制口只返回已确认的往返事实，HTTPS 与 WSS 不互代；选点耗时不充当正式延迟或 RTT。最多三站共 1.2 秒，弱网前两站共 2 秒，平手依 Hub 顺序；锁定后，同一站测三次正式往返取中位数，然后同轮有效下载、服务器实收上传。无合格站、超时、不同代次的事实或方向失败不换站。30 秒全轮与快照/各阶段的较早截止生效；429 有效等待期内不重发，届满仍需用户触发。
+- 页面只拿 `home`。可信组合层可以绑定某次 `startRound()` 的句柄；其中 `completion` 只在同站同轮且有效时延和双向完结时给快照、端点指纹、测量轮次、站点、设备完成时间和原始字节/有效耗时。合成测试验证该事实不从 UI 值反推。它不是 `QualifiedCompletion`：对接 `f7635968` 的工位仍须在同一次主动起测捕获原授权/代次，提供安全 UUIDv4、获准方法、独立上报登记与有效策略，在原上下文复核后绑定。这里的 `hub-local-*` 不是私传 ID，适配键也不是方法 ID。未接任何授权查询、身份/凭据、私存、排行对比、历史写入、社区附件或自动补报。终态仅当次展示。
+- 前台页面隐藏（例如导航到详情或历史）不终止；首页卸载或现有 App Hide、粗粒度宿主切网/断网事件及手动取消先封存，再释放任务与计时。旧连接快照、候选或方向回执不能开启下一阶段。测速不借用详情 IP 或 Wi-Fi 身份；宿主未发同类型切换事件时不宣称可检测。
 
 ## 网络详情自查及恢复条件
 
@@ -34,10 +30,23 @@ pnpm build
 
 停用时清空 `VITE_PRECISION_NETWORK_INFO_PUBLIC_IP` 后重新构建并发布。
 
-## 3.1 首次受限联调
+## 本窗验证与用户手测边界
 
-此批仅有合成 Hub 响应、请求任务及宿主替身。真实节点、域名和协议未签收。后续另行授权人员按[真实验收与人工恢复](../../../openspec/changes/add-network-speed-test/transport-decision.md#真实验收与人工恢复)核对免费使用许可及 `request` 合法域名、TLS、固定协议小样本与单节点全轮，不从客户端构建配置注入节点。受控 302 必须确认目的地址没有承接请求；不能以 `redirect: 'manual'` 或单测代替目标微信宿主证据。
+在隔离工作树只桥接现有离线依赖（无安装），用网络封锁运行本仓测试：
 
-## 3.2 发布签收
+```sh
+sandbox-exec -p '(version 1) (allow default) (deny network*)' ./node_modules/.bin/wv prepare
+PS_CANDIDATE_FIXTURE=/path/to/ps-speed-score-reconciled.HE1rfb9i/fixture-v1.json \
+  sandbox-exec -p '(version 1) (allow default) (deny network*)' node --test \
+  tests/speed-test/candidate-core.test.ts tests/speed-test-home/{v1-home,release-runtime,rendered-start}.test.ts
+tsc --ignoreConfig --noEmit --strict --skipLibCheck --allowImportingTsExtensions --module esnext --moduleResolution bundler --target es2022 --lib es2022 --types miniprogram-api-typings,weapp-vite/client src/platform/wechat/speed-test-runtime.ts
+tsc --ignoreConfig --noEmit --strict --allowImportingTsExtensions --module nodenext --target es2022 --lib es2022 --types node tests/speed-test-home/v1-home.test.ts
+VITE_PRECISION_SPEED_HUB_ORIGIN='https://hub.example.invalid' VITE_PRECISION_SPEED_HUB_APP='ps-a' \
+VITE_PRECISION_CLOUD_ENV='' VITE_PRECISION_NETWORK_INFO_PUBLIC_IP='' \
+  sandbox-exec -p '(version 1) (allow default) (deny network*)' ./node_modules/.bin/wv build --outDir .tmp/ps-v1-screen
+git diff --check
+```
 
-H3 候选接口、两端联调及逐节点真机都仍待完成。覆盖 iOS/Android、Wi-Fi/蜂窝、预算与取消、实际字节确认及同类型 Wi-Fi 切换观测缺口。客户端不读取 Wi-Fi 身份来尝试补齐漏报。至少两个跨运营商或地域的合格节点签收后另行决定是否发布；服务端允许只返回一个候选不降低门槛。变更节点域名由微信运营侧登记并由 Hub 复核，不要求客户端重建。
+固定的合成夹具校验 SHA-256，不复制到本仓。正向链路使用同一装配工厂的内存端口；固定发行装配的实际编译首页通过 Node 触发 UI 事件，检查不可用、待测/轮次/单位弹层和入口，未把替身放进默认构建。旧 Hub HTTP 验收见 Git 基线（不作为现行验收）；Hub WIRE 报告仅为本窗的只读合同输入。整仓 `vue-tsc` 仍报基线 B2 测试中 Node types 和相随收窄错误，已在干净基线复现；未改共享代码或类型配置。
+
+用户手测需另行授权：首先在目标 AppID / 基础库 / renderer 上证明匿名候选端口来源、TLS、重定向目标零命中、零环境凭据/隐式重发、限体与取消边界；再核 WSS 两栏与精确端口许可、协议、计量和字节事实。通过后，用明确含该适配的构建在 iOS/Android 微信的 Wi-Fi/蜂窝覆盖实测、短窗、尾量、切网、后台和无事件的同类 Wi-Fi 缺口，至少两站并单列待测律动与导航的真实宿主证据。本窗未访问 Hub/节点、DevTools 或真机，不是整页、整包、退云、双仓或 3.2 验收。

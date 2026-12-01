@@ -44,6 +44,11 @@ export interface CandidateBatch {
   readonly candidates: readonly RoundCandidate[]
 }
 
+export type CandidateRead
+  = | { readonly kind: 'ready', readonly batch: CandidateBatch }
+    | { readonly kind: 'rate-limited', readonly retryAtMs: number | null }
+    | { readonly kind: 'cancelled' | 'timeout' | 'failed' | 'invalid' | 'unavailable' | 'busy' }
+
 export const ROUND_LIMIT_MS = 30_000
 
 export function selectionDeadlineMs(batch: CandidateBatch, candidate: RoundCandidate, selectionStartedMs: number, weak: boolean): number {

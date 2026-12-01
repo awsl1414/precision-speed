@@ -29,19 +29,21 @@ interface DirectionReading {
   readonly limited: boolean
 }
 
-type MeasurementOutcome =
-  | { readonly kind: 'complete', readonly download: DirectionReading, readonly upload: DirectionReading }
-  | { readonly kind: 'partial', readonly download: DirectionReading, readonly reason: 'timeout' | 'failed' | 'budget' }
-  | { readonly kind: 'timeout' | 'failed' | 'cancelled' | 'unavailable' }
+type MeasurementOutcome
+  = | { readonly kind: 'complete', readonly download: DirectionReading, readonly upload: DirectionReading }
+    | { readonly kind: 'partial', readonly download: DirectionReading, readonly reason: 'timeout' | 'failed' | 'budget' }
+    | { readonly kind: 'timeout' | 'failed' | 'cancelled' | 'unavailable' }
 
 const NETWORK_MAX_BYTES = { wifi: 12_681_216, conservative: 3_244_032 }
 
-type MeasurementInput = {
+interface MeasurementInput {
   readonly batch: CandidateBatch
   readonly candidateId: string
   readonly clock: RoundClock
   readonly profile: keyof typeof NETWORK_MAX_BYTES
   readonly adapterFor: (id: string) => MeasurementAdapter | undefined
+  readonly isCurrent?: () => boolean
+  readonly onDownload?: (reading: DirectionReading) => void
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -75,6 +77,7 @@ function readDirection(
 export function measureCandidate(input: MeasurementInput): RoundOperation<MeasurementOutcome> {
   const { batch, candidateId, clock, profile, adapterFor } = input
   let cancelled = false
+  const isCurrent = () => !cancelled && (input.isCurrent?.() ?? true)
   let connection: MeasurementConnection | undefined
   let stopPhase: (() => void) | undefined
   const close = () => {
@@ -89,6 +92,9 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
   }
 
   const run = async (): Promise<MeasurementOutcome> => {
+    if (!isCurrent()) {
+      return { kind: 'cancelled' }
+    }
     if (clock.now() >= batch.deadlineMs) {
       return { kind: 'timeout' }
     }
@@ -107,9 +113,12 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
       const deadlineMs = Math.min(batch.deadlineMs, startedMs + maxMs)
       const limits = Object.freeze({ deadlineMs, maxBytes })
       const operation = runTimedOperation(clock, deadlineMs, () => {
+        if (!isCurrent()) {
+          throw new Error('inactive round')
+        }
         const active = connection ?? adapter.open(candidate, identity, limits)
         connection = active
-        if (clock.now() >= deadlineMs) {
+        if (!isCurrent() || clock.now() >= deadlineMs) {
           throw new Error('deadline')
         }
         return active[direction](limits)
@@ -117,7 +126,7 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
       stopPhase = operation.cancel
       const outcome = await operation.result
       stopPhase = undefined
-      if (cancelled) {
+      if (!isCurrent()) {
         return { kind: 'cancelled' } as const
       }
       const now = clock.now()
@@ -132,18 +141,22 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
     }
 
     const download = await phase('download', budget.downloadMaxMs, Math.min(totalBytes, budget.downloadMaxBytes))
-    if (cancelled) {
+    if (!isCurrent()) {
       return { kind: 'cancelled' }
     }
     if (download.kind !== 'valid') {
       return download
+    }
+    input.onDownload?.(download.reading)
+    if (!isCurrent()) {
+      return { kind: 'cancelled' }
     }
     const uploadMax = Math.min(totalBytes - download.reading.bytes, budget.uploadMaxBytes)
     if (uploadMax <= 0 || clock.now() >= batch.deadlineMs) {
       return { kind: 'partial', download: download.reading, reason: uploadMax <= 0 ? 'budget' : 'timeout' }
     }
     const upload = await phase('upload', budget.uploadMaxMs, uploadMax)
-    if (cancelled) {
+    if (!isCurrent()) {
       return { kind: 'cancelled' }
     }
     if (upload.kind === 'valid' && clock.now() < batch.deadlineMs) {
@@ -155,7 +168,7 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
   return {
     result: run().catch((): MeasurementOutcome => ({ kind: 'failed' })).then((outcome): MeasurementOutcome => {
       close()
-      return cancelled ? { kind: 'cancelled' } : outcome
+      return isCurrent() ? outcome : { kind: 'cancelled' }
     }),
     cancel() {
       cancelled = true

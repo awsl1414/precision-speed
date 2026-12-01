@@ -2,10 +2,9 @@ import type { CandidateBudget, CandidateEndpoint, RoundCandidate } from '../../f
 
 export const CANDIDATE_BODY_MAX_BYTES = 32 * 1024
 
-const TOKEN = /^[A-Z0-9._-]{1,128}$/i
-const CONTROL_CHAR = /[\x00-\x1F\x7F-\x9F]/
+const TOKEN = /^[\w.-]{1,128}$/
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-const ENDPOINT = /^(https|wss):\/\/([a-z0-9.-]+)(?::([0-9]+))?(\/(?:[a-z0-9._~!$&'()*+,;=:@/-]|%[\da-f]{2})*)?$/i
+const ENDPOINT = /^(https|wss):\/\/([a-z0-9.-]+)(?::(\d+))?(?:\/(?:[\w.~!$&'()*+,;=:@/-]|%[\da-f]{2})*)?$/i
 
 type Scheme = 'https' | 'wss'
 
@@ -21,7 +20,14 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function text(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && [...value].length <= 80 && !CONTROL_CHAR.test(value)
+  if (typeof value !== 'string' || !value.trim()) {
+    return false
+  }
+  const characters = [...value]
+  return characters.length <= 80 && characters.every((character) => {
+    const code = character.charCodeAt(0)
+    return code >= 32 && (code < 127 || code > 159)
+  })
 }
 
 function nullableText(value: unknown): value is string | null {
@@ -49,11 +55,18 @@ function endpoint(url: unknown, scheme: Scheme): CandidateEndpoint | undefined {
   const lastLabel = labels[labels.length - 1]
   const explicitPort = match[3] === undefined ? null : Number(match[3])
   if (hostname.length > 253 || labels.length < 2 || !labels.every(label => DNS_LABEL.test(label))
-    || /^(?:[0-9]+|0x[0-9a-f]*)$/.test(lastLabel)
+    || /^(?:\d+|0x[0-9a-f]*)$/.test(lastLabel)
     || (explicitPort !== null && !integer(explicitPort, 1, 65535))) {
     return
   }
   return { url, hostname, explicitPort, effectivePort: explicitPort ?? 443 }
+}
+
+export function readHttpsOrigin(value: unknown): string | undefined {
+  const parsed = endpoint(value, 'https')
+  if (parsed && /^https:\/\/[^/]+\/?$/i.exec(parsed.url)?.[0] === parsed.url) {
+    return parsed.url.replace(/\/$/, '')
+  }
 }
 
 function budget(value: unknown): CandidateBudget | undefined {
@@ -134,7 +147,13 @@ export function parseCandidateDtoV1(body: ArrayBuffer): CandidateDtoV1 | undefin
     }
     ids.add(candidate.id)
     destinations.add(destination)
-    candidates.push(candidate)
+    Object.freeze(candidate.socket)
+    Object.freeze(candidate.budget)
+    if (candidate.control.kind === 'https-request') {
+      Object.freeze(candidate.control.endpoint)
+    }
+    Object.freeze(candidate.control)
+    candidates.push(Object.freeze(candidate))
   }
   return { snapshotVersion: data.snapshotVersion, asOfMs: data.asOfMs, expiresAtMs: data.expiresAtMs, candidates }
 }

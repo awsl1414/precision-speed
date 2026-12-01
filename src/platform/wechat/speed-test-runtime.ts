@@ -1,7 +1,5 @@
 import type { SpeedTestClock } from '../../features/speed-test/index'
-import { createSpeedTestHome } from '../../features/speed-test/home/session'
-import { createSpeedTest } from '../../features/speed-test/index'
-import { createHubCandidateSource } from '../speed-test/hub-candidates'
+import { composeV1SpeedTest } from '../speed-test/home-v1'
 import { createPublicIpLookup } from '../speed-test/public-ip-lookup'
 import { configurePublicIpReader, networkInformation, wechatSpeedTestConnection } from './network'
 
@@ -14,20 +12,14 @@ const clock: SpeedTestClock = {
   },
 }
 
-let roundSequence = 0
-const hub = createHubCandidateSource(
-  { clock },
-  import.meta.env.VITE_PRECISION_SPEED_HUB_ORIGIN,
-  import.meta.env.VITE_PRECISION_SPEED_HUB_APP,
-)
-
-export const speedTestHubConfigured = hub.configured
-export const speedTestHome = createSpeedTestHome(createSpeedTest({
-  clock,
-  createRoundId: () => `hub-local-${++roundSequence}`,
-  fetchCandidates: hub.fetchCandidates,
-  ...wechatSpeedTestConnection,
-}))
+// 微信匿名请求与 WSS 适配缺少准入证据，不用通用 wx.request 装配测速。
+export const { home: speedTestHome } = composeV1SpeedTest({
+  origin: import.meta.env.VITE_PRECISION_SPEED_HUB_ORIGIN,
+  appKey: import.meta.env.VITE_PRECISION_SPEED_HUB_APP,
+  idleClock: clock,
+  connection: wechatSpeedTestConnection,
+  readIpHintConsent: () => false,
+})
 
 function readDetailsSource(raw: string | undefined): ReturnType<typeof createPublicIpLookup> {
   if (raw) {

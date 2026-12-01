@@ -10,7 +10,7 @@ import { formatNetworkSummary, initialNetworkDetails } from '../../features/netw
 import SpeedTestCard from '../../features/speed-test/ui/SpeedTestCard.vue'
 import { openPage, syncTabBar } from '../../platform/wechat/navigation'
 import { networkInformation } from '../../platform/wechat/network'
-import { speedTestHome, speedTestHubConfigured } from '../../platform/wechat/speed-test-runtime'
+import { speedTestHome } from '../../platform/wechat/speed-test-runtime'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
 definePageJson({ navigationBarTitleText: '精准测速', disableScroll: true })
@@ -75,15 +75,19 @@ onShow(() => {
     stopNetwork()
     stopUnit()
   }
+  speedTestHome.onPageShow()
   pageVisible.value = true
 })
 onHide(disconnectPage)
-onUnload(disconnectPage)
+onUnload(() => {
+  disconnectPage()
+  speedTestHome.onPageUnload()
+})
 onResize(() => layout.value = readWindowLayout())
 
-function start(useIpHint = false) {
-  if (!unitPickerOpen.value) {
-    void speedTestHome.start({ useIpHint })
+function start() {
+  if (pageVisible.value && !unitPickerOpen.value) {
+    void speedTestHome.start()
   }
 }
 
@@ -145,11 +149,6 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
             @retest="start()"
             @open-unit-picker="setUnitPicker(true)"
           />
-
-          <view v-if="speedTestHubConfigured" class="speed-home__ip-hint">
-            <text>如选择按归属推荐，节点服务会根据此连接的出口 IP 粗略判断省市和运营商，仅用于本次选站。</text>
-            <button class="speed-home__ip-hint-button" :disabled="startDisabled" @tap="start(true)">按出口归属推荐并测速</button>
-          </view>
 
           <view class="speed-home__network" :class="{ 'speed-home__network--result': hasResult }">
             <button
@@ -247,17 +246,6 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
 </template>
 
 <style scoped>
-.speed-home__ip-hint {
-  font-size: 12px;
-  color: var(--ps-color-muted);
-}
-
-.speed-home__ip-hint-button {
-  min-height: 44px;
-  margin-top: 4px;
-  font-size: 14px;
-}
-
 .speed-home {
   box-sizing: border-box;
   height: 100vh;

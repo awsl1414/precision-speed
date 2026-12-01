@@ -1,9 +1,9 @@
-import type { CandidateBatch, RoundClock, RoundOperation } from '../../features/speed-test/candidate-round-contract.ts'
+import type { CandidateRead, RoundClock, RoundOperation } from '../../features/speed-test/candidate-round-contract.ts'
 import { ROUND_LIMIT_MS } from '../../features/speed-test/candidate-round-contract.ts'
 import { runTimedOperation } from '../../features/speed-test/round-timed-operation.ts'
 import { CANDIDATE_BODY_MAX_BYTES, parseCandidateDtoV1, readCandidateJson } from './candidate-dto-v1.ts'
 
-interface CandidateResponse {
+export interface CandidateResponse {
   readonly status: number
   readonly body: ArrayBuffer
   readonly headers: Readonly<Record<string, unknown>>
@@ -12,6 +12,7 @@ interface CandidateResponse {
 interface SourceDependencies {
   readonly clock: RoundClock
   readonly appKey: string
+  readonly requestLimitMs?: number
   readonly isSupportedAdapter: (adapterId: string) => boolean
   readonly request: (input: {
     readonly path: string
@@ -20,11 +21,6 @@ interface SourceDependencies {
     readonly deadlineMs: number
   }) => RoundOperation<CandidateResponse>
 }
-
-type CandidateRead =
-  | { readonly kind: 'ready', readonly batch: CandidateBatch }
-  | { readonly kind: 'rate-limited', readonly retryAtMs: number | null }
-  | { readonly kind: 'cancelled' | 'timeout' | 'failed' | 'invalid' | 'unavailable' | 'busy' }
 
 function retryDelayMs(headers: CandidateResponse['headers']): number | undefined {
   const names = Object.keys(headers).filter(name => name.toLowerCase() === 'retry-after')
@@ -38,7 +34,11 @@ function retryDelayMs(headers: CandidateResponse['headers']): number | undefined
 }
 
 const ERROR_CODES = new Map<number, string>([
-  [400, 'bad_request'], [404, 'not_found'], [422, 'invalid_input'], [429, 'too_many_requests'], [503, 'service_unavailable'],
+  [400, 'bad_request'],
+  [404, 'not_found'],
+  [422, 'invalid_input'],
+  [429, 'too_many_requests'],
+  [503, 'service_unavailable'],
 ])
 
 function validError(status: number, body: ArrayBuffer): boolean {
@@ -84,12 +84,13 @@ export function createCandidateSourceV1(deps: SourceDependencies) {
     const proxy = hasSystemProxy === undefined ? '' : `&has_system_proxy=${hasSystemProxy}`
     const requestPath = `${path}?use_ip_hint=${useIpHint === true}${proxy}`
     const roundDeadline = roundStartedMs + ROUND_LIMIT_MS
+    const requestDeadline = Math.min(roundDeadline, now + (deps.requestLimitMs ?? ROUND_LIMIT_MS))
     let requestedAtMs = now
     let cancelled = false
     inFlight = true
-    const operation = runTimedOperation(clock, roundDeadline, () => {
+    const operation = runTimedOperation(clock, requestDeadline, () => {
       requestedAtMs = clock.now()
-      return request({ path: requestPath, method: 'GET', maxResponseBytes: CANDIDATE_BODY_MAX_BYTES, deadlineMs: roundDeadline })
+      return request({ path: requestPath, method: 'GET', maxResponseBytes: CANDIDATE_BODY_MAX_BYTES, deadlineMs: requestDeadline })
     })
     const result = operation.result.then((outcome): CandidateRead => {
       inFlight = false
@@ -101,11 +102,13 @@ export function createCandidateSourceV1(deps: SourceDependencies) {
       }
       const { status, body, headers } = outcome.value
       if (status === 429) {
+        if (!validError(status, body)) {
+          return { kind: 'invalid' }
+        }
         const delay = retryDelayMs(headers)
-        retryAtMs = delay === undefined ? null : clock.now() + delay
-        return validError(status, body) && retryAtMs !== null
-          ? { kind: 'rate-limited', retryAtMs }
-          : { kind: 'invalid' }
+        const retryAt = delay === undefined ? undefined : clock.now() + delay
+        retryAtMs = retryAt !== undefined && Number.isSafeInteger(Math.ceil(retryAt)) ? retryAt : null
+        return { kind: 'rate-limited', retryAtMs }
       }
       if (status !== 200) {
         return { kind: validError(status, body) ? 'unavailable' : 'invalid' }

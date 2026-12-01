@@ -9,15 +9,13 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createContext, runInContext } from 'node:vm'
 import { buildTestArtifact } from 'weapp-vite/test'
-import { harness, KIB, responseHeaders, textBytes } from '../speed-test-http/fixture.ts'
-import { FIRST_NODE, HUB_APP, HUB_ORIGIN, HUB_ROUTE, hubFixture, hubNode, jsonFixture } from '../speed-test-http/hub-fixture.ts'
+import { harness } from '../speed-test-http/fixture.ts'
+
+const HUB_ORIGIN = 'https://hub.example.invalid'
+const HUB_APP = 'ps-a'
 
 const pagePath = 'pages/index/index'
 const cardPath = 'features/speed-test/ui/SpeedTestCard'
-const ready = 'ready:测速会消耗流量'
-const noNode = 'ready:当前无可用测速节点，请稍后重试。'
-const cancelled = 'ready:本次测速已取消'
-const searching = 'running:connecting:searching'
 
 async function buildHome(t: TestContext, enabled = false, withAd = false) {
   await mkdir('.tmp', { recursive: true })
@@ -72,7 +70,7 @@ function readBuild(directory: string) {
 type Connection = 'wifi' | '4g' | 'none'
 type Data = Record<string, any>
 
-async function renderHome(directory: string, connection: Connection, visible = true, rejectCandidates?: 200 | 503) {
+async function renderHome(directory: string, connection: Connection, visible = true) {
   const { pageWxml, cardWxml, pageCard, statePath, branches } = readBuild(directory)
   const host = harness()
   const connections: ((connection: Connection) => void)[] = []
@@ -107,19 +105,10 @@ async function renderHome(directory: string, connection: Connection, visible = t
           success({ networkType: connection })
         }
       },
-      request(options: Parameters<typeof host.deps.request>[0]) {
-        const task = host.deps.request(options)
-        if (rejectCandidates && options.url.startsWith(HUB_ROUTE)) {
-          const fixture = jsonFixture(rejectCandidates === 503
-            ? { code: 'service_unavailable', message: 'fixture', details: null }
-            : hubFixture(hubNode('https://127.0.0.1', 'invalid-node')))
-          host.calls.at(-1)!.success(fixture.data, fixture.headers, rejectCandidates)
-        }
-        return task
-      },
-      navigateTo: () => navigation.push('navigateTo'),
-      redirectTo: () => navigation.push('redirectTo'),
-      switchTab: () => navigation.push('switchTab'),
+      request: () => assert.fail('未准入的测速不可调用 wx.request'),
+      connectSocket: () => assert.fail('未准入的测速不可调用 wx.connectSocket'),
+      login: () => assert.fail('匿名测速不可登录'),
+      navigateTo: ({ url }: { url: string }) => navigation.push(url),
     },
   })
   const modules = new Map<string, { exports: unknown }>()
@@ -201,15 +190,20 @@ async function renderHome(directory: string, connection: Connection, visible = t
     projectedStatuses,
     show,
     hide: () => pageDefinition.onHide.call(page),
+    unload: () => pageDefinition.onUnload.call(page),
+    async openTool(path: 'network-info' | 'history') {
+      const tag = path === 'history'
+        ? /(<button[^>]+>)(?:(?!<button)[\s\S])*?测速历史/.exec(pageWxml)?.[1]
+        : /<button[^>]*aria-label="[^"]*查看详情[^"]*"[^>]*>/.exec(pageWxml)?.[0]
+      const handler = tag?.match(/data-wi-tap="([^"]+)"/)?.[1]
+      assert.ok(handler)
+      page.__weapp_vite_inline({ type: 'tap', currentTarget: { dataset: { wd: 1, wi: handler } } })
+      await setImmediate()
+    },
     closeUnitPicker() {
       const handler = pageWxml.match(/<action-overlay [^>]*title="测速单位"[^>]*data-wi-close="([^"]+)"/)?.[1]
       assert.ok(handler)
       page.__weapp_vite_inline({ type: 'close', currentTarget: { dataset: { wd: 1, wi: handler } } })
-    },
-    tapIpHint() {
-      const handler = pageWxml.match(/<button class="[^"]*speed-home__ip-hint-button[^"]*"[^>]+data-wi-tap="([^"]+)"/)?.[1]
-      assert.ok(handler)
-      page.__weapp_vite_inline({ type: 'tap', currentTarget: { dataset: { wd: 1, wi: handler } } })
     },
     tap(button: 'start' | 'retest' | 'cancel' | 'cancel-wait' | 'unit') {
       const className = button === 'retest' ? 'result-button--primary' : button
@@ -230,13 +224,7 @@ async function renderHome(directory: string, connection: Connection, visible = t
         const start = cardWxml.match(new RegExp(`<button class="[^"]*speed-card__${className}(?= |")[^"]*"[^>]+>`))?.[0]
         assert.match(start ?? '', /disabled="\{\{startDisabled\}\}"/)
       }
-      assert.ok(pageWxml.match(/<button class="speed-home__ip-hint-button\b[^>]+>/)?.[0].includes(`disabled="{{${key}}}"`))
       return page.data[key]
-    },
-    async resultNote() {
-      assert.equal(await this.frame(), 'result')
-      assert.match(cardWxml, /speed-card__result-note[^>]+>\{\{waitingForCandidates \? actionHint :/)
-      return card.data.waitingForCandidates ? card.data.actionHint : undefined
     },
     async ringIsAnimated() {
       await setImmediate()
@@ -310,84 +298,13 @@ test('待测速圆环只在首页可见且可操作时循环，开始确认或�
   assert.ok(!home.projectedStatuses.includes('running'))
 })
 
-test('终态已渲染，同一时钟点按立即开始下一轮；离线和缺配置均不请求候选', async (t) => {
-  const empty = await buildHome(t)
-  const configured = await buildHome(t, true)
-  for (const [directory, connection, expected] of [
-    [empty, 'wifi', 'ready:测速服务暂不可用，请稍后重试。'],
-    [configured, 'none', 'ready:当前网络不可用，请检查后重试。'],
-  ] as const) {
-    const home = await renderHome(directory, connection)
-    for (let round = 0; round < 2; round++) {
-      home.tap('start')
-      assert.equal(home.connections.length, round + 1)
-      home.connections[round](connection)
-      assert.equal(await home.frame(), expected)
-    }
-    assert.equal(home.calls.length, 0)
-    assert.ok(!home.projectedStatuses.includes('running'))
-    assert.equal(home.pendingTimers(), 0)
-  }
-  for (const status of [200, 503] as const) {
-    const home = await renderHome(configured, 'wifi', true, status)
-    assert.equal(await home.frame(), ready)
-    home.tap('start')
-    home.tapIpHint()
-    assert.equal(home.connections.length, 1)
-    home.advance(30)
-    home.connections[0]('wifi')
-    assert.equal(await home.frame(), noNode)
-    home.tapIpHint()
-    home.tap('start')
-    assert.equal(home.connections.length, 2)
-    home.connections[1]('wifi')
-    assert.equal(await home.frame(), noNode)
-    assert.deepEqual(home.calls.map(call => call.options.url), [
-      `${HUB_ROUTE}?network_type=wifi`,
-      `${HUB_ROUTE}?network_type=wifi&use_ip_hint=true`,
-    ])
-    assert.ok(!home.projectedStatuses.includes('running'))
-    assert.equal(home.pendingTimers(), 0)
-  }
-})
-
-test('快慢候选失败、无适用候选和超时均保留原卡，不进入探测', async (t) => {
-  const directory = await buildHome(t, true)
-  for (const [status, payload, expected] of [
-    [404, { code: 'not_found', message: 'fixture', details: null }, 'ready:测速服务暂不可用，请稍后重试。'],
-    [503, { code: 'service_unavailable', message: 'fixture', details: null }, noNode],
-    [200, hubFixture(hubNode('https://127.0.0.1', 'invalid-node')), noNode],
-  ] as const) {
-    const home = await renderHome(directory, 'wifi')
-    for (const [round, delay] of [0, 30, 299, 300, 333, 1_999].entries()) {
-      const before = await home.frame()
-      home.tap('start')
-      assert.equal(home.connections.length, round + 1)
-      assert.equal(await home.frame(), before)
-      home.connections[round]('wifi')
-      assert.match(await home.frame(), /^ready:/)
-      home.advance(delay)
-      assert.match(await home.frame(), /^ready:/)
-      const reply = jsonFixture(payload)
-      home.calls[round].success(reply.data, reply.headers, status)
-      assert.equal(await home.frame(), expected)
-    }
-    home.tap('start')
-    home.connections[6]('wifi')
-    assert.match(await home.frame(), /^ready:/)
-    home.advance(2_000)
-    assert.equal(await home.frame(), 'ready:连接超时，请检查网络后重试。')
-    assert.equal(home.calls[6].aborts, 1)
-    assert.deepEqual(home.calls.map(call => call.options.url), Array.from({ length: 7 }).fill(`${HUB_ROUTE}?network_type=wifi`))
-    assert.ok(!home.projectedStatuses.includes('running'))
-    assert.equal(home.pendingTimers(), 0)
-  }
-})
-
-test('连接确认和候选在途保留画面，候选可立即取消，切页后合法候选进入选点及测量', async (t) => {
-  const home = await renderHome(await buildHome(t, true, true), 'wifi')
-  assert.equal(await home.frame(), ready)
-  assert.equal(home.calls.length, 0)
+test('已配置也保持真实入口闭锁；不禁用待测、单位或详情和历史入口', async (t) => {
+  const directory = await buildHome(t, true, true)
+  const { pageWxml } = readBuild(directory)
+  assert.doesNotMatch(pageWxml, /按出口归属推荐并测速/)
+  assert.match(pageWxml, /查看详情/)
+  assert.match(pageWxml, /测速历史/)
+  const home = await renderHome(directory, 'wifi')
   assert.equal(await home.startsDisabled(), false)
   home.tap('unit')
   assert.equal(await home.startsDisabled(), true)
@@ -395,148 +312,28 @@ test('连接确认和候选在途保留画面，候选可立即取消，切页�
   assert.equal(home.connections.length, 0)
   home.closeUnitPicker()
   assert.equal(await home.startsDisabled(), false)
-  home.tap('start')
-  home.tap('start')
-  assert.equal(home.connections.length, 1)
-  assert.equal(await home.frame(), ready)
-  assert.equal(await home.startsDisabled(), true)
-  assert.equal(await home.adSuppressedBySpeedTest(), true)
-  home.connections[0]('wifi')
-  assert.equal(await home.frame(), 'ready:正在连接测速服务')
-  assert.equal(await home.adSuppressedBySpeedTest(), true)
-  assert.equal(home.calls[0].options.url, `${HUB_ROUTE}?network_type=wifi`)
-  assert.equal(await home.startsDisabled(), true)
-  home.tapIpHint()
-  home.tap('start')
-  assert.equal(home.calls.length, 1)
-  home.tap('cancel-wait')
-  assert.equal(await home.frame(), cancelled)
-  assert.equal(home.calls[0].aborts, 1)
-  assert.equal(home.pendingTimers(), 0)
-  assert.equal(await home.adSuppressedBySpeedTest(), false)
-
-  home.tapIpHint()
-  home.connections[1]('wifi')
-  assert.equal(await home.frame(), 'ready:正在连接测速服务')
-  assert.equal(home.calls[1].options.url, `${HUB_ROUTE}?network_type=wifi&use_ip_hint=true`)
+  for (const [i, connection] of (['wifi', 'none'] as const).entries()) {
+    home.tap('start')
+    home.tap('start')
+    assert.equal(home.connections.length, i + 1)
+    assert.equal(await home.adSuppressedBySpeedTest(), true)
+    home.connections[i](connection)
+    assert.equal(await home.frame(), connection === 'none'
+      ? 'ready:当前网络不可用，请检查后重试。'
+      : 'ready:测速服务暂不可用，请稍后重试。')
+    assert.equal(await home.adSuppressedBySpeedTest(), false)
+    assert.equal(await home.startsDisabled(), false)
+  }
+  await home.openTool('network-info')
   home.hide()
-  await home.show()
-  assert.equal(await home.frame(), 'ready:正在连接测速服务')
-  assert.equal(home.calls.length, 2)
-  const fixture = jsonFixture(hubFixture(hubNode(FIRST_NODE, 'node-a')))
-  home.calls[0].success(fixture.data, fixture.headers)
-  assert.equal(await home.frame(), 'ready:正在连接测速服务')
-  assert.equal(home.calls.length, 2)
-  const limited = jsonFixture({ code: 'too_many_requests', message: 'late', details: null }, { 'Retry-After': '10' })
-  home.calls[0].success(limited.data, limited.headers, 429)
-  assert.equal(await home.frame(), 'ready:正在连接测速服务')
-  home.calls[1].success(fixture.data, fixture.headers)
-  assert.equal(await home.frame(), searching)
-  assert.equal(home.calls[2].options.url, `${FIRST_NODE}/hello`)
-  const bytes = textBytes('hello\n')
-  const headers = responseHeaders(bytes.byteLength, 'text/plain')
-  home.advance(100)
-  home.calls[2].success(bytes, headers)
-  assert.equal(await home.frame(), 'running:latency:')
-  home.advance(350)
-  assert.equal(await home.frame(), 'running:latency:')
-  home.tap('cancel')
-  assert.equal(await home.frame(), cancelled)
-  assert.equal(home.calls[3].aborts, 1)
-  assert.equal(home.pendingTimers(), 0)
   home.tap('start')
-  assert.equal(home.connections.length, 3)
+  assert.equal(home.connections.length, 2)
+  await home.show()
+  await home.openTool('history')
+  assert.deepEqual(home.navigation, ['/pages/network-info/index', '/pages/history/index'])
+  home.tap('start')
+  home.unload()
   home.connections[2]('wifi')
-  assert.equal(await home.frame(), 'ready:正在连接测速服务')
-  assert.equal(home.calls.length, 5)
-  home.tap('cancel-wait')
-  assert.equal(await home.frame(), cancelled)
-  assert.deepEqual(home.navigation, [])
-})
-
-test('探测全失败后可重试，测量成功后同一时钟可重测，等待时保留原结果', async (t) => {
-  const home = await renderHome(await buildHome(t, true), 'wifi')
-  const reply = jsonFixture(hubFixture(hubNode(FIRST_NODE, 'node-a')))
-  async function begin(index: number) {
-    home.tap('start')
-    assert.equal(home.connections.length, index + 1)
-    home.connections[index]('wifi')
-    assert.equal(await home.frame(), 'ready:正在连接测速服务')
-    home.calls.at(-1)!.success(reply.data, reply.headers)
-    assert.equal(await home.frame(), searching)
-  }
-  await begin(0)
-  home.calls[1].success(textBytes('invalid\n'), {})
-  assert.equal(await home.frame(), noNode)
-  assert.equal(home.calls.length, 2)
-
-  await begin(1)
-  async function respond(data: ArrayBuffer, type: string, status = 200) {
-    home.advance(100)
-    home.calls.at(-1)!.success(data, responseHeaders(data.byteLength, type), status)
-    return home.frame()
-  }
-  for (let i = 0; i < 4; i++) {
-    assert.equal(home.calls.at(-1)?.options.url, `${FIRST_NODE}/hello`)
-    assert.equal(await respond(textBytes('hello\n'), 'text/plain'), i < 3 ? 'running:latency:' : 'running:download:')
-  }
-  for (const [bytes, next] of [[64 * KIB, 'download'], [768 * KIB, 'upload']] as const) {
-    assert.equal(home.calls.at(-1)?.options.url, `${FIRST_NODE}/download?size=${bytes}`)
-    assert.equal(await respond(new ArrayBuffer(bytes), 'application/octet-stream'), `running:${next}:`)
-  }
-  for (const [bytes, next] of [[32 * KIB, 'running:upload:'], [384 * KIB, 'result']] as const) {
-    assert.equal(home.calls.at(-1)?.options.data?.byteLength, bytes)
-    assert.equal(await respond(textBytes(`size=${bytes}\n`), 'text/plain', 201), next)
-  }
-  assert.equal(await home.startsDisabled(), false)
-  const previousNote = await home.resultNote()
-  home.tap('retest')
-  home.tapIpHint()
-  assert.equal(home.connections.length, 3)
-  assert.equal(await home.resultNote(), previousNote)
-  assert.equal(await home.startsDisabled(), true)
-  home.connections[2]('wifi')
-  assert.equal(await home.resultNote(), '正在连接测速服务')
-  home.tap('retest')
-  home.tapIpHint()
-  assert.equal(home.connections.length, 3)
-  assert.equal(home.calls.length, 12)
-  assert.equal(home.calls[11].options.url, `${HUB_ROUTE}?network_type=wifi`)
-  home.tap('cancel-wait')
-  assert.equal(await home.frame(), cancelled)
-  assert.equal(home.calls[11].aborts, 1)
-  assert.equal(home.pendingTimers(), 0)
-})
-
-test('429 只按 Retry-After 阻止请求，到期和无等待头均不自动发起下一轮', async (t) => {
-  const home = await renderHome(await buildHome(t, true), 'wifi')
-  const limited = 'ready:测速选站请求过于频繁，请稍后重试。'
-  async function start(index: number) {
-    home.tap('start')
-    assert.equal(home.connections.length, index + 1)
-    home.connections[index]('wifi')
-    await home.frame()
-  }
-  const failure = { code: 'too_many_requests', message: 'fixture', details: null }
-  await start(0)
-  const withDeadline = jsonFixture(failure, { 'Retry-After': '1' })
-  home.calls[0].success(withDeadline.data, withDeadline.headers, 429)
-  assert.equal(await home.frame(), limited)
-  await start(1)
-  home.advance(999)
-  await start(2)
-  assert.equal(await home.frame(), limited)
-  assert.equal(home.calls.length, 1)
-  home.advance(1)
-  assert.equal(await home.frame(), limited)
-  assert.equal(home.calls.length, 1)
-  await start(3)
-  assert.equal(home.calls.length, 2)
-  const noDeadline = jsonFixture(failure)
-  home.calls[1].success(noDeadline.data, noDeadline.headers, 429)
-  assert.equal(await home.frame(), limited)
-  home.advance(5_000)
-  assert.equal(await home.frame(), limited)
-  assert.equal(home.calls.length, 2)
+  await setImmediate()
   assert.equal(home.pendingTimers(), 0)
 })

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { SpeedUnit } from '../../speed-units'
-import type { ConnectionType, SpeedTestNetworkType, SpeedTestState, SpeedTestStopReason } from '../index'
+import type { V1State } from '../home/v1-round'
+import type { ConnectionType, SpeedTestNetworkType } from '../index'
 import type { SpeedTestConnectingStage, SpeedTestResultFeedback } from './result-feedback'
 import { computed } from 'wevu'
 import SpeedMetrics from '../../../components/SpeedMetrics.vue'
@@ -8,7 +9,7 @@ import { formatLatency, formatSpeed } from '../../speed-units'
 import SpeedTestGauge from './SpeedTestGauge.vue'
 
 const props = defineProps<{
-  state: SpeedTestState
+  state: V1State
   unit: SpeedUnit
   connectionType: ConnectionType
   animateStartRing?: boolean
@@ -30,7 +31,8 @@ const emit = defineEmits<{
 }>()
 
 const noNodeHint = '当前无可用测速节点，请稍后重试。'
-const stoppedMessages: Record<SpeedTestStopReason, string> = {
+const stoppedMessages: Record<Extract<V1State, { status: 'stopped' }>['reason'], string> = {
+  'measurement-unavailable': '当前没有符合测速条件的节点，请稍后重试。',
   'cancelled': '本次测速已取消',
   'offline': '当前网络不可用，请检查后重试。',
   'network-changed': '检测到网络切换，本轮已结束。',
@@ -106,7 +108,7 @@ function metric(name: string, formatted: string, unit: string) {
 
 const showPartial = computed(() => props.state.status === 'stopped' && (props.state.failedPhase !== undefined))
 const probeLabel = computed(() => props.state.status !== 'idle' && props.state.probeMs !== undefined
-  ? `HTTP 选点探测 ${formatLatency(props.state.probeMs)}`
+  ? `${props.state.controlKind === 'socket' ? '连接' : 'HTTP'}选点探测 ${formatLatency(props.state.probeMs)}`
   : '')
 
 const metrics = computed(() => {
@@ -124,7 +126,7 @@ const metrics = computed(() => {
   return {
     download: metric('下载', status('download', formatSpeed(values?.downloadMbps, props.unit)), props.unit),
     upload: metric('上传', status('upload', formatSpeed(values?.uploadMbps, props.unit)), props.unit),
-    latency: metric('延迟', status('latency', formatLatency(values?.latencyMs)), 'ms'),
+    latency: metric('请求延迟', status('latency', formatLatency(values?.latencyMs)), 'ms'),
   }
 })
 

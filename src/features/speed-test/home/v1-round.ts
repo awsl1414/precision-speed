@@ -1,0 +1,410 @@
+import type { MeasurementAdapter, RoundIdentity } from '../candidate-measurement.ts'
+import type { CandidateBatch, CandidateRead, RoundCandidate, RoundOperation } from '../candidate-round-contract.ts'
+import type { SpeedTestClock, SpeedTestDependencies, SpeedTestMetrics, SpeedTestNetworkType, SpeedTestRunningState, SpeedTestStopped, SpeedTestStopReason } from '../contracts.ts'
+import { measureCandidate } from '../candidate-measurement.ts'
+import { ROUND_LIMIT_MS, selectionDeadlineMs } from '../candidate-round-contract.ts'
+import { CONNECTION_LIMIT_MS, latencyMedian, PING_LIMIT_MS } from '../measurement.ts'
+import { runTimedOperation } from '../round-timed-operation.ts'
+
+export interface CandidateControlReading extends RoundIdentity {
+  readonly validEnd: true
+  readonly elapsedMs: number
+}
+
+export interface V1MeasurementAdapter extends MeasurementAdapter {
+  readonly control: (input: {
+    readonly purpose: 'selection' | 'latency'
+    readonly candidate: RoundCandidate
+    readonly identity: RoundIdentity
+    readonly deadlineMs: number
+  }) => RoundOperation<CandidateControlReading>
+}
+
+type Direction = 'download' | 'upload'
+
+export interface V1DisplayResult extends SpeedTestMetrics {
+  readonly nodeLabel: string
+  readonly completedAt: number
+  readonly networkType: SpeedTestNetworkType
+}
+
+export interface V1Completion extends RoundIdentity {
+  readonly nodeId: string
+  readonly completedAtMs: number
+  readonly latencyMs: number
+  readonly download: Readonly<{ bytes: number, elapsedMs: number, limited: boolean }>
+  readonly upload: Readonly<{ bytes: number, elapsedMs: number, limited: boolean }>
+}
+
+interface V1Succeeded {
+  readonly status: 'succeeded'
+  readonly roundId: string
+  readonly result: V1DisplayResult
+  readonly probeMs: number
+  readonly controlKind: RoundCandidate['control']['kind']
+  readonly budgetLimited: Readonly<Partial<Record<Direction, true>>>
+}
+
+interface ControlDetails { readonly controlKind?: RoundCandidate['control']['kind'] }
+type V1StopReason = SpeedTestStopReason | 'measurement-unavailable'
+type Stopped = Omit<SpeedTestStopped, 'reason'> & ControlDetails & { readonly reason: V1StopReason }
+type Outcome = V1Succeeded | Stopped
+export type V1State = { readonly status: 'idle' } | (SpeedTestRunningState & ControlDetails) | Outcome
+
+interface ReadInput { readonly roundStartedMs: number, readonly measurementRound: string, readonly useIpHint: boolean }
+interface Dependencies extends Pick<SpeedTestDependencies, 'readConnection' | 'subscribeConnection' | 'createRoundId'> {
+  readonly clock: SpeedTestClock
+  readonly readIpHintConsent: () => boolean
+  readonly readCandidates?: (input: ReadInput) => RoundOperation<CandidateRead>
+  readonly adapterFor: (id: string) => V1MeasurementAdapter | undefined
+}
+
+interface RoundHandle {
+  readonly result: Promise<Outcome>
+  readonly completion: Promise<V1Completion | undefined>
+  readonly cancel: () => void
+}
+
+interface Run {
+  readonly handle: RoundHandle
+  readonly id: string
+  readonly started: number
+  readonly deadline: number
+  readonly resolve: (outcome: Outcome, completion?: V1Completion) => void
+  readonly releases: Set<() => void>
+  completed: Partial<SpeedTestMetrics>
+  limited: Partial<Record<Direction, true>>
+  phase?: Exclude<SpeedTestRunningState['phase'], 'connecting'>
+  probeMs?: number
+  controlKind?: RoundCandidate['control']['kind']
+}
+
+const candidateFailure: Record<Exclude<CandidateRead['kind'], 'ready'>, V1StopReason> = {
+  'cancelled': 'cancelled',
+  'timeout': 'timeout',
+  'failed': 'network',
+  'invalid': 'http',
+  'unavailable': 'no-node',
+  'busy': 'network',
+  'rate-limited': 'rate-limited',
+}
+
+function release(stop: () => void) {
+  try {
+    stop()
+  }
+  catch {
+    // 一个宿主释放失败不能跳过其余在途操作的中止。
+  }
+}
+
+export function createV1RoundSession(deps: Dependencies) {
+  const { clock } = deps
+  const listeners = new Set<(state: V1State) => void>()
+  let state: V1State = { status: 'idle' }
+  let active: Run | undefined
+  let releasing: Run | undefined
+  let foreground = true
+
+  function publish(next: V1State) {
+    state = next
+    for (const listener of listeners) {
+      if (state !== next) {
+        break
+      }
+      listener(next)
+    }
+  }
+
+  function finish(run: Run, outcome: Outcome, completion?: V1Completion) {
+    if (active !== run) {
+      return
+    }
+    active = undefined
+    releasing = run
+    state = outcome
+    for (const stop of run.releases) {
+      release(stop)
+    }
+    run.releases.clear()
+    releasing = undefined
+    run.resolve(outcome, completion)
+    if (state === outcome) {
+      publish(outcome)
+    }
+  }
+
+  function details(run: Run) {
+    return {
+      ...(run.probeMs === undefined ? {} : { probeMs: run.probeMs }),
+      ...(run.controlKind === undefined ? {} : { controlKind: run.controlKind }),
+      ...(Object.keys(run.limited).length ? { budgetLimited: run.limited } : {}),
+    }
+  }
+
+  function stop(run: Run, reason: V1StopReason, failedPhase?: Run['phase']) {
+    finish(run, { status: 'stopped', roundId: run.id, reason, completed: run.completed, ...details(run), ...(failedPhase ? { failedPhase } : {}) })
+  }
+
+  function progress(run: Run, phase: SpeedTestRunningState['phase'], flags?: Pick<SpeedTestRunningState, 'checkingConnection' | 'waitingForCandidates'>) {
+    if (active === run) {
+      publish({ status: 'running', roundId: run.id, phase, reading: null, completed: run.completed, ...details(run), ...flags })
+    }
+  }
+
+  function track<T>(run: Run, create: () => RoundOperation<T>): Promise<T> {
+    const operation = create()
+    const cancel = () => operation.cancel()
+    if (active === run) {
+      run.releases.add(cancel)
+    }
+    else {
+      release(cancel)
+    }
+    return operation.result.finally(() => run.releases.delete(cancel))
+  }
+
+  async function measure(run: Run, batch: CandidateBatch, networkType: SpeedTestNetworkType) {
+    const weak = networkType === '2g' || networkType === '3g' || networkType === 'unknown'
+    const selectionStarted = clock.now()
+    const approved = batch.candidates.flatMap((candidate) => {
+      const adapter = deps.adapterFor(candidate.adapterId)
+      const endpointFingerprint = adapter?.authorize(candidate)
+      return adapter && endpointFingerprint
+        ? [{ candidate, adapter, identity: Object.freeze({
+            snapshotVersion: batch.snapshotVersion,
+            measurementRound: run.id,
+            endpointFingerprint,
+          }) }]
+        : []
+    }).slice(0, weak ? 2 : 3)
+    if (active !== run || !approved.length || clock.now() >= batch.deadlineMs) {
+      stop(run, clock.now() >= batch.deadlineMs ? 'timeout' : 'measurement-unavailable')
+      return
+    }
+    progress(run, 'connecting')
+    if (active !== run) {
+      return
+    }
+    async function control(node: (typeof approved)[number], purpose: 'selection' | 'latency', deadlineMs: number) {
+      const started = clock.now()
+      const outcome = await track(run, () => runTimedOperation(clock, deadlineMs, () => {
+        if (active !== run) {
+          throw new Error('inactive round')
+        }
+        return node.adapter.control({ candidate: node.candidate, identity: node.identity, purpose, deadlineMs })
+      }))
+      if (outcome.kind !== 'received') {
+        return { kind: outcome.kind }
+      }
+      const reading = outcome.value
+      const { snapshotVersion, endpointFingerprint, measurementRound } = node.identity
+      return reading?.validEnd === true && reading.snapshotVersion === snapshotVersion
+        && reading.endpointFingerprint === endpointFingerprint && reading.measurementRound === measurementRound
+        && Number.isFinite(reading.elapsedMs) && reading.elapsedMs >= 0 && reading.elapsedMs <= clock.now() - started
+        ? { kind: 'valid' as const, elapsedMs: reading.elapsedMs }
+        : { kind: 'failed' as const }
+    }
+
+    const probes = await Promise.all(approved.map(async (node) => {
+      const probe = await control(node, 'selection', selectionDeadlineMs(batch, node.candidate, selectionStarted, weak))
+      return { node, elapsedMs: probe.elapsedMs }
+    }))
+    if (active !== run || clock.now() >= batch.deadlineMs) {
+      stop(run, 'timeout')
+      return
+    }
+    const selected = probes.reduce<(typeof probes)[number] | undefined>((best, probe) =>
+      probe.elapsedMs !== undefined && (best?.elapsedMs === undefined || probe.elapsedMs < best.elapsedMs) ? probe : best, undefined)
+    if (!selected || selected.elapsedMs === undefined) {
+      stop(run, 'no-node')
+      return
+    }
+    run.probeMs = selected.elapsedMs
+    const { candidate, identity, adapter } = selected.node
+    run.controlKind = candidate.control.kind
+    run.phase = 'latency'
+    progress(run, 'latency')
+    const latency: number[] = []
+    for (let index = 0; index < 3; index++) {
+      if (active !== run) {
+        return
+      }
+      const sample = await control(selected.node, 'latency', Math.min(batch.deadlineMs, clock.now() + PING_LIMIT_MS))
+      if (sample.elapsedMs === undefined) {
+        stop(run, sample.kind === 'timeout' ? 'timeout' : 'protocol', 'latency')
+        return
+      }
+      latency.push(sample.elapsedMs)
+    }
+    if (active !== run) {
+      return
+    }
+    const latencyMs = latencyMedian(latency.map(elapsedMs => ({ elapsedMs })))
+    run.completed = { latencyMs }
+    run.phase = 'download'
+    progress(run, 'download')
+    if (active !== run) {
+      return
+    }
+    function receiveDirection(direction: Direction, reading: V1Completion[Direction]) {
+      const rate = reading.bytes * 8 / (reading.elapsedMs * 1000)
+      if (!Number.isFinite(rate) || rate <= 0) {
+        throw new Error('invalid rate')
+      }
+      run.completed = direction === 'download' ? { ...run.completed, downloadMbps: rate } : { ...run.completed, uploadMbps: rate }
+      if (reading.limited) {
+        run.limited = { ...run.limited, [direction]: true }
+      }
+      return rate
+    }
+
+    const measured = await track(run, () => measureCandidate({
+      batch,
+      candidateId: candidate.id,
+      clock,
+      profile: networkType === 'wifi' ? 'wifi' : 'conservative',
+      adapterFor: () => ({ authorize: () => identity.endpointFingerprint, open: (...args) => adapter.open(...args) }),
+      isCurrent: () => active === run,
+      onDownload(reading) {
+        receiveDirection('download', reading)
+        run.phase = 'upload'
+        progress(run, 'upload')
+      },
+    }))
+    if (active !== run) {
+      return
+    }
+    if (measured.kind !== 'complete' || clock.now() >= batch.deadlineMs) {
+      const reason = measured.kind === 'timeout' || (measured.kind === 'partial' && measured.reason === 'timeout')
+        || clock.now() >= batch.deadlineMs
+        ? 'timeout'
+        : 'protocol'
+      stop(run, reason, run.phase)
+      return
+    }
+    const downloadMbps = receiveDirection('download', measured.download)
+    const uploadMbps = receiveDirection('upload', measured.upload)
+    const completedAtMs = clock.calendarNow()
+    if (!Number.isSafeInteger(completedAtMs) || completedAtMs < 0 || completedAtMs > 8.64e15) {
+      stop(run, 'timing')
+      return
+    }
+    finish(run, { status: 'succeeded', roundId: run.id, probeMs: selected.elapsedMs, controlKind: candidate.control.kind, budgetLimited: run.limited, result: { latencyMs, downloadMbps, uploadMbps, completedAt: completedAtMs, networkType, nodeLabel: candidate.label } }, Object.freeze({ ...identity, nodeId: candidate.id, latencyMs, completedAtMs, download: Object.freeze(measured.download), upload: Object.freeze(measured.upload) }))
+  }
+
+  async function execute(run: Run, useIpHint: boolean) {
+    if (active !== run) {
+      return
+    }
+    const unwatch = deps.subscribeConnection(type => stop(run, type === 'offline' ? 'offline' : 'network-changed'))
+    if (active !== run) {
+      release(unwatch)
+      return
+    }
+    run.releases.add(unwatch)
+    const connection = await track(run, () => runTimedOperation(clock, Math.min(run.deadline, run.started + CONNECTION_LIMIT_MS), () => ({ result: deps.readConnection(), cancel() {} })))
+    if (active !== run) {
+      return
+    }
+    if (connection.kind !== 'received' || connection.value === 'offline') {
+      stop(run, connection.kind === 'timeout' ? 'timeout' : connection.kind === 'received' ? 'offline' : 'network')
+      return
+    }
+    const read = deps.readCandidates
+    if (!read) {
+      stop(run, 'unconfigured')
+      return
+    }
+    progress(run, 'connecting', { waitingForCandidates: true })
+    if (active !== run) {
+      return
+    }
+    const reply = await track(run, () => read({ roundStartedMs: run.started, measurementRound: run.id, useIpHint }))
+    if (active !== run) {
+      return
+    }
+    if (reply.kind !== 'ready') {
+      stop(run, candidateFailure[reply.kind])
+      return
+    }
+    if (reply.batch.measurementRound !== run.id || reply.batch.deadlineMs > run.deadline) {
+      stop(run, 'http')
+      return
+    }
+    await measure(run, reply.batch, connection.value)
+  }
+
+  return {
+    getState: () => state,
+    subscribe(listener: (snapshot: V1State) => void) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    startRound(): RoundHandle | undefined {
+      const running = active ?? releasing
+      if (running || !foreground) {
+        return running?.handle
+      }
+      const started = clock.now()
+      let resolveResult!: (outcome: Outcome) => void
+      let resolveCompletion!: (completion?: V1Completion) => void
+      const handle: RoundHandle = {
+        result: new Promise(done => resolveResult = done),
+        completion: new Promise(done => resolveCompletion = done),
+        cancel() {
+          if (active?.handle === handle) {
+            stop(active, 'cancelled')
+          }
+        },
+      }
+      const run: Run = {
+        handle,
+        id: deps.createRoundId(),
+        started,
+        deadline: started + ROUND_LIMIT_MS,
+        resolve(outcome, completion) {
+          resolveCompletion(completion)
+          resolveResult(outcome)
+        },
+        releases: new Set(),
+        completed: {},
+        limited: {},
+      }
+      active = run
+      let useIpHint = false
+      try {
+        useIpHint = deps.readIpHintConsent() === true
+      }
+      catch {
+        // 设置不可读不等于已同意；通用选站仍可用。
+      }
+      if (active === run) {
+        run.releases.add(clock.schedule(ROUND_LIMIT_MS, () => stop(run, 'timeout', run.phase)))
+        progress(run, 'connecting', { checkingConnection: true })
+        void execute(run, useIpHint).catch(() => stop(run, 'network', run.phase))
+      }
+      return handle
+    },
+    cancel() {
+      if (active) {
+        stop(active, 'cancelled')
+      }
+    },
+    onPageShow() { foreground = true },
+    onPageUnload() {
+      foreground = false
+      if (active) {
+        stop(active, 'cancelled')
+      }
+    },
+    onAppHide() {
+      foreground = false
+      if (active) {
+        stop(active, 'background')
+      }
+    },
+  }
+}
