@@ -16,6 +16,8 @@ type TopicBinding = Omit<HubTopicOptions, 'postSummary'> & {
   readonly canPrefillCompose?: () => boolean
 }
 
+export type { TopicBinding }
+
 function createBinding(options: TopicBinding) {
   const base = appBase(options.origin, options.app)
   if (!base || !options.environment || options.environment.trim() !== options.environment) {

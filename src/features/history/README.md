@@ -12,7 +12,7 @@
 
 ## 绑定与请求边界
 
-`bindHubHistoryResults({ origin, app, environment, session, createActionKey })` 只由受信组合层调用。`origin` 必须是 HTTPS DNS 名（可带端口、不含路径），`app` 是应用段，`environment` 是非空部署标识；`session` 是当前会话端口，提供 `current()`、`onChange()` 与 `requestOnce(expectedScope, request)`。页面参数、环境变量和旧云配置都不构成准入，固定发行装配不绑定，因此历史页显示「远端暂不可用」，零请求、零登录、零旧云，本机历史照常可用。替换绑定会销毁旧客户端并取消在途任务。
+`bindHubHistoryResults({ origin, app, environment, session, createActionKey })` 只由受信组合层调用。`origin` 必须是 HTTPS DNS 名（可带端口、不含路径），`app` 是应用段，`environment` 是非空部署标识；`session` 是当前会话端口，提供 `current()`、`onChange()` 与 `requestOnce(expectedScope, request)`。页面参数不构成准入；只有 `platform/wechat/hub-runtime.ts` 在 `VITE_PRECISION_SPEED_HUB_TRUSTED=1` 且配置合格时由应用入口绑定。未开启时历史页显示「远端暂不可用」，零请求、零登录、零旧云，本机历史照常可用。替换绑定会销毁旧客户端并取消在途任务。
 
 - 请求只带 `Cache-Control: no-store`；认证与游客令牌由组合层在最终出站时按精确作用域加入。响应必须同时有 `x-request-id`、`no-store` 与 JSON 类型，否则按协议异常丢弃。
 - `createActionKey` 是宿主安全随机源；只有规范小写 UUID v4 会被采用，否则不发写请求。

@@ -28,8 +28,12 @@ async function buildHome(t: TestContext, enabled = false, withAd = false, legacy
   const directory = await mkdtemp(resolve('.tmp', 'precision-speed-home-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const original = new Map([
+    'VITE_PRECISION_SPEED_HUB_TRUSTED',
     'VITE_PRECISION_SPEED_HUB_ORIGIN',
     'VITE_PRECISION_SPEED_HUB_APP',
+    'VITE_PRECISION_SPEED_HUB_ENVIRONMENT',
+    'VITE_PRECISION_SPEED_HUB_APP_ID',
+    'VITE_PRECISION_SPEED_HUB_CLOCK_SKEW_MS',
     'VITE_PRECISION_SPEED_TEST_MANIFEST',
     'VITE_PRECISION_SPEED_TEST_EGRESS',
     'VITE_PRECISION_SPEED_TEST_QUALIFICATION',

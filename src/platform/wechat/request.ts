@@ -7,7 +7,7 @@ export interface WechatResponseHeaders {
 
 interface WechatRequestOptions {
   readonly url: string
-  readonly method: 'GET' | 'POST'
+  readonly method: 'GET' | 'POST' | 'PUT' | 'DELETE'
   readonly data?: ArrayBuffer
   readonly header: Readonly<Record<string, string>>
   readonly timeout: number

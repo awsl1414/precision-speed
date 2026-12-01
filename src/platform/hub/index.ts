@@ -1,12 +1,15 @@
 import type { HubCommunityBinding, HubCommunityPort, HubSessionSnapshot } from './community-port.ts'
 import type { Credential, HubResult } from './protocol.ts'
+import type { HubResultsPort, HubScopedResultsBinding } from './results-port.ts'
 import type { HubHttpResponse, HubSessionHost, HubTask, SessionCall } from './transport.ts'
 import { scopedRequest, validCommunityPrefix } from './community-port.ts'
 import { fail, isUnauthorized, ok, readCredential, readResponse, readUser, validCode } from './protocol.ts'
+import { scopedResultsRequest, validResultsPrefix } from './results-port.ts'
 import { appBase, sessionRequest } from './transport.ts'
 
 export type { HubCommunityBinding, HubCommunityPort, HubCommunityTermination, HubSessionSnapshot } from './community-port.ts'
 export type { HubFailure, HubResult } from './protocol.ts'
+export type { HubResultsPort, HubResultsRequest, HubScopedResultsBinding } from './results-port.ts'
 export type { HubHttpRequest, HubHttpResponse, HubSessionHost, HubTask } from './transport.ts'
 
 export interface HubUser {
@@ -29,6 +32,7 @@ export interface HubSessionClient {
   readonly revokeCurrent: () => HubTask<HubResult<void>>
   readonly invalidate: () => void
   readonly community: HubCommunityPort | undefined
+  readonly results: HubResultsPort | undefined
   readonly confirmGuest: (expected: HubSessionSnapshot) => boolean
 }
 
@@ -50,11 +54,14 @@ export function createHubSessionClient(
   host?: HubSessionHost,
   now: () => number = Date.now,
   binding?: HubCommunityBinding,
+  resultsBinding?: HubScopedResultsBinding,
 ): HubSessionClient {
   const base = appBase(target.origin, target.app)
   const environment = binding?.environment
   const pathPrefix = binding?.pathPrefix
   const access = binding?.access
+  const resultsPrefix = resultsBinding?.pathPrefix
+  const resultsAccess = resultsBinding?.access
   const requestOnce = host?.requestOnce
   const requestLoginCode = host?.requestLoginCode
   let available = Boolean(base) && typeof requestOnce === 'function' && typeof requestLoginCode === 'function'
@@ -357,6 +364,58 @@ export function createHubSessionClient(
 
   const community = bindCommunity()
 
+  // 本人成绩出口与社区出口共用同一会话内核和唯一 Bearer，但路径、方法、查询与头策略
+  // 由 results-port 单独校验。缺部署标识、缺独立路径绑定或非成员时整体闭锁。
+  function bindResults(): HubResultsPort | undefined {
+    if (!base || typeof environment !== 'string' || !environment || environment.trim() !== environment
+      || !validResultsPrefix(resultsPrefix) || typeof resultsAccess !== 'function')
+      return
+    const send = requestOnce
+    const scopedBinding: HubScopedResultsBinding = { pathPrefix: resultsPrefix, access: resultsAccess }
+    return Object.freeze<HubResultsPort>({
+      appBase: base,
+      environment,
+      current: snapshotNow,
+      onChange(listener) {
+        listeners.add(listener)
+        return () => {
+          listeners.delete(listener)
+        }
+      },
+      requestOnce(expected, request) {
+        const captured = snapshotNow()
+        const operation = run<HubHttpResponse>(async ({ borrow, isActive, complete }) => {
+          if (!available || transitioning || !send || captured.kind !== 'member' || !matches(captured, expected))
+            return fail('unavailable')
+          const outgoing = scopedResultsRequest(base, resultsPrefix, scopedBinding, captured.kind, request)
+          if (!outgoing || captured !== snapshotNow() || !isActive())
+            return fail('unavailable')
+          const headers = { ...outgoing.headers, Authorization: `Bearer ${current!.token}` }
+          const response = await borrow(() => send.call(host, { ...outgoing, headers }))
+          if (captured !== snapshotNow() || !isActive())
+            return fail('cancelled')
+          if (response.status === 401) {
+            const result = complete(fail(isUnauthorized(response) ? 'signed-out' : 'protocol'))
+            transition('unavailable')
+            return result
+          }
+          return response.status >= 300 && response.status < 400 ? fail('protocol') : ok(response)
+        })
+        return {
+          result: operation.result.then((result) => {
+            // 业务层已把失败映射成自己的错误码；这里只负责把内核拒绝转成任务拒绝。
+            if (!result.ok)
+              throw new Error('Hub results request unavailable')
+            return result.value
+          }),
+          cancel: operation.cancel,
+        }
+      },
+    })
+  }
+
+  const results = bindResults()
+
   function confirmGuest(expected: HubSessionSnapshot): boolean {
     snapshotNow()
     if (!community || !available || transitioning || pending || active.size
@@ -366,5 +425,5 @@ export function createHubSessionClient(
     return snapshotNow().kind === 'guest'
   }
 
-  return { loginFromIntent, confirmIdentity, getMe, revokeCurrent, invalidate: () => invalidateExcept(), community, confirmGuest }
+  return { loginFromIntent, confirmIdentity, getMe, revokeCurrent, invalidate: () => invalidateExcept(), community, results, confirmGuest }
 }

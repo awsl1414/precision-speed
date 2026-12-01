@@ -1,0 +1,509 @@
+import type { TopicBinding } from '../../features/community-hashtags/public-runtime.ts'
+import type {
+  OwnResultsRequest,
+  OwnResultsScope,
+  OwnResultsSessionPort,
+} from '../../features/history/hub-results-client.ts'
+import type { HubHistoryResultsBinding } from '../../features/history/hub-results-runtime.ts'
+import type { BoardRequest, BoardResponse, PublicBoardTransport } from '../../features/ranking/anonymous-board.ts'
+import type { ComparisonEvidence, ComparisonRequest, ComparisonTransport, ReadComparisonEvidence } from '../../features/ranking/anonymous-comparison.ts'
+import type { HubCommunityBinding, HubSessionSnapshot } from '../hub/community-port.ts'
+import type { HubResultsRequest, HubScopedResultsBinding } from '../hub/results-port.ts'
+import type { HubHttpRequest, HubHttpResponse, HubSessionHost, HubTask } from '../hub/transport.ts'
+import type { WechatRequest } from './request.ts'
+import { bindCommunityTopics } from '../../features/community-hashtags/public-runtime.ts'
+import { bindHubHistoryResults } from '../../features/history/hub-results-runtime.ts'
+import { createHubSessionClient } from '../hub/index.ts'
+import { appBase } from '../hub/transport.ts'
+import { decodeUtf8, encodeUtf8, exchangeWechat, parseJsonStrict, toArrayBuffer } from './hub-exchange.ts'
+import { requestWechat } from './request.ts'
+
+// 可信装配只接受显式门控和环境值。所有端口都从这一处取得唯一会话和唯一 Bearer；
+// 页面、路由参数和服务响应都不能替换 origin/app/部署标识。
+export interface HubTrustedConfig {
+  readonly trusted: unknown
+  readonly origin: unknown
+  readonly app: unknown
+  readonly environment: unknown
+  /** Hub 应用 UUID（≠ 微信 AppID），用于本人成绩作用域。 */
+  readonly appId: unknown
+  readonly maxClockSkewMs?: unknown
+}
+
+export interface HubTrustedDependencies {
+  readonly request?: WechatRequest
+  readonly login?: () => HubTask<string>
+  readonly now?: () => number
+  readonly random?: (length: number) => Promise<Uint8Array>
+}
+
+export interface RankingTrustedPorts {
+  readonly maxClockSkewMs: number
+  readonly board: PublicBoardTransport
+  readonly comparison: {
+    readonly transport: ComparisonTransport
+    readonly readEvidence: ReadComparisonEvidence
+  }
+}
+
+export interface HubTrustedAssembly {
+  readonly session: ReturnType<typeof createHubSessionClient>
+  readonly ranking: RankingTrustedPorts
+  /** 绑定历史页消费的本人成绩单例；返回值用于撤下。 */
+  readonly bindResults: () => () => void
+  /** 绑定话题页消费的读取单例；返回值用于撤下。 */
+  readonly bindTopics: () => () => void
+}
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const MAX_HUB_BODY_BYTES = 256 * 1024
+const REQUEST_TIMEOUT_MS = 8_000
+const TOPIC_BODY_BYTES = 64 * 1024
+
+function validEnvironment(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.trim() === value
+}
+
+function validAppId(value: unknown): value is string {
+  return typeof value === 'string' && UUID_V4.test(value)
+}
+
+function readSkew(value: unknown): number | undefined {
+  // 环境变量缺省时编译产物是空串而不是 undefined；空串按未设置处理。
+  if (value === undefined || value === '') {
+    return 0
+  }
+  const skew = typeof value === 'string' && /^\d{1,5}$/.test(value) ? Number(value) : value
+  return typeof skew === 'number' && Number.isInteger(skew) && skew >= 0 && skew <= 60_000 ? skew : undefined
+}
+
+function decodeBody(bytes: ArrayBuffer): unknown {
+  if (bytes.byteLength === 0) {
+    return
+  }
+  try {
+    return parseJsonStrict(decodeUtf8(new Uint8Array(bytes)))
+  }
+  catch {
+    // 解不出来就只交回状态码和头，让内核按协议异常处理，不伪造正文。
+
+  }
+}
+
+/**
+ * 把内核的 `HubHttpRequest` 交给原生 `wx.request`。会话请求的正文是 JSON，
+ * 成绩/社区请求的正文同样只在平台层编码一次。
+ */
+function createSessionHost(config: {
+  readonly request: WechatRequest
+  readonly login: () => HubTask<string>
+}): HubSessionHost {
+  const { request, login } = config
+  return {
+    requestOnce(input: HubHttpRequest): HubTask<HubHttpResponse> {
+      const body = input.body ? toArrayBuffer(encodeUtf8(JSON.stringify(input.body))) : undefined
+      const exchange = exchangeWechat({
+        url: input.url,
+        method: input.method,
+        header: input.headers,
+        maxResponseBytes: MAX_HUB_BODY_BYTES,
+        timeoutMs: REQUEST_TIMEOUT_MS,
+        ...(body ? { body } : {}),
+      }, { request })
+      return {
+        result: exchange.result.then((response) => {
+          const decoded = decodeBody(response.body)
+          return {
+            status: response.status,
+            headers: response.headers,
+            ...(decoded !== undefined ? { body: decoded } : {}),
+          }
+        }),
+        cancel: exchange.cancel,
+      }
+    },
+    requestLoginCode: login,
+  }
+}
+
+function headerPairs(headers: Readonly<Record<string, string>>): readonly (readonly [string, string])[] {
+  return Object.entries(headers)
+}
+
+function createBoardTransport(request: WechatRequest): PublicBoardTransport {
+  return (input: BoardRequest) => {
+    const exchange = exchangeWechat({
+      url: input.url,
+      method: 'GET',
+      header: input.headers,
+      maxResponseBytes: input.maxResponseBytes,
+      timeoutMs: input.timeoutMs,
+    }, { request })
+    return {
+      cancel: exchange.cancel,
+      result: exchange.result.then((response): BoardResponse => ({
+        status: response.status,
+        headers: headerPairs(response.headers),
+        bodyText: decodeUtf8(new Uint8Array(response.body)),
+        // 宿主不回报最终响应 URL；控制器要求精确相等，因此固定为请求 URL，
+        // 并依赖 `redirect: 'manual'`、3xx 判失败和剥离 `_wx_redirect` 守住目标。
+        source: { request: input, finalUrl: input.url },
+      })),
+    }
+  }
+}
+
+function createComparisonTransport(request: WechatRequest): ComparisonTransport {
+  return (input: ComparisonRequest) => {
+    const exchange = exchangeWechat({
+      url: input.url,
+      method: 'POST',
+      header: input.headers,
+      body: toArrayBuffer(encodeUtf8(input.bodyText)),
+      maxResponseBytes: input.maxResponseBytes,
+      timeoutMs: input.timeoutMs,
+    }, { request })
+    return {
+      cancel: exchange.cancel,
+      result: exchange.result.then((response): BoardResponse => ({
+        status: response.status,
+        headers: headerPairs(response.headers),
+        bodyText: decodeUtf8(new Uint8Array(response.body)),
+        source: { request: input, finalUrl: input.url },
+      })),
+    }
+  }
+}
+
+interface ScopeReferences {
+  readonly credentialInstance: object
+  readonly continuity: object
+}
+
+function formatUuidV4(bytes: Uint8Array): string {
+  const value = bytes.slice(0, 16)
+  value[6] = (value[6]! & 0x0F) | 0x40
+  value[8] = (value[8]! & 0x3F) | 0x80
+  let hex = ''
+  for (const byte of value) {
+    hex += byte.toString(16).padStart(2, '0')
+  }
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+function sameScope(a: OwnResultsScope, b: OwnResultsScope): boolean {
+  return a.deployment === b.deployment && a.apiTarget === b.apiTarget && a.appId === b.appId
+    && a.subjectId === b.subjectId && a.credentialInstance === b.credentialInstance
+    && a.continuity === b.continuity
+}
+
+function toHubResultsRequest(input: OwnResultsRequest): HubResultsRequest {
+  return {
+    method: input.method,
+    path: input.path,
+    ...(input.query ? { query: input.query } : {}),
+    ...(input.headers ? { headers: input.headers } : {}),
+    ...(input.body ? { body: input.body } : {}),
+  }
+}
+
+/**
+ * 把内核的成员快照投影成本人成绩作用域。凭证实例按“代次 + 主体”复用同一引用，
+ * 使同代请求通过引用校验；换号、退出或过期后新代次自然得到新引用。
+ */
+function createResultsSession(config: {
+  readonly client: ReturnType<typeof createHubSessionClient>
+  readonly appId: string
+  readonly environment: string
+  readonly random: (length: number) => Promise<Uint8Array>
+}): { readonly session: OwnResultsSessionPort, readonly createActionKey: () => string | undefined } {
+  const { client, appId, environment, random } = config
+  const continuity = Object.freeze({})
+  const references = new Map<string, ScopeReferences>()
+
+  function referencesFor(snapshot: Extract<HubSessionSnapshot, { kind: 'member' }>): ScopeReferences {
+    const key = `${snapshot.generation}:${snapshot.userId}`
+    let reference = references.get(key)
+    if (!reference) {
+      reference = Object.freeze({ credentialInstance: Object.freeze({}), continuity })
+      references.set(key, reference)
+      // 只保留最近两代，避免长时间运行后无限增长。
+      if (references.size > 2) {
+        references.delete(references.keys().next().value as string)
+      }
+    }
+    return reference
+  }
+
+  function scopeNow(): OwnResultsScope | undefined {
+    const results = client.results
+    const snapshot = results?.current()
+    if (!results || !snapshot || snapshot.kind !== 'member') {
+      return
+    }
+    const reference = referencesFor(snapshot)
+    return Object.freeze({
+      deployment: environment,
+      apiTarget: results.appBase,
+      appId,
+      subjectId: snapshot.userId,
+      credentialInstance: reference.credentialInstance,
+      continuity: reference.continuity,
+      // 认领需要原游客双证；当前装配没有游客凭证来源，保持关闭。
+      claim: false,
+    })
+  }
+
+  const session: OwnResultsSessionPort = {
+    current: scopeNow,
+    onChange(listener) {
+      const results = client.results
+      return results ? results.onChange(listener) : () => {}
+    },
+    requestOnce(expected, request) {
+      const results = client.results
+      const snapshot = results?.current()
+      const scope = scopeNow()
+      if (!results || !snapshot || !scope || !sameScope(scope, expected)) {
+        throw new Error('results session unavailable')
+      }
+      return results.requestOnce(snapshot, toHubResultsRequest(request))
+    },
+  }
+
+  // 动作键必须来自宿主安全随机源。`createActionKey` 是同步接口，因此预先填池；
+  // 池空时返回 undefined，让业务层显式拒绝写入，绝不退回伪随机。
+  const pool: string[] = []
+  let refilling = false
+  function refill() {
+    if (refilling) {
+      return
+    }
+    refilling = true
+    void random(16 * 4).then((bytes) => {
+      for (let offset = 0; offset + 16 <= bytes.length; offset += 16) {
+        pool.push(formatUuidV4(bytes.slice(offset, offset + 16)))
+      }
+    }).catch(() => {
+      // 随机源不可用时保持空池：写动作会显式不可用。
+    }).finally(() => {
+      refilling = false
+    })
+  }
+  refill()
+
+  return {
+    session,
+    createActionKey() {
+      if (!pool.length) {
+        refill()
+        return
+      }
+      const key = pool.shift()
+      if (pool.length < 2) {
+        refill()
+      }
+      return key
+    },
+  }
+}
+
+/** 社区 R7 首发只开放游客可读的话题帖子；文字读写接管需要页面重写，不在此扩大范围。 */
+function createCommunityAccess(): HubCommunityBinding['access'] {
+  return ({ method, path, query }) => {
+    if (method !== 'GET' || !/^\/topics\/[^/]+\/posts$/.test(path)) {
+      return
+    }
+    const keys = query ? query.split('&').map(pair => pair.split('=')[0]) : []
+    return keys.every(key => key === 'limit' || key === 'cursor') ? 'public' : undefined
+  }
+}
+
+function resultsBinding(): HubScopedResultsBinding {
+  return {
+    pathPrefix: '/precision-speed',
+    // 精确路由、查询与头策略由 results-port 校验；这里只声明成绩出口仅限成员。
+    access: () => 'member',
+  }
+}
+
+function delayedLogin(): HubTask<string> {
+  let finished = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let resolve!: (code: string) => void
+  let reject!: (reason: unknown) => void
+  const result = new Promise<string>((onSuccess, onFailure) => {
+    resolve = onSuccess
+    reject = onFailure
+  })
+  function settle(): boolean {
+    if (finished) {
+      return false
+    }
+    finished = true
+    if (timer !== undefined) {
+      clearTimeout(timer)
+    }
+    return true
+  }
+  try {
+    wx.login({
+      timeout: REQUEST_TIMEOUT_MS,
+      success(response) {
+        if (settle()) {
+          resolve(response.code)
+        }
+      },
+      fail(error) {
+        if (settle()) {
+          reject(new Error(error.errMsg))
+        }
+      },
+    })
+  }
+  catch (reason) {
+    settle()
+    reject(reason)
+  }
+  timer = setTimeout(() => {
+    if (settle()) {
+      // wx.login 无法中止；这里只放弃等待，迟到回调因已结算被丢弃。
+      reject(new Error('login timed out'))
+    }
+  }, REQUEST_TIMEOUT_MS)
+  return {
+    result,
+    cancel() {
+      if (settle()) {
+        reject(new Error('login cancelled'))
+      }
+    },
+  }
+}
+
+function secureRandom(length: number): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    try {
+      wx.getRandomValues({
+        length,
+        success(response) {
+          resolve(new Uint8Array(response.randomValues))
+        },
+        fail(error) {
+          reject(new Error(error.errMsg))
+        },
+      })
+    }
+    catch (reason) {
+      reject(reason)
+    }
+  })
+}
+
+/**
+ * 构造受信装配。门控关闭、配置无效或缺端口时返回 undefined，调用方保持原闭锁行为，
+ * 不产生任何网络或登录副作用。
+ */
+export function createHubTrustedAssembly(
+  config: HubTrustedConfig,
+  dependencies: HubTrustedDependencies = {},
+): HubTrustedAssembly | undefined {
+  if (config.trusted !== '1') {
+    return
+  }
+  const base = appBase(config.origin, config.app)
+  if (!base || !validEnvironment(config.environment) || !validAppId(config.appId)) {
+    return
+  }
+  const appBaseUrl: string = base
+  const skew = readSkew(config.maxClockSkewMs)
+  if (skew === undefined) {
+    return
+  }
+  const environment: string = config.environment
+  const appId: string = config.appId
+  const request = dependencies.request ?? requestWechat
+  const login = dependencies.login ?? delayedLogin
+  const random = dependencies.random ?? secureRandom
+  const now = dependencies.now ?? Date.now
+
+  const client = createHubSessionClient(
+    { origin: config.origin, app: config.app },
+    createSessionHost({ request, login }),
+    now,
+    // 部署标识与社区路径前缀一起固定；替换绑定即销毁旧实例。
+    { environment, pathPrefix: '/precision-speed/community', access: createCommunityAccess() },
+    resultsBinding(),
+  )
+
+  function bindResults() {
+    if (!client.results) {
+      return () => {}
+    }
+    const { session, createActionKey } = createResultsSession({ client, appId, environment, random })
+    const options: HubHistoryResultsBinding = {
+      origin: config.origin,
+      app: config.app,
+      environment,
+      session,
+      createActionKey,
+    }
+    return bindHubHistoryResults(options)
+  }
+
+  function bindTopics() {
+    const session = client.community
+    if (!session) {
+      return () => {}
+    }
+    const options: TopicBinding = {
+      origin: config.origin as string,
+      app: config.app as string,
+      environment,
+      session,
+      // 预填会写草稿并导航；当前没有接管发帖页，保持关闭。
+      canPrefillCompose: () => false,
+      anonymous: {
+        appBase: appBaseUrl,
+        environment,
+        requestOnce(input) {
+          const exchange = exchangeWechat({
+            url: input.url,
+            method: input.method,
+            header: input.headers,
+            maxResponseBytes: TOPIC_BODY_BYTES,
+            timeoutMs: REQUEST_TIMEOUT_MS,
+          }, { request })
+          return {
+            result: exchange.result.then((response) => {
+              const body = decodeBody(response.body)
+              return {
+                status: response.status,
+                headers: response.headers,
+                ...(body !== undefined ? { body } : {}),
+              }
+            }),
+            cancel: exchange.cancel,
+          }
+        },
+      },
+    }
+    return bindCommunityTopics(options)
+  }
+
+  return {
+    session: client,
+    ranking: {
+      maxClockSkewMs: skew,
+      board: createBoardTransport(request),
+      comparison: {
+        transport: createComparisonTransport(request),
+        // 比较资格需要同部署的原轮次登记与私存事实；当前装配没有这两个来源，
+        // 因此只提供传输，不伪造可比较性。
+        readEvidence: (): ComparisonEvidence | undefined => undefined,
+      },
+    },
+    bindResults,
+    bindTopics,
+  }
+}

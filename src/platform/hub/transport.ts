@@ -5,7 +5,7 @@ export interface HubTask<T> {
 
 export interface HubHttpRequest {
   readonly url: string
-  readonly method: 'POST' | 'GET' | 'DELETE'
+  readonly method: 'POST' | 'GET' | 'PUT' | 'DELETE'
   readonly headers: Readonly<Record<string, string>>
   readonly body?: Readonly<Record<string, string | number>>
   readonly cache: 'no-store'

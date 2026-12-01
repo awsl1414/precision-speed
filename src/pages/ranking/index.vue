@@ -11,6 +11,7 @@ import { speedUnitPreference } from '../../features/history/speed-unit-preferenc
 import { composeAnonymousRankingPage } from '../../features/ranking/anonymous-ranking-page.ts'
 import { formatRankingMetrics, formatRankingQueryTime, formatRankingTime } from '../../features/ranking/presentation.ts'
 import RankingComparison from '../../features/ranking/RankingComparison.vue'
+import { hubTrustedRankingPorts } from '../../platform/wechat/hub-runtime.ts'
 import { openPage, selectTab, syncTabBar } from '../../platform/wechat/navigation.ts'
 import { readWindowLayout } from '../../platform/wechat/window-layout.ts'
 
@@ -27,6 +28,8 @@ const page = composeAnonymousRankingPage({
       return () => clearTimeout(timer)
     },
   },
+  // 门控关闭时为 undefined：保持「公开榜单暂不可用」，不发任何请求。
+  ...(hubTrustedRankingPorts ? { trusted: hubTrustedRankingPorts } : {}),
 })
 const snapshot = shallowRef(page.getSnapshot())
 const layout = ref(readWindowLayout())

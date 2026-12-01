@@ -1,6 +1,6 @@
 # 排行客户端接入
 
-实际 `src/pages/ranking/index.vue` 使用 `composeAnonymousRankingPage`。公开读与比较同属 `VITE_PRECISION_SPEED_HUB_ORIGIN` / `VITE_PRECISION_SPEED_HUB_APP` 确定的应用，分别注入端口；配置本身不授予发送权限。固定发行装配没有注入可信端口：榜单显示「暂不可用」（不当成空榜），重试不走替身或旧云；旧本机读数保留，但不能充当比较登记或未私存证明。公开列表不查身份、不展示本人、不提供撤回，仍有去历史确认及管理的入口。不将匿名列表当作本人公开状态的证据。
+实际 `src/pages/ranking/index.vue` 使用 `composeAnonymousRankingPage`。公开读与比较同属 `VITE_PRECISION_SPEED_HUB_ORIGIN` / `VITE_PRECISION_SPEED_HUB_APP` 确定的应用，分别注入端口；配置本身不授予发送权限。`VITE_PRECISION_SPEED_HUB_TRUSTED` 门控打开且配置合格时，`platform/wechat/hub-runtime.ts` 注入可信榜单端口；否则闭锁：榜单显示「暂不可用」（不当成空榜），重试不走替身或旧云；旧本机读数保留，但不能充当比较登记或未私存证明。公开列表不查身份、不展示本人、不提供撤回，仍有去历史确认及管理的入口。不将匿名列表当作本人公开状态的证据。
 
 ## 开放真实接线前
 

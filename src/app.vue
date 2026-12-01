@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import autoRoutes from 'weapp-vite/auto-routes'
 import { onHide } from 'wevu'
+import { ensureHubTrustedRuntime } from './platform/wechat/hub-runtime'
 import { tabBarItems, tabPaths } from './platform/wechat/navigation'
 import { speedTestHome } from './platform/wechat/speed-test-runtime'
 
 onHide(speedTestHome.onAppHide)
+
+// 真实入口：受信门控开启时才绑定历史与话题消费层；关闭时保持远端不可用。
+ensureHubTrustedRuntime()
 
 defineAppJson({
   pages: autoRoutes.pages,
