@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import type { DraftTopicSelection } from './draft-topics'
 import type { TopicSearchState } from './topic-search'
-import { computed, onUnmounted, ref, watch } from 'wevu'
+import { computed, onUnmounted, ref, shallowRef, watch } from 'wevu'
 import { isUnicodeWhitespace, validateTopicName } from '../../../shared/community/topic-name'
 import ActionOverlay from '../../components/ActionOverlay.vue'
-import { searchCommunityTopics } from './public-runtime'
+import { onTopicBindingChange, searchCommunityTopics, selectCommunityTopic } from './public-runtime'
 import { createTopicSearch } from './topic-search'
 
 const props = defineProps<{
@@ -19,7 +19,7 @@ const emit = defineEmits<{
 }>()
 
 const query = ref('')
-const state = ref<TopicSearchState>({ status: 'idle' })
+const state = shallowRef<TopicSearchState>({ status: 'idle' })
 const search = createTopicSearch(searchCommunityTopics, (next) => {
   state.value = next
 })
@@ -53,6 +53,7 @@ const resultsLabel = computed(() => recent.value ? '近期话题' : '搜索结�
 const resultRows = computed(() => items.value.filter(item => item.topicId !== exactId.value))
 const candidate = computed(() => ready.value && !recent.value && !exactId.value && name.value.ok ? name.value.displayName : '')
 const emptyRecent = computed(() => ready.value && recent.value && items.value.length === 0)
+const emptySearch = computed(() => ready.value && !recent.value && !candidate.value && items.value.length === 0)
 
 function setQuery(value: string) {
   query.value = value
@@ -64,21 +65,36 @@ function setQuery(value: string) {
 }
 
 watch(() => props.initialQuery, setQuery, { immediate: true })
+const unsubscribe = onTopicBindingChange(() => {
+  clearTimeout(searchTimer)
+  search.clear()
+  if (recent.value || name.value.ok || partialName.value) {
+    state.value = { status: 'error', code: 'UNAVAILABLE' }
+  }
+})
 onUnmounted(() => {
+  unsubscribe()
   clearTimeout(searchTimer)
   search.clear()
 })
 
-function selectExisting(topicId: string) {
-  const topic = items.value.find(item => item.topicId === topicId)
-  if (topic) {
-    emit('select', { topicId, name: topic.name })
-  }
+function close() {
+  clearTimeout(searchTimer)
+  search.clear()
+  emit('close')
 }
 
-function createTopic() {
-  if (candidate.value) {
-    emit('select', { name: candidate.value })
+function retry() {
+  void search.search(recent.value ? undefined : query.value)
+}
+
+function selectTopic(topicId?: string) {
+  if (state.value.status !== 'ready') {
+    return
+  }
+  const selection = selectCommunityTopic(state.value.result, topicId)
+  if (selection) {
+    emit('select', selection)
   }
 }
 </script>
@@ -92,7 +108,7 @@ function createTopic() {
     dismiss-label="关闭"
     :bottom-inset="bottomInset"
     :top-inset="topInset"
-    @close="emit('close')"
+    @close="close"
   >
     <view class="topic-search">
       <text class="topic-search__hash">#</text>
@@ -115,15 +131,16 @@ function createTopic() {
     <text v-if="searching" class="topic-picker__hint">正在搜索话题…</text>
     <view v-if="failed">
       <text class="topic-picker__error" role="alert">暂时无法搜索话题。</text>
-      <button class="community-primary topic-picker__full" @tap="search.retry()">
+      <button class="community-primary topic-picker__full" @tap="retry">
         重试搜索
       </button>
     </view>
 
     <text v-if="emptyRecent" class="topic-picker__hint">暂无近期话题。你可以输入名称创建话题。</text>
+    <text v-if="emptySearch" class="topic-picker__hint">暂无匹配话题。</text>
     <view v-if="exactTopic">
       <text class="topic-picker__hint">已有同名话题</text>
-      <button class="community-primary topic-picker__full" @tap="selectExisting(exactTopic.topicId)">
+      <button class="community-primary topic-picker__full" @tap="selectTopic(exactTopic.topicId)">
         使用 #{{ exactTopic.name }}
       </button>
     </view>
@@ -134,7 +151,7 @@ function createTopic() {
         :key="row.topicId"
         class="topic-picker__row"
         :aria-label="`添加 #${row.name}`"
-        @tap="selectExisting(row.topicId)"
+        @tap="selectTopic(row.topicId)"
       >
         <text class="topic-picker__name">#{{ row.name }}</text>
         <text class="topic-picker__action">添加</text>
@@ -142,10 +159,10 @@ function createTopic() {
     </view>
     <view v-if="candidate">
       <text class="topic-picker__hint">暂无同名话题</text>
-      <button class="community-primary topic-picker__full" @tap="createTopic">
+      <button class="community-primary topic-picker__full" @tap="selectTopic()">
         创建 #{{ candidate }}
       </button>
-      <text class="topic-picker__hint">帖子公开后，其他人才能找到这个话题。</text>
+      <text class="topic-picker__hint">名称将保留在草稿中。话题投稿暂不可用。</text>
     </view>
   </ActionOverlay>
 </template>

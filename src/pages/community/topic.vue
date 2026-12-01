@@ -6,14 +6,13 @@ import { getAdvertisingPlacement } from '../../features/advertising/index'
 import { withInlineAdAnchor } from '../../features/advertising/ui/inline-ad-list'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
-import CommunityPostCard from '../../features/community-hashtags/CommunityPostCard.vue'
-import { openCommunityTopic, openTopicCompose, readCommunityTopicPosts } from '../../features/community-hashtags/public-runtime'
+import HubTopicPostCard from '../../features/community-hashtags/HubTopicPostCard.vue'
+import { communityTopicFeed, openCommunityTopic, openTopicCompose, topicComposeUnavailable } from '../../features/community-hashtags/public-runtime'
 import { createTopicFeed, filterTopicPosts } from '../../features/community-hashtags/topic-feed'
 import { topicIdFromRoute } from '../../features/community-hashtags/topic-routing'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
-import { categoryLabels, describeReadError } from '../../features/community/index'
-import { useRemovedPublicPosts } from '../../features/community/remove-public-post'
-import { goBack, openPage } from '../../platform/wechat/navigation'
+import { categoryLabels } from '../../features/community/index'
+import { goBack } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
 definePageJson({ navigationBarTitleText: '话题详情', disableScroll: true })
@@ -27,15 +26,13 @@ const filters: { key: TopicFeedFilter, label: string }[] = [
 const layout = ref(readWindowLayout())
 const selected = ref<TopicFeedFilter>('all')
 const feed = ref<TopicFeedState>({ status: 'loading', topic: null, items: [], hasMore: false })
-const coverRevision = ref(0)
 const errorDescription = ref('')
 const composing = ref(false)
-const removed = useRemovedPublicPosts()
-const visiblePosts = computed(() => filterTopicPosts(feed.value.items, selected.value).filter(post => !removed.value.has(post.postId)))
+const visiblePosts = computed(() => filterTopicPosts(feed.value.items, selected.value))
 const title = computed(() => feed.value.topic ? `#${feed.value.topic.name}` : '话题')
-const countLabel = computed(() => feed.value.status === 'first-error'
-  ? '暂时无法获取帖子数'
-  : `${feed.value.topic?.publicPostCount ?? 0} 篇公开帖子`)
+const countLabel = computed(() => feed.value.topic && feed.value.status !== 'first-error'
+  ? `${feed.value.topic.publicPostCount} 篇公开帖子`
+  : '暂时无法获取帖子数')
 const hasPublicPosts = computed(() => (feed.value.topic?.publicPostCount ?? 0) > 0)
 const {
   enabled: adEnabled,
@@ -54,12 +51,11 @@ const entries = computed(() => withInlineAdAnchor(visiblePosts.value, post => po
 const adContentReady = computed(() => !!feed.value.topic
   && (feed.value.status === 'ready' || feed.value.status === 'loading-more' || feed.value.status === 'more-error'))
 
-const pager = createTopicFeed(readCommunityTopicPosts, (state, error) => {
-  if (state.status === 'loading' || state.status === 'refreshing') {
-    coverRevision.value++
-  }
+const pager = createTopicFeed(communityTopicFeed, (state, code) => {
   feed.value = state
-  errorDescription.value = describeReadError(error, '你可以重新加载这个话题。')
+  errorDescription.value = code === 'AUTH_REQUIRED' || code === 'SESSION_CHANGED'
+    ? '当前会话已变化，请重新加载这个话题。'
+    : '你可以重新加载这个话题。'
 })
 
 onLoad((options) => {
@@ -98,27 +94,29 @@ async function compose() {
   }
   composing.value = true
   try {
-    await runOperation(() => openTopicCompose(topic))
+    await runOperation(() => openTopicCompose(topic.topicId))
   }
-  catch {
-    wx.showToast({ title: '暂无法打开发帖页，请重试', icon: 'none' })
+  catch (error) {
+    const unavailable = error instanceof Error && error.message === topicComposeUnavailable
+    wx.showToast({ title: unavailable ? topicComposeUnavailable : '暂无法打开发帖页，请重试', icon: 'none' })
   }
   finally {
     composing.value = false
   }
 }
 
+const postDetailUnavailable = '帖子详情暂不可用。'
+
+// Hub 帖子 ID 与旧详情页的云查询标识不同域；直接转发只会显示误导性的读取失败。
 async function openPost(postId: string) {
-  try {
-    await runOperation(() => openPage({ path: 'pages/community/detail', query: { postId } }))
+  if (!visiblePosts.value.some(post => post.postId === postId)) {
+    return
   }
-  catch {
-    wx.showToast({ title: '暂无法打开帖子，请重试', icon: 'none' })
-  }
+  wx.showToast({ title: postDetailUnavailable, icon: 'none' })
 }
 
 async function openTopic(topicId: string) {
-  if (topicId === feed.value.topic?.topicId) {
+  if (topicId === feed.value.topic?.topicId || !visiblePosts.value.some(post => post.topics.some(topic => topic.topicId === topicId))) {
     return
   }
   try {
@@ -206,11 +204,9 @@ async function back() {
         </view>
 
         <template v-for="{ key, item: post } in entries" :key="key">
-          <CommunityPostCard
+          <HubTopicPostCard
             v-if="post"
             :post="post"
-            :cover-revision="coverRevision"
-            :pause-cover="feed.status === 'refreshing' || feed.status === 'first-error'"
             @open="openPost"
             @topic="openTopic"
           />

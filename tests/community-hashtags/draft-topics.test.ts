@@ -64,3 +64,21 @@ test('话题页预填已知 ID 为主话题，空话题页无需公开帖子', (
   assert.deepEqual(prefillDraftTopic(full, { topicId: 'other', name: '其他' }), { status: 'limit', topics: full })
   assert.deepEqual(prefillDraftTopic(full, origin), { status: 'selected', topics: full })
 })
+
+test('Hub 来源复制后仍阻止旧编码，同名旧选择和跨作用域预填不能洗掉标记', () => {
+  const old = { topicId: 'shared', name: '光纤套餐' }
+  const source = { appBase: 'https://fixture.invalid/api/v1/apps/topic-app', environment: 'first' }
+  const initial = addDraftTopic([], old).topics
+  const marked = addDraftTopic(initial, { ...old, hubTopicSource: source })
+  assert.equal(marked.status, 'duplicate')
+  const copied = marked.topics.map(topic => ({ ...topic }))
+  assert.deepEqual(copied[0].hubTopicSource, source)
+  assert.deepEqual(prefillDraftTopic(copied, old).topics, copied)
+  assert.deepEqual(prefillDraftTopic(copied, { ...old, hubTopicSource: { ...source, environment: 'second' } }), {
+    status: 'invalid',
+    topics: copied,
+    reason: 'scope',
+  })
+  assert.throws(() => toTopicSubmissions(copied), /不能转换为旧投稿/)
+  assert.deepEqual(toTopicSubmissions(removeDraftTopic(copied, 0)), [])
+})

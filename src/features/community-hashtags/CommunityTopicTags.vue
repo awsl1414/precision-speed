@@ -1,17 +1,19 @@
 <script setup lang="ts">
-import type { TopicReference } from '../../../shared/cloud/topics'
+import type { TopicReference } from './hub-topic-contract'
 import { computed } from 'wevu'
 
 const props = defineProps<{
   topics: readonly TopicReference[]
   moreTopics?: number | false
+  remainingTopicCount?: number
 }>()
 
 const emit = defineEmits<{
   select: [topicId: string]
 }>()
 
-const overflowLabel = computed(() => `还有 ${props.moreTopics} 个话题`)
+const overflow = computed(() => props.remainingTopicCount ?? props.moreTopics)
+const overflowLabel = computed(() => `还有 ${overflow.value} 个话题`)
 </script>
 
 <template>
@@ -25,8 +27,8 @@ const overflowLabel = computed(() => `还有 ${props.moreTopics} 个话题`)
     >
       <text class="topic-tags__label">#{{ topic.name }}</text>
     </button>
-    <text v-if="moreTopics" class="topic-tags__more" :aria-label="overflowLabel">
-      +{{ moreTopics }}
+    <text v-if="overflow" class="topic-tags__more" :aria-label="overflowLabel">
+      +{{ overflow }}
     </text>
   </view>
 </template>

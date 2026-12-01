@@ -1,3 +1,5 @@
+import type { HubTopicCursor } from '../../src/features/community-hashtags/hub-topic-client.ts'
+import type { HubTopicPost } from '../../src/features/community-hashtags/hub-topic-contract.ts'
 import type { TopicFeedState } from '../../src/features/community-hashtags/topic-feed.ts'
 import type { ReplyItem } from '../../src/features/community/index.ts'
 import type { CommunityPageState } from '../../src/features/community/pager.ts'
@@ -8,9 +10,10 @@ import { getAdvertisingPlacement } from '../../src/features/advertising/index.ts
 import { createInlineAdHost } from '../../src/features/advertising/ui/inline-ad-host.ts'
 import { withInlineAdAnchor } from '../../src/features/advertising/ui/inline-ad-list.ts'
 import { createTopicFeed, filterTopicPosts } from '../../src/features/community-hashtags/topic-feed.ts'
+import { ok } from '../../src/features/community/hub-r7-response.ts'
 import { createCommunityPager } from '../../src/features/community/pager.ts'
 import { createRankingPageState } from '../../src/features/ranking/index.ts'
-import { page, postSummary, reply } from '../community-client/fixture.ts'
+import { page, reply } from '../community-client/fixture.ts'
 import { catalog, item, NOW, page as rankingPage, RECORD_ID, SECOND_ID, setupClient } from '../ranking-client/fixture.ts'
 
 test('排行分页去重并剔除无效成绩，第三条公开成绩变化时沿用同一锚点', async () => {
@@ -50,18 +53,22 @@ test('排行分页去重并剔除无效成绩，第三条公开成绩变化时�
   assert.equal(replaced[3], anchor)
 })
 
-test('话题以筛选和移除后的已加载帖子计数，刷新后可复用分页达标时的素材', async () => {
+test('话题以分类筛选后的已加载帖子计数，刷新后可复用分页达标时的素材', async () => {
   const topic = { topicId: 'slow', name: '晚高峰掉速', publicPostCount: 12 }
-  const first = postSummary('first', { publishedAtMs: 1800 })
-  const second = postSummary('second', { publishedAtMs: 1700 })
-  const otherCategory = postSummary('other', { category: 'broadbandPlan', publishedAtMs: 1600 })
-  const removed = postSummary('removed', { publishedAtMs: 1500 })
-  const third = postSummary('third', { publishedAtMs: 1400 })
+  const first: HubTopicPost = { postId: 'first', category: 'networkExperience', title: '标题', excerpt: '摘要', nickname: '用户', publishedAtMs: 1800, replyCount: 0, topics: [], remainingTopicCount: 0 }
+  const second = { ...first, postId: 'second', publishedAtMs: 1700 }
+  const otherCategory: HubTopicPost = { ...first, postId: 'other', category: 'broadbandPlan', publishedAtMs: 1600 }
+  const otherOlder = { ...otherCategory, postId: 'other-older', publishedAtMs: 1500 }
+  const third = { ...first, postId: 'third', publishedAtMs: 1400 }
   let state: TopicFeedState = { status: 'loading', topic: null, items: [], hasMore: false }
-  let head = { topic, ...page([first, second, otherCategory], 'older') }
-  const feed = createTopicFeed(async ({ cursor }) => cursor
-    ? { topic, ...page([otherCategory, removed, third]) }
-    : head, next => state = next)
+  let head = { topic, items: [first, second, otherCategory], asOfMs: 2000, nextCursor: {} as HubTopicCursor | null }
+  const feed = createTopicFeed({
+    read: (_, { cursor }) => ({
+      result: Promise.resolve(ok(cursor ? { ...head, items: [otherCategory, otherOlder, third], nextCursor: null } : head)),
+      cancel() {},
+    }),
+    onSessionChange: () => () => {},
+  }, next => state = next)
   const { count } = getAdvertisingPlacement('topic')
   const host = createInlineAdHost('topic')
   const near = { anchorTop: 280, height: 600 }
@@ -69,7 +76,7 @@ test('话题以筛选和移除后的已加载帖子计数，刷新后可复用�
   const shown = { requestId: 1, visible: true }
 
   function measure() {
-    const posts = filterTopicPosts(state.items, 'networkExperience').filter(post => post.postId !== removed.postId)
+    const posts = filterTopicPosts(state.items, 'networkExperience')
     host.updateContext({
       contentReady: state.status === 'ready',
       operationActive: false,
@@ -93,7 +100,7 @@ test('话题以筛选和移除后的已加载帖子计数，刷新后可复用�
   assert.deepEqual(measure().view, { requestId: 1, visible: false })
   await refresh
   assert.deepEqual(measure(), { view: { requestId: 1, visible: false }, order: ['first', 'second', 'ad'] })
-  head = { topic, ...page([first, second, third], null) }
+  head = { ...head, items: [first, second, third], nextCursor: null }
   await feed.refresh()
   assert.deepEqual(measure(), { view: shown, order: ['first', 'second', 'third', 'ad'] })
 })

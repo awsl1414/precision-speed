@@ -1,36 +1,37 @@
-import type { TopicSearchInput, TopicSearchResult } from './public-client.ts'
+import type { HubTask } from '../../platform/hub/transport.ts'
+import type { CommunityFailure, CommunityResult } from '../community/hub-r7-response.ts'
+import type { HubTopicSearchQuery } from './hub-topic-client.ts'
+import type { HubTopicSearchResult } from './hub-topic-contract.ts'
 
 export type TopicSearchState
   = | { status: 'idle' | 'loading' }
-    | { status: 'ready', result: TopicSearchResult }
-    | { status: 'error', error: unknown }
+    | { status: 'ready', result: HubTopicSearchResult }
+    | { status: 'error', code: CommunityFailure['code'] }
 
 export function createTopicSearch(
-  read: (input: TopicSearchInput) => Promise<TopicSearchResult>,
+  read: (input: HubTopicSearchQuery) => HubTask<CommunityResult<HubTopicSearchResult>>,
   onChange: (state: TopicSearchState) => void,
 ) {
-  let revision = 0
+  let pending: HubTask<CommunityResult<HubTopicSearchResult>> | undefined
   let lastQuery: string | undefined
 
   async function search(query?: string) {
     lastQuery = query
-    const request = ++revision
+    pending?.cancel()
+    const task = read(query === undefined ? {} : { query })
+    pending = task
     onChange({ status: 'loading' })
-    try {
-      const result = await read({ query })
-      if (request === revision) {
-        onChange({ status: 'ready', result })
-      }
+    const result = await task.result
+    if (task !== pending) {
+      return
     }
-    catch (error) {
-      if (request === revision) {
-        onChange({ status: 'error', error })
-      }
-    }
+    pending = undefined
+    onChange(result.ok ? { status: 'ready', result: result.value } : { status: 'error', code: result.error.code })
   }
 
   function clear() {
-    revision++
+    pending?.cancel()
+    pending = undefined
     lastQuery = undefined
     onChange({ status: 'idle' })
   }
