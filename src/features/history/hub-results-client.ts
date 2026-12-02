@@ -1,3 +1,5 @@
+import type { SaveIntent } from '../../platform/hub/contract.ts'
+import type { HubResultsBodyValue } from '../../platform/hub/results-port.ts'
 import type { HubHttpResponse, HubTask } from '../../platform/hub/transport.ts'
 import type {
   OwnClaimApplied,
@@ -9,7 +11,10 @@ import type {
   OwnResultReceipt,
   OwnResultsPage,
   OwnResultsResult,
+  OwnResultSummary,
+  OwnSaveOutcome,
 } from './hub-results-contract.ts'
+import { isSaveIntent, RESULT_REVISION_HEADER } from '../../platform/hub/contract.ts'
 import { appBase } from '../../platform/hub/transport.ts'
 import {
   decodeOwnResultsResponse,
@@ -26,6 +31,7 @@ import {
   readPublicationPreview,
   readReceipt,
   readResultsPage,
+  readSaveOutcome,
   RESULTS_PAGE_LIMIT,
   RESULTS_PAGE_MAX_LIMIT,
 } from './hub-results-contract.ts'
@@ -50,7 +56,7 @@ export interface OwnResultsRequest {
   readonly path: string
   readonly query?: readonly (readonly [string, string])[]
   readonly headers?: Readonly<Record<string, string>>
-  readonly body?: Readonly<Record<string, string | number>>
+  readonly body?: Readonly<Record<string, HubResultsBodyValue>>
 }
 
 // 受信组合层实现。requestOnce 必须只访问给定 URL、校验 HTTPS、禁跳转、无 Cookie、无缓存、
@@ -81,8 +87,9 @@ export interface OwnResultsClient {
   readonly scope: () => OwnResultsScope | undefined
   readonly onChange: (listener: () => void) => () => void
   readonly list: (scope: OwnResultsScope, input?: OwnResultsListInput) => OwnResultsTask<OwnResultsPage>
+  readonly save: (scope: OwnResultsScope, resultId: string, input: { readonly summary: OwnResultSummary, readonly intent: SaveIntent }) => OwnResultsTask<OwnSaveOutcome>
   readonly get: (scope: OwnResultsScope, resultId: string) => OwnResultsTask<OwnPrivateResult>
-  readonly remove: (scope: OwnResultsScope, resultId: string, expected: { readonly revision: string, readonly actionKey: string }) => OwnResultsTask<{ readonly resultId: string }>
+  readonly remove: (scope: OwnResultsScope, resultId: string, expected: { readonly resultRevision: string, readonly actionKey: string }) => OwnResultsTask<{ readonly resultId: string }>
   readonly publicationPreview: (scope: OwnResultsScope, resultId: string) => OwnResultsTask<OwnPublicationPreview>
   readonly publish: (scope: OwnResultsScope, resultId: string, expected: { readonly publicationRevision: string, readonly actionKey: string }) => OwnResultsTask<OwnPublicationChange>
   readonly withdraw: (scope: OwnResultsScope, resultId: string, expected: { readonly publicationRevision: string, readonly actionKey: string }) => OwnResultsTask<OwnPublicationChange>
@@ -276,14 +283,31 @@ export function createOwnResultsClient(options: OwnResultsClientOptions): OwnRes
     return send(scope, { method: 'GET', path: resultsPath(`/${resultId}`) }, [200], body => readPrivateResult(body, now()))
   }
 
-  function remove(scope: OwnResultsScope, resultId: string, expected: { readonly revision: string, readonly actionKey: string }): OwnResultsTask<{ readonly resultId: string }> {
-    if (!isUuidV4(resultId) || !isOpaqueToken(expected.revision) || !isUuidV4(expected.actionKey)) {
+  // 保存用路径上的 resultId 作幂等键；`intent` 缺省 `auto`，`explicit` 只绕过部署开关。
+  function save(
+    scope: OwnResultsScope,
+    resultId: string,
+    input: { readonly summary: OwnResultSummary, readonly intent: SaveIntent },
+  ): OwnResultsTask<OwnSaveOutcome> {
+    if (!isUuidV4(resultId) || !isSaveIntent(input.intent)) {
+      return delivered(failure('INVALID'))
+    }
+    return send(scope, {
+      method: 'PUT',
+      path: resultsPath(`/${resultId}`),
+      headers: { 'Content-Type': 'application/json' },
+      body: { summary: { ...input.summary }, intent: input.intent },
+    }, [200], body => readSaveOutcome(body, resultId, now()))
+  }
+
+  function remove(scope: OwnResultsScope, resultId: string, expected: { readonly resultRevision: string, readonly actionKey: string }): OwnResultsTask<{ readonly resultId: string }> {
+    if (!isUuidV4(resultId) || !isOpaqueToken(expected.resultRevision) || !isUuidV4(expected.actionKey)) {
       return delivered(failure('INVALID'))
     }
     return send(scope, {
       method: 'DELETE',
       path: resultsPath(`/${resultId}`),
-      headers: { 'X-Expected-Revision': expected.revision, 'Idempotency-Key': expected.actionKey },
+      headers: { [RESULT_REVISION_HEADER]: expected.resultRevision, 'Idempotency-Key': expected.actionKey },
     }, [200], (body) => {
       const receipt = readReceipt(body, 'delete', expected.actionKey)
       if (!receipt || receipt.outcome !== 'applied') {
@@ -386,6 +410,7 @@ export function createOwnResultsClient(options: OwnResultsClientOptions): OwnRes
     scope: current,
     onChange: listener => session.onChange(listener),
     list,
+    save,
     get,
     remove,
     publicationPreview,

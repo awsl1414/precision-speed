@@ -273,7 +273,7 @@ test('B6 出口只开放 R7 的 12 个标准路径，富内容与会话外部路
     method,
     headers: {
       'Cache-Control': 'no-store',
-      ...(method === 'POST' ? { 'Content-Type': 'application/json', 'Idempotency-Key': 'k', 'X-Mutation-Started-At-Ms': '1' } : {}),
+      ...(method === 'POST' ? { 'Content-Type': 'application/json', 'Idempotency-Key': 'k' } : {}),
     },
     ...(method === 'POST' ? { body: { body: 'x' } } : {}),
     cache: 'no-store' as const,

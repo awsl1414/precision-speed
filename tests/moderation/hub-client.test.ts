@@ -113,7 +113,6 @@ test('举报提交按 Hub CreateReport 契约发出，201 与 200 分别是首�
   assert.deepEqual(sent.headers, {
     'Cache-Control': 'no-store',
     'Idempotency-Key': mutation.requestId,
-    'X-Mutation-Started-At-Ms': String(time),
     'Content-Type': 'application/json',
   })
   assert.deepEqual([sent.cache, sent.redirect, sent.retries, sent.credentials], ['no-store', 'error', 0, 'omit'])

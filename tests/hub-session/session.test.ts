@@ -378,7 +378,7 @@ test('R7 本人读写与 B2 话题帖同代出站，只有 B6 添加唯一授权
   assert.deepEqual(last(f.calls).request, {
     ...readRequest, method: 'POST', url: `${root}/posts`, body: draft,
     headers: { ...readRequest.headers, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
-      'Idempotency-Key': 'one-action', 'X-Mutation-Started-At-Ms': String(f.now()) },
+      'Idempotency-Key': 'one-action' },
   })
   last(f.calls).response.resolve(response(201, { postId: 'p1', revision: 1, submittedAtMs: f.now(), state: 'published', publishedAtMs: f.now() }))
   assert.equal((await submission.result).attribution, 'confirmed')
@@ -413,7 +413,7 @@ test('配置、异实例代次、路径、方法、查询、正文和敏感头�
     `${root}/posts#fragment`, `${root}/posts/%2e%2e`, `${root}/posts/%252E%252E`, `${root}/posts/a%2F..%2Fb`,
     `${root}/posts/a%5Cb`, `${root}/posts//a`, `${root}/posts/a\n`, `${root}/posts/a%2f`,
   ]
-  const writeHeaders = { ...readRequest.headers, 'Content-Type': 'application/json', 'Idempotency-Key': 'k', 'X-Mutation-Started-At-Ms': '0' }
+  const writeHeaders = { ...readRequest.headers, 'Content-Type': 'application/json', 'Idempotency-Key': 'k' }
   const rejects: HubHttpRequest[] = [
     ...urls.map(url => ({ ...readRequest, url })),
     ...['authorization', 'Authorization', 'Cookie', 'Proxy-Authorization', 'Host', 'X-Environment'].map(key => ({ ...readRequest, headers: { ...readRequest.headers, [key]: 'foreign' } })),

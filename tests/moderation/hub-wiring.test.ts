@@ -140,7 +140,8 @@ test('门控开启时举报走 Hub：成员会话发 POST /reports，请求体�
   assert.equal(call.header['Cache-Control'], 'no-store')
   assert.equal(call.header['Content-Type'], 'application/json')
   assert.equal(call.header['Idempotency-Key'], mutation.requestId)
-  assert.equal(call.header['X-Mutation-Started-At-Ms'], String(mutation.startedAtMs))
+  // 契约已删除客户端动作时间头。
+  assert.equal(call.header['X-Mutation-Started-At-Ms'], undefined)
   assert.deepEqual(JSON.parse(new TextDecoder().decode(call.data!)), {
     targetType: 'reply',
     targetId: REPORT_ID,
@@ -236,7 +237,7 @@ test('出口白名单精确到方法、路径、查询与正文键', async () =>
     method,
     headers: {
       'Cache-Control': 'no-store',
-      ...(method === 'POST' ? { 'Content-Type': 'application/json', 'Idempotency-Key': 'k', 'X-Mutation-Started-At-Ms': '1' } : {}),
+      ...(method === 'POST' ? { 'Content-Type': 'application/json', 'Idempotency-Key': 'k' } : {}),
     },
     ...(body ? { body } : {}),
     cache: 'no-store' as const,

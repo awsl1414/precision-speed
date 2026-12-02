@@ -46,21 +46,21 @@ function response(status: number, body: unknown, headers: Record<string, string>
 test('列表页接受规范 DTO 并忽略相容新增字段；未知/缺字段按协议异常拒绝', () => {
   const page = resultsPage([{ ...privateResult(), futureField: 'accepted' }], 'next-1')
   assert.deepEqual(readResultsPage(clone(page), NOW)?.items[0]?.resultId, RESULT_ID)
-  assert.equal(readResultsPage({ ...page, items: [{ ...privateResult(), revision: '' }] }, NOW), undefined)
-  assert.equal(readResultsPage({ ...page, items: [{ ...privateResult(), revision: 3 }] }, NOW), undefined)
+  assert.equal(readResultsPage({ ...page, items: [{ ...privateResult(), resultRevision: '' }] }, NOW), undefined)
+  assert.equal(readResultsPage({ ...page, items: [{ ...privateResult(), resultRevision: 3 }] }, NOW), undefined)
   assert.equal(readResultsPage({ ...page, items: 'nope' }, NOW), undefined)
   assert.equal(readResultsPage({ ...page, nextCursor: 3 }, NOW), undefined)
   assert.equal(readResultsPage({ ...page, asOfMs: -1 }, NOW), undefined)
 })
 
-test('私存 DTO 严格核对 revision 与 retainedUntilMs：到期等号立即断读', () => {
+test('私存 DTO 严格核对 resultRevision 与 retainedUntilMs：到期等号立即断读', () => {
   assert.ok(readPrivateResult(privateResult(), NOW))
   const retainedUntilMs = COMPLETED_AT + 1209600000
   assert.equal(readPrivateResult(privateResult({ retainedUntilMs }), retainedUntilMs), undefined)
   assert.equal(readPrivateResult(privateResult({ retainedUntilMs }), retainedUntilMs - 1)?.retainedUntilMs, retainedUntilMs)
   assert.equal(readPrivateResult(privateResult({ retainedUntilMs: COMPLETED_AT + 1 }), NOW), undefined)
   assert.equal(readPrivateResult(privateResult({ savedAtMs: NOW, retainedUntilMs: NOW - 1 }), NOW), undefined)
-  assert.equal(readPrivateResult(privateResult({ revision: 'x'.repeat(129) }), NOW), undefined)
+  assert.equal(readPrivateResult(privateResult({ resultRevision: 'x'.repeat(129) }), NOW), undefined)
   assert.equal(readPrivateResult(privateResult({ comparisonKey: ' ' }), NOW), undefined)
 })
 
@@ -150,7 +150,7 @@ test('认领预览只接受本人请求的那一条，令牌与留存截止必�
   assert.equal(readClaimPreview(claimPreview({ retainedUntilMs: NOW - 1 }), RESULT_ID, NOW), undefined)
   assert.equal(readClaimPreview(claimPreview({ claimToken: '' }), RESULT_ID, NOW), undefined)
   assert.equal(readClaimPreview(claimPreview({ summary: { ...claimPreview().summary, latencyMs: -1 } }), RESULT_ID, NOW), undefined)
-  assert.equal(readClaimApplied(claimReceipt().result, RESULT_ID, NOW)?.revision, 'fixture-result-rev-claimed')
+  assert.equal(readClaimApplied(claimReceipt().result, RESULT_ID, NOW)?.resultRevision, 'fixture-result-rev-claimed')
 })
 
 test('回执：unresolved 不推断未写，原动作与原键不符即拒绝', () => {

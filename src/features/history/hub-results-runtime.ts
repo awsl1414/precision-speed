@@ -135,7 +135,7 @@ export const hubHistoryResults = {
   get(resultId: string): OwnResultsTask<OwnPrivateResult> {
     return withBinding((binding, scope) => binding.client.get(scope, resultId))
   },
-  remove(resultId: string, expected: { readonly revision: string, readonly actionKey: string }): OwnResultsTask<{ readonly resultId: string }> {
+  remove(resultId: string, expected: { readonly resultRevision: string, readonly actionKey: string }): OwnResultsTask<{ readonly resultId: string }> {
     return withBinding((binding, scope) => binding.client.remove(scope, resultId, expected))
   },
   publicationPreview(resultId: string): OwnResultsTask<OwnPublicationPreview> {

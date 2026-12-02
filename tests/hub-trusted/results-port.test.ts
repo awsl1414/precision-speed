@@ -246,10 +246,13 @@ test('写路由精确匹配：删除带版本头、发布带 JSON 正文、认�
   const actionKey = 'd0000000-0000-4000-8000-000000000002'
   const key = { 'Idempotency-Key': actionKey }
   const accepted = [
-    { method: 'DELETE' as const, path: `${RESULTS}/${resultId}`, headers: { 'Cache-Control': 'no-store', ...key, 'X-Expected-Revision': 'rev-1' } },
+    { method: 'DELETE' as const, path: `${RESULTS}/${resultId}`, headers: { 'Cache-Control': 'no-store', ...key, 'X-Expected-Result-Revision': 'rev-1' } },
     { method: 'DELETE' as const, path: `${RESULTS}/${resultId}/publication`, headers: { 'Cache-Control': 'no-store', ...key, 'X-Expected-Publication-Revision': 'pub-1' } },
     { method: 'PUT' as const, path: `${RESULTS}/${resultId}/publication`, headers: { 'Cache-Control': 'no-store', ...key, 'Content-Type': 'application/json' }, body: { expectedPublicationRevision: 'pub-1' } },
-    { method: 'POST' as const, path: `${RESULTS}/${resultId}/claim-previews`, headers: { 'Cache-Control': 'no-store', ...key } },
+    // 保存用路径上的 resultId 作幂等键，正文是 { summary, intent }。
+    { method: 'PUT' as const, path: `${RESULTS}/${resultId}`, headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' }, body: { summary: { nodeId: 'a1', methodId: 'm1', completedAtMs: 1730000000000, downloadBps: 100000000, uploadBps: 20000000, latencyMs: 20 }, intent: 'auto' } },
+    // 认领预览是安全动作，不带动作键。
+    { method: 'POST' as const, path: `${RESULTS}/${resultId}/claim-previews`, headers: { 'Cache-Control': 'no-store' } },
     { method: 'GET' as const, path: `${RESULTS}/receipts/delete/${actionKey}`, headers: { 'Cache-Control': 'no-store' } },
   ]
   for (const request of accepted) {
@@ -258,13 +261,15 @@ test('写路由精确匹配：删除带版本头、发布带 JSON 正文、认�
   }
   const rejected = [
     // 删除缺动作键。
-    { method: 'DELETE' as const, path: `${RESULTS}/${resultId}`, headers: { 'Cache-Control': 'no-store', 'X-Expected-Revision': 'rev-1' } },
+    { method: 'DELETE' as const, path: `${RESULTS}/${resultId}`, headers: { 'Cache-Control': 'no-store', 'X-Expected-Result-Revision': 'rev-1' } },
     // 删除同时带私存与公开版本头。
-    { method: 'DELETE' as const, path: `${RESULTS}/${resultId}/publication`, headers: { 'Cache-Control': 'no-store', ...key, 'X-Expected-Revision': 'rev-1', 'X-Expected-Publication-Revision': 'pub-1' } },
+    { method: 'DELETE' as const, path: `${RESULTS}/${resultId}/publication`, headers: { 'Cache-Control': 'no-store', ...key, 'X-Expected-Result-Revision': 'rev-1', 'X-Expected-Publication-Revision': 'pub-1' } },
     // 发布缺 JSON 正文。
     { method: 'PUT' as const, path: `${RESULTS}/${resultId}/publication`, headers: { 'Cache-Control': 'no-store', ...key } },
-    // 认领预览缺动作键。
-    { method: 'POST' as const, path: `${RESULTS}/${resultId}/claim-previews`, headers: { 'Cache-Control': 'no-store' } },
+    // 认领预览携带动作键按 422 拒绝（安全动作不得带动作头）。
+    { method: 'POST' as const, path: `${RESULTS}/${resultId}/claim-previews`, headers: { 'Cache-Control': 'no-store', ...key } },
+    // 保存不接受 Idempotency-Key。
+    { method: 'PUT' as const, path: `${RESULTS}/${resultId}`, headers: { 'Cache-Control': 'no-store', ...key, 'Content-Type': 'application/json' }, body: { summary: { nodeId: 'a1', methodId: 'm1', completedAtMs: 1730000000000, downloadBps: 100000000, uploadBps: 20000000, latencyMs: 20 }, intent: 'auto' } },
     // 回执动作只能是合同枚举。
     { method: 'GET' as const, path: `${RESULTS}/receipts/unknown/${actionKey}`, headers: { 'Cache-Control': 'no-store' } },
   ]

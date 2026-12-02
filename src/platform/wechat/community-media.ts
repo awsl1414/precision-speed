@@ -171,12 +171,12 @@ export function createWechatCommunityMediaStorage(
   }
 
   function writeHeaders(): Readonly<Record<string, string>> {
-    const { key, startedAtMs } = action()
+    // 契约已删除客户端动作时间头；动作窗口由服务端时钟与 `receipt_ttl_ms` 决定。
+    const { key } = action()
     return Object.freeze({
       'Cache-Control': 'no-store',
       'Content-Type': 'application/json',
       'Idempotency-Key': key,
-      'X-Mutation-Started-At-Ms': String(startedAtMs),
     })
   }
 

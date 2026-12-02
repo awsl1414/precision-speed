@@ -53,7 +53,7 @@ function harness(options: Partial<ReportingPorts> = {}) {
   let readStatus = 200
   const receipt = { action: 'save', key: roundId, outcome: 'applied', appliedAtMs: save.summary.completedAtMs, result: {
     resultId,
-    revision: 'fixture-result-1',
+    resultRevision: 'fixture-result-1',
     retainedUntilMs: save.summary.completedAtMs + fixturePolicy.retentionMs,
     comparisonKey: 'fixture-comparison-key',
   } }
@@ -373,7 +373,7 @@ it('S02: wrong scope, wrong key, redacted, expired and malformed applied receipt
       ...(bad === 'action' ? { action: 'claim' } : {}),
       result: bad === 'redacted'
         ? null
-        : { ...h.receipt.result, ...(bad === 'expired' ? { retainedUntilMs: save.summary.completedAtMs } : {}), ...(bad === 'version' ? { revision: 1 } : {}), ...(bad === 'comparison' ? { comparisonKey: '' } : {}) },
+        : { ...h.receipt.result, ...(bad === 'expired' ? { retainedUntilMs: save.summary.completedAtMs } : {}), ...(bad === 'version' ? { resultRevision: 1 } : {}), ...(bad === 'comparison' ? { comparisonKey: '' } : {}) },
     } })
     await round.dispatch()
     assert.equal(round.status().kind, 'pending', bad)

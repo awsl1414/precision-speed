@@ -106,12 +106,12 @@ function parseReceipt(body: unknown, roundId: string, now: number): SaveReceipt 
     || !isTime(body.appliedAtMs) || !record(body.result)) {
     return
   }
-  const { resultId, revision, retainedUntilMs, comparisonKey } = body.result
-  if (!isUuidV4(resultId) || !isWireId(revision) || !isTime(retainedUntilMs) || retainedUntilMs <= now
+  const { resultId, resultRevision, retainedUntilMs, comparisonKey } = body.result
+  if (!isUuidV4(resultId) || !isWireId(resultRevision) || !isTime(retainedUntilMs) || retainedUntilMs <= now
     || retainedUntilMs <= body.appliedAtMs || !isOpaqueValue(comparisonKey)) {
     return
   }
-  return Object.freeze({ resultId, revision, retainedUntilMs, comparisonKey })
+  return Object.freeze({ resultId, resultRevision, retainedUntilMs, comparisonKey })
 }
 
 // Hub 在部署关闭远端成绩保存时返回 `{outcome:"disabled"}`：本轮未写入，不能当作已保存。
@@ -268,8 +268,9 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
       if (at >= submitEnd || !registered(auth.scope, summary) || !auth) {
         return
       }
-      // Hub 合同只接受 {summary}；任何旧同意字段都会按未知字段 422。
-      body = Object.freeze({ summary })
+      // Hub 合同接受 `{ summary, intent }`；测速结束的自动上报固定用 `auto`，
+      // 只受部署开关约束，用户在历史里手动上传才用 `explicit`。
+      body = Object.freeze({ summary, intent: 'auto' as const })
       state = { kind: 'ready' }
     }
 
