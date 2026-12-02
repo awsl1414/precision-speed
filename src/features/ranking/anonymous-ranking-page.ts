@@ -135,5 +135,15 @@ export function composeAnonymousRankingPage({ origin, app, clock, readHistory, t
     }
   }
 
-  return { getSnapshot, show, hide, load, openComparison, closeComparison, confirmComparison }
+  /**
+   * 重新读取本机历史并重算对比资格。读取失败或本机成绩刚写入时，页面据此给出
+   * 「重试对比」；publish 会重新走一次快照的 inspect，不会复用旧结果。
+   */
+  function retryComparison() {
+    if (listener) {
+      publish()
+    }
+  }
+
+  return { getSnapshot, show, hide, load, openComparison, closeComparison, confirmComparison, retryComparison }
 }

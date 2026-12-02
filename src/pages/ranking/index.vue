@@ -11,6 +11,7 @@ import { speedUnitPreference } from '../../features/history/speed-unit-preferenc
 import { composeAnonymousRankingPage } from '../../features/ranking/anonymous-ranking-page.ts'
 import { formatRankingMetrics, formatRankingQueryTime, formatRankingTime } from '../../features/ranking/presentation.ts'
 import RankingComparison from '../../features/ranking/RankingComparison.vue'
+import { boardCopy } from '../../features/ranking/state-copy.ts'
 import { hubTrustedRankingPorts } from '../../platform/wechat/hub-runtime.ts'
 import { openPage, selectTab, syncTabBar } from '../../platform/wechat/navigation.ts'
 import { readWindowLayout } from '../../platform/wechat/window-layout.ts'
@@ -38,6 +39,7 @@ let visibility = 0
 const pulling = ref(false)
 const list = computed(() => snapshot.value.board)
 const updated = computed(() => list.value.updatedAtMs === null ? '' : formatRankingQueryTime(list.value.updatedAtMs))
+const hasLocalRecord = computed(() => snapshot.value.comparison.reading !== null)
 const rows = computed(() => list.value.items.map(item => ({
   key: item.publicationId,
   node: item.nodeLabel,
@@ -49,19 +51,14 @@ const { enabled, adUnitIds, scrollEvent, scrollSelector, viewport, layoutRevisio
   = useInlineAdPlacement('ranking', '.ranking-scroll', () => snapshot.value)
 const entries = computed(() => withInlineAdAnchor(rows.value, row => row.key, enabled ? getAdvertisingPlacement('ranking').count : undefined))
 const adContentReady = computed(() => list.value.status === 'ready' && !list.value.activity)
-const retryMore = computed(() => list.value.status === 'stale' && snapshot.value.failedAction === 'more' && list.value.canLoadMore)
-const listMessage = computed(() => {
-  switch (list.value.status) {
-    case 'unconfigured': return '公开榜单暂不可用'
-    case 'idle':
-    case 'loading': return '正在加载近期测速记录…'
-    case 'expired': return '上次查询的成绩已到期，请刷新。'
-    case 'ready': return !rows.value.length && !list.value.activity ? '当前已加载的记录均已到期或不可展示，可继续加载更早记录。' : ''
-    case 'stale': return snapshot.value.failedAction === 'more' ? '加载更早记录失败，下方为上次查询结果。' : '刷新失败，下方为上次查询结果。'
-    case 'failed': return list.value.failure?.kind === 'clock' ? '无法确认成绩是否到期，请检查设备时间。' : '近期测速记录加载失败'
-    default: return ''
-  }
-})
+const copy = computed(() => boardCopy({
+  status: list.value.status,
+  activity: list.value.activity,
+  failure: list.value.failure,
+  failedAction: snapshot.value.failedAction,
+  rows: rows.value.length,
+  hasLocalRecord: hasLocalRecord.value,
+}))
 
 function refresh() {
   return page.load('refresh')
@@ -69,6 +66,14 @@ function refresh() {
 
 function loadMore() {
   return page.load('more')
+}
+
+function retry() {
+  const notice = copy.value.notice
+  if (notice?.retry === 'more') {
+    return loadMore()
+  }
+  return refresh()
 }
 
 async function pullRefresh() {
@@ -117,8 +122,11 @@ async function navigate(destination: 'speed' | 'history') {
   <view class="ps-theme ranking-page" :style="{ paddingBottom: `calc(var(--ps-tab-bar-height) + ${layout.bottomInset}px)` }">
     <AppHeader title="排行" :layout="layout">
       <template #subtitle>
-        <view class="ranking-toolbar">
-          <text>近 7 天完成 · 由用户主动公开</text>
+        <view class="ranking-intro">
+          <view class="ranking-intro__lines">
+            <text>近 7 天完成 · 由用户主动公开</text>
+            <text class="ranking-intro__note">所有设备、网络类型和地区一起比</text>
+          </view>
           <button class="ranking-control ranking-refresh" :disabled="list.activity === 'refresh'" @tap="refresh">
             {{ list.activity === 'refresh' ? '刷新中' : '刷新' }}
           </button>
@@ -133,38 +141,26 @@ async function navigate(destination: 'speed' | 'history') {
       <view class="ranking-content">
         <RankingComparison
           :state="snapshot.comparison" :unit="unit" :confirming="snapshot.confirming"
-          @request="page.openComparison()" @dismiss="page.closeComparison()" @send="page.confirmComparison()" @measure="navigate('speed')"
+          :loading="copy.skeleton && !hasLocalRecord" :no-public="list.status === 'empty'"
+          @request="page.openComparison()" @dismiss="page.closeComparison()" @send="page.confirmComparison()"
+          @measure="navigate('speed')" @retry="page.retryComparison()"
         />
-        <view class="ranking-status">
-          <text class="ranking-muted">确认本人公开状态或撤回，请前往测速历史。</text>
-          <button class="ranking-control ranking-history" @tap="navigate('history')">查看测速历史</button>
-        </view>
         <view class="ranking-section">
-          <view class="ranking-toolbar">
+          <view class="ranking-section__head">
             <text class="ranking-title">近期测速记录</text>
-            <text v-if="updated" class="ranking-muted">上次刷新 {{ updated }}</text>
+            <text v-if="updated" class="ranking-muted">数据更新于 {{ updated }}</text>
           </view>
-          <text class="ranking-muted">用户分享的设备读数，未经测速服务独立验证。</text>
-          <view v-if="listMessage" class="ranking-status" role="status">
-            <text>{{ listMessage }}</text>
-            <button v-if="retryMore" class="ranking-control ranking-retry-more" @tap="loadMore">重试加载</button>
-            <button
-              v-else-if="!list.activity && list.status !== 'idle' && list.status !== 'loading' && list.status !== 'ready'"
-              class="ranking-control ranking-retry" @tap="refresh"
-            >
-              重试列表
-            </button>
-          </view>
-          <view v-else-if="list.status === 'empty' && !list.activity" class="ranking-status">
-            <text>暂无公开成绩</text>
-            <text class="ranking-muted">近 7 天内完成并主动公开的成绩会显示在这里。</text>
-          </view>
+
+          <text v-if="copy.refreshNotice" class="ranking-notice" role="status">{{ copy.refreshNotice }}</text>
+          <!-- 行内仍保留「用户分享」标记；有记录时再补一句非独立验证的说明（规格要求）。 -->
+          <text v-if="rows.length" class="ranking-notice ranking-disclosure">用户分享的设备读数，未经测速服务独立验证。</text>
 
           <template v-for="{ key, item: row } in entries" :key="key">
             <view v-if="row" class="ranking-row">
-              <view class="ranking-row__heading">
+              <view class="ranking-row__head">
+                <text class="ranking-row__time">{{ row.time }}</text>
                 <text class="ranking-row__node">{{ row.node }} · 用户分享</text>
-                <text class="ranking-muted">完成 {{ row.time }} · 截止 {{ row.expires }}</text>
+                <text class="ranking-row__deadline">截止 {{ row.expires }}</text>
               </view>
               <SpeedMetrics compact :download="row.metrics.download" :upload="row.metrics.upload" :latency="row.metrics.latency" :separated="false" />
             </view>
@@ -176,8 +172,34 @@ async function navigate(destination: 'speed' | 'history') {
               @layoutchange="restoreScroll"
             />
           </template>
+
+          <view v-if="copy.skeleton" class="ranking-skeletons" aria-hidden="true">
+            <view v-for="slot in [1, 2, 3]" :key="slot" class="ranking-skeleton">
+              <view class="ranking-skeleton__line" />
+              <view class="ranking-skeleton__block" />
+            </view>
+          </view>
+
+          <view v-else-if="copy.empty" class="ranking-card ranking-card--empty" role="status">
+            <view class="ranking-card__icon" aria-hidden="true" />
+            <text class="ranking-card__title">{{ copy.empty.title }}</text>
+            <text class="ranking-muted">{{ copy.empty.detail }}</text>
+            <button v-if="copy.empty.history" class="ranking-control ranking-history" @tap="navigate('history')">查看测速历史</button>
+          </view>
+
+          <view v-else-if="copy.notice" class="ranking-card ranking-card--notice" role="status">
+            <view class="ranking-card__text">
+              <text class="ranking-card__title">{{ copy.notice.title }}</text>
+              <text v-if="copy.notice.detail" class="ranking-muted">{{ copy.notice.detail }}</text>
+            </view>
+            <view v-if="copy.notice.retry || copy.notice.history" class="ranking-card__actions">
+              <button v-if="copy.notice.retry" class="ranking-control ranking-retry" @tap="retry">{{ copy.notice.retryLabel }}</button>
+              <button v-if="copy.notice.history" class="ranking-control ranking-history" @tap="navigate('history')">查看测速历史</button>
+            </view>
+          </view>
+
           <button
-            v-if="list.activity === 'more' || (list.canLoadMore && !list.failure)"
+            v-if="!copy.skeleton && (list.activity === 'more' || (list.canLoadMore && !list.failure))"
             class="ranking-control ranking-more" :disabled="!!list.activity" @tap="loadMore"
           >
             {{ list.activity === 'more' ? '正在加载…' : '加载更早记录' }}
@@ -206,20 +228,49 @@ async function navigate(destination: 'speed' | 'history') {
   padding: 5px var(--ps-page-gutter) 18px;
 }
 
+.ranking-intro {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.ranking-intro__lines {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding-top: 3px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ps-color-muted);
+}
+
+.ranking-intro__note {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ps-color-muted);
+}
+
+.ranking-refresh {
+  flex: none;
+  width: 76px;
+  min-height: 44px;
+  padding: 0;
+  font-size: 14px;
+  text-align: center;
+}
+
 .ranking-section {
   margin-top: 16px;
 }
 
-.ranking-toolbar,
-.ranking-status {
+.ranking-section__head {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 12px;
   align-items: center;
   justify-content: space-between;
-}
-
-.ranking-toolbar {
   padding-bottom: 6px;
 }
 
@@ -235,33 +286,144 @@ async function navigate(destination: 'speed' | 'history') {
   overflow-wrap: anywhere;
 }
 
+.ranking-notice {
+  display: block;
+  padding: 2px 0 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 19px;
+  color: var(--ps-color-muted);
+}
+
+.ranking-disclosure {
+  font-weight: 400;
+}
+
 .ranking-row {
   padding: 8px 0 2px;
   border-bottom: 1px solid var(--ps-color-line);
 }
 
-.ranking-row__heading {
+.ranking-row__head {
   display: flex;
   flex-direction: column;
   padding: 0 12px;
   overflow-wrap: anywhere;
 }
 
-.ranking-row__node {
-  font-size: 14px;
+.ranking-row__time {
+  font-size: 13px;
   font-weight: 700;
 }
 
-.ranking-status {
-  padding: 10px 13px;
-  margin-top: 12px;
+.ranking-row__node {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ps-color-text);
+}
+
+.ranking-row__deadline {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--ps-color-muted);
+}
+
+.ranking-skeletons {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.ranking-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 16px;
 }
 
+.ranking-skeleton__line {
+  width: 130px;
+  height: 16px;
+  background: var(--ps-color-neutral);
+  border-radius: 8px;
+}
+
+.ranking-skeleton__block {
+  height: 44px;
+  background: var(--ps-color-neutral);
+  border-radius: 10px;
+}
+
+.ranking-card {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  background: var(--ps-color-surface);
+  border: 1px solid var(--ps-color-line);
+  border-radius: 16px;
+}
+
+.ranking-card--empty {
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  padding: 26px 20px 22px;
+  text-align: center;
+}
+
+.ranking-card__icon {
+  width: 30px;
+  height: 30px;
+  margin-bottom: 6px;
+  background: var(--ps-color-accent);
+  -webkit-mask: url('../../assets/shared/speed-activity.svg') center / contain no-repeat;
+  mask: url('../../assets/shared/speed-activity.svg') center / contain no-repeat;
+}
+
+.ranking-card__text {
+  display: flex;
+  flex: 1 1 60%;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 0 12px 14px;
+}
+
+.ranking-card__title {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 31px;
+}
+
+.ranking-card--notice .ranking-card__title {
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.ranking-card__actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 12px 14px 12px 0;
+}
+
+.ranking-card__actions .ranking-control {
+  flex: none;
+  width: 94px;
+  padding: 6px 0;
+  text-align: center;
+  white-space: nowrap;
+}
+
 .ranking-control {
   box-sizing: border-box;
+  display: inline-block;
   min-height: 44px;
   padding: 6px 13px;
   margin: 0;
@@ -279,6 +441,14 @@ async function navigate(destination: 'speed' | 'history') {
 
 .ranking-control[disabled] {
   color: var(--ps-color-muted);
+}
+
+.ranking-card--empty .ranking-control {
+  flex: none;
+  width: 150px;
+  margin-top: 6px;
+  font-size: 14px;
+  white-space: nowrap;
 }
 
 .ranking-more {

@@ -1,0 +1,171 @@
+import type { BoardFailure, PublicBoardSnapshot } from './anonymous-board.ts'
+import type { ComparisonSnapshot } from './anonymous-comparison.ts'
+
+// 排行页的状态文案集中在纯函数里：页面只负责渲染，测试可以逐状态核对文案与动作，
+// 不必启动宿主。文案基线来自 Figma「精准测速 · 正式设计」的排行帧（见 README）。
+
+export interface ListNotice {
+  readonly title: string
+  readonly detail: string
+  readonly retry: 'refresh' | 'more' | null
+  readonly retryLabel: string
+  readonly history: boolean
+}
+
+export interface EmptyCard {
+  readonly title: string
+  readonly detail: string
+  readonly history: boolean
+}
+
+export interface BoardCopy {
+  /** 首屏骨架占位：Figma 只在第一次取榜时铺三张占位卡。 */
+  readonly skeleton: boolean
+  /** 「暂无公开成绩」空态卡（居中图标 + 标题 + 说明 + 可选入口）。 */
+  readonly empty: EmptyCard | null
+  /** 列表状态卡（左文右按钮），覆盖加载失败、未配置、到期等分支。 */
+  readonly notice: ListNotice | null
+  /** 刷新失败但保留记录时的窄提示，位于标题下方、记录之上。 */
+  readonly refreshNotice: string
+}
+
+type BoardStatus = PublicBoardSnapshot['status']
+
+const EMPTY_LOCAL: EmptyCard = {
+  title: '暂无公开成绩',
+  // 本机有可公开成绩时才给历史入口（Figma 12:6208）；没有成绩时只说明会显示什么（12:15210）。
+  detail: '你可以从测速历史中选择一条成绩公开。',
+  history: true,
+}
+
+const EMPTY_NO_LOCAL: EmptyCard = {
+  title: '暂无公开成绩',
+  detail: '近 7 天内完成并主动公开的成绩会显示在这里。',
+  history: false,
+}
+
+const NOTHING: BoardCopy = { skeleton: false, empty: null, notice: null, refreshNotice: '' }
+
+function failureTitle(failure: BoardFailure | null): Pick<ListNotice, 'title' | 'detail'> {
+  return failure?.kind === 'clock'
+    ? { title: '无法确认成绩是否到期', detail: '请检查设备时间。' }
+    : { title: '近期测速记录加载失败', detail: '请稍后重试。' }
+}
+
+/**
+ * 把榜单快照映射成页面结构。`rows` 是当前可展示的记录数，用来区分「空成功」和
+ * 「记录全部到期」；`hasLocalRecord` 决定空态卡是否给出测速历史入口。
+ */
+export function boardCopy(input: {
+  readonly status: BoardStatus
+  readonly activity: PublicBoardSnapshot['activity']
+  readonly failure: BoardFailure | null
+  readonly failedAction: 'refresh' | 'more'
+  readonly rows: number
+  readonly hasLocalRecord: boolean
+}): BoardCopy {
+  const { status, activity, failure, failedAction, rows, hasLocalRecord } = input
+  if (!rows && (status === 'idle' || status === 'loading')) {
+    return { ...NOTHING, skeleton: true }
+  }
+  switch (status) {
+    case 'empty':
+      return activity && !rows
+        ? NOTHING
+        : { ...NOTHING, empty: hasLocalRecord ? EMPTY_LOCAL : EMPTY_NO_LOCAL }
+    case 'unconfigured':
+      // 门控关闭或配置不全时不发请求；重试不会改变结果，但入口按约定保留。
+      return {
+        ...NOTHING,
+        notice: { title: '公开榜单暂不可用', detail: '', retry: 'refresh', retryLabel: '重试列表', history: true },
+      }
+    case 'failed':
+      return {
+        ...NOTHING,
+        notice: { ...failureTitle(failure), retry: 'refresh', retryLabel: '重试列表', history: true },
+      }
+    case 'expired':
+      return {
+        ...NOTHING,
+        notice: { title: '上次查询的成绩已到期', detail: '请刷新后重新查询。', retry: 'refresh', retryLabel: '重试列表', history: true },
+      }
+    case 'stale':
+      if (!failure) {
+        return NOTHING
+      }
+      return failedAction === 'more'
+        // 更早记录失败仍保留已加载记录，重试入口放在记录下方（Figma 44:755）。
+        ? {
+            ...NOTHING,
+            notice: { title: '更早记录加载失败', detail: '已加载的记录仍可查看。', retry: 'more', retryLabel: '重试加载', history: false },
+          }
+        // 整页刷新失败时刷新入口在页头，正文只留一条提示（Figma 12:14721）。
+        : { ...NOTHING, refreshNotice: '刷新失败，已保留有效记录' }
+    case 'ready':
+      return rows || activity
+        ? NOTHING
+        : {
+            ...NOTHING,
+            notice: { title: '当前已加载的记录均已到期或不可展示', detail: '可继续加载更早记录。', retry: null, retryLabel: '', history: true },
+          }
+    default:
+      return NOTHING
+  }
+}
+
+export interface ComparisonCopy {
+  /** 强调标题行（Figma 用独立字号），没有强调行时为空串。 */
+  readonly headline: string
+  readonly message: string
+  /** 无任何成绩时的两行邀请文案；有值时按钮与它同行。 */
+  readonly prompt: readonly string[]
+  readonly action: 'measure' | 'retry' | 'request' | 'none'
+  readonly requestLabel: string
+}
+
+/**
+ * 「我的对比」卡片的文案与动作。`loading` 是首屏取榜中（Figma 12:6150 把这句提示
+ * 放在卡片里），`noPublic` 表示公开榜单已确认为空，用于区分两种本机无成绩空态。
+ */
+export function comparisonCopy(state: ComparisonSnapshot, input: { readonly loading: boolean, readonly noPublic: boolean }): ComparisonCopy {
+  const base = { headline: '', message: '', prompt: [] as readonly string[], action: 'none' as ComparisonCopy['action'], requestLabel: '' }
+  if (input.loading) {
+    return { ...base, message: '正在加载近期成绩和对比数据' }
+  }
+  const request = state.canSend
+    ? { action: 'request' as const, requestLabel: state.status === 'failed' ? '重试对比' : state.result ? '重新比较' : '比较公开成绩' }
+    : { action: 'none' as const, requestLabel: '' }
+  if (state.retryAtMs !== null) {
+    return { ...base, message: `查询过于频繁，请稍后重试。${state.result ? '下方为上次查询结果。' : '本机读数仍可查看。'}` }
+  }
+  switch (state.status) {
+    case 'no-record':
+      return input.noPublic
+        ? { ...base, prompt: ['测一次，看看你的网速', '超过多少公开成绩'], action: 'measure' }
+        : { ...base, message: '近 7 天暂无可对比的本机成绩', action: 'measure' }
+    case 'registration':
+      return { ...base, message: '无法确认这条成绩的比较口径，请重新测速。', action: 'measure' }
+    case 'attribution':
+      return { ...base, message: '无法核实这条成绩是否已私存，或缺少有效的比较凭证。暂不能比较。', action: 'measure' }
+    case 'transport':
+      return { ...base, message: '比较服务暂不可用，本机读数仍可查看。' }
+    case 'clock':
+      return { ...base, message: '无法确认比较时限，请检查设备时间。' }
+    case 'history':
+      // 历史读取失败没有可比较目标，因此单独给「重试对比」重新读一次本机历史。
+      return { ...base, message: '无法读取本机测速历史', action: 'retry' }
+    case 'loading':
+      return { ...base, message: '正在查询对比…' }
+    case 'insufficient':
+      return { ...base, headline: '公开成绩样本不足', message: '至少 20 条可比成绩后显示百分比', ...request }
+    case 'failed':
+      return {
+        ...base,
+        headline: '对比暂不可用',
+        message: state.result ? '下方为上次查询结果' : '本次实测值仍可查看',
+        ...(state.canSend ? { action: 'request' as const, requestLabel: request.requestLabel } : {}),
+      }
+    default:
+      return { ...base, ...request }
+  }
+}
