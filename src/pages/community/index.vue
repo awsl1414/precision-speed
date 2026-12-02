@@ -10,7 +10,7 @@ import { communitySources } from '../../features/community-author/sources'
 import CommunityPostCard from '../../features/community-hashtags/CommunityPostCard.vue'
 import { openCommunityTopic } from '../../features/community-hashtags/public-runtime'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
-import { categoryLabels, describeReadError } from '../../features/community/index'
+import { categoryLabels } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
 import { useRemovedPublicPosts } from '../../features/community/remove-public-post'
@@ -64,12 +64,12 @@ const adContentReady = computed(() => feed.value.status !== 'loading' && feed.va
 const pager = createCommunityPager(
   cursor => communitySources.reads.list({ category: selected.value === 'all' ? undefined : selected.value, cursor }),
   item => item.postId,
-  (state, error) => {
+  (state) => {
     if (state.status === 'loading' || state.status === 'refreshing') {
       coverRevision.value++
     }
     feed.value = state
-    errorDescription.value = describeReadError(error, '请稍后重试。')
+    errorDescription.value = '请稍后重试。'
   },
 )
 

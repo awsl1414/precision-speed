@@ -4,6 +4,10 @@
 
 本轮“联调模式”指固定的受控前端和真实隔离 Hub，不是运营商模式、环境选择器、生产或切流。目标包的自有业务只有 Hub 权威；匿名选站仍由客户端向 Hub 取候选、直接请求获准测速站。保持测速、网络、运营商算法和本机历史，保留获准使用的原生微信 API。无 IDE、真机、预览、上传、公网、云控制台或线上操作；未读 `.env`、真实配置值、已发布包、线上角色或库存。
 
+## 后续进展（T94）
+
+前端云客户端已按本文的 C3 前端清单删除：`src/platform/wechat/{cloud,cloud-runtime}.ts` 不再存在，`src/` 内 `cloudRuntime`／`createWechatCloud`／`wx.cloud` 引用为 0，社区、作者、举报与身份改由 `hub-runtime.ts` 的唯一受信装配供给（未装配时为闭锁端口）。本文其余条目仍是退云后续（`shared/cloud/`、`server/adapters/cloudbase/`、旧媒体与登记键）的依据，未随之变更。
+
 ## 1. 依据与证据等级
 
 - 前端静态核查基线：洁净 `dev@fc3b7d77071c1aceab2bb24dc380f8c2d28c29c0`。主树 `feat/verified-figma-speed-fixes` 仅查 AGENTS、阶段收尾与活动工件，未复制或验证主树改动。该基线的 [活动社区任务](../../openspec/changes/adapt-community-to-miniapp-hub/tasks.md) 还载有初版可选后端／回退设想，主树现行活动同路径已改为单一 Hub；旧设想只作历史对账，不能当实施授权。行为变化应由现行 `adapt-community-to-miniapp-hub` 和 `add-hub-session-client`（B6 候选）以及 `add-mini-program-experience` 的 C1 成绩／历史切片处理，不在准备工位合并或改写。

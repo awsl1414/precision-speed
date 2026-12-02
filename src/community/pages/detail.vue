@@ -17,7 +17,7 @@ import { openCommunityTopic } from '../../features/community-hashtags/public-run
 import CommunityPostImages from '../../features/community-media/CommunityPostImages.vue'
 import { useCommunityImageGroup } from '../../features/community-media/read-runtime'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
-import { categoryLabels, describeReadError, formatCommunityTime, isMissingPost } from '../../features/community/index'
+import { categoryLabels, formatCommunityTime, isMissingPost } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
 import PublicScoreAttachment from '../../features/community/PublicScoreAttachment.vue'
@@ -191,7 +191,7 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
           return
         }
         replies.value = state
-        replyError.value = describeReadError(error, '请稍后重试。')
+        replyError.value = '请稍后重试。'
       },
     )
     void pager.reset()
@@ -206,7 +206,7 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
     else {
       images.leave()
       ownershipAvailable.value = false
-      postError.value = describeReadError(error, '请稍后重试。')
+      postError.value = '请稍后重试。'
       postStatus.value = 'error'
     }
   }

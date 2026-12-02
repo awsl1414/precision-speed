@@ -1,3 +1,6 @@
+// 前端云客户端已退役（T94）：小程序不再产出带 `cloudRuntime` 的编译包，因此本脚本
+// 前端的「旧客户端与新客户端信封对比」无法再生成输入。改用服务端夹具直接发请求之前，
+// 不要把它当作可执行验证；`package-smoke.mjs` 的六参数形态已失效。
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
