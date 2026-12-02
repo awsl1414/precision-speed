@@ -1,5 +1,6 @@
 import type { RankingTrustedPorts } from './hub-trusted.ts'
 import { createHubCommunityIdentity } from '../../features/identity/hub-identity.ts'
+import { createReportingPreferenceClient } from '../../features/result-reporting/preference.ts'
 import { createHubTrustedAssembly } from './hub-trusted.ts'
 
 // 唯一受信装配入口。环境门控关闭、配置不全或缺端口时为 undefined，
@@ -33,6 +34,17 @@ export const hubCommunityRuntime = assembly
   : undefined
 
 let started = false
+
+/**
+ * 上报开关消费层。成绩出口未装配时端口为 undefined；页面据此隐藏开关，
+ * 不在无远端能力时伪造默认开启。动作键来自同一受信随机池。
+ */
+export const hubReportingPreference = assembly
+  ? createReportingPreferenceClient({
+      port: assembly.createReportingPreference(),
+      createActionKey: assembly.createActionKey,
+    })
+  : undefined
 
 /**
  * 在应用入口调用一次。绑定本身不发请求、不登录；历史页与话题页据此取得消费层单例。

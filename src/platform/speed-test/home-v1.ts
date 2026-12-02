@@ -77,6 +77,8 @@ export function composeV1SpeedTest(input: HomeInputs) {
   let started: ReturnType<typeof session.startRound>
   let currentReport: ReportingRound | undefined
   let starting = false
+  // 首页视图在下方创建；起测完成回调经这个钩子标记上报关闭，避免引用尚未初始化的常量。
+  let markReportingDisabled: (() => void) | undefined
   const reporter = port && createOriginalRoundReporting({
     now: () => port.now(),
     createSecureUuidV4: () => port.createSecureUuidV4(),
@@ -113,7 +115,12 @@ export function composeV1SpeedTest(input: HomeInputs) {
     started = undefined
     try {
       const report = currentReport = reporter.startRound()
-      void report.localResult.then(() => report.dispatch())
+      void report.localResult.then(() => report.dispatch().then(() => {
+        // 开关关闭时 Hub 返回 disabled 且不落库；必须让首页显示明确状态，而不是静默成功。
+        if (report.status().kind === 'disabled' && currentReport === report) {
+          markReportingDisabled?.()
+        }
+      }))
       return started
     }
     finally {
@@ -164,6 +171,7 @@ export function composeV1SpeedTest(input: HomeInputs) {
       stopReporting()
     },
   })
+  markReportingDisabled = home.markReportingDisabled
   localHistory?.onDeleted((id) => {
     session.forgetLocalResult(id)
     home.forgetLocalResult(id)

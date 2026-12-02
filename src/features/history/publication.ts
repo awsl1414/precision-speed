@@ -78,7 +78,7 @@ export interface PendingReceipt {
   readonly key: string
 }
 
-const finalCodes = new Set(['INVALID', 'CONFLICT', 'NOT_FOUND', 'CONSENT_REQUIRED', 'AUTH_REQUIRED'])
+const finalCodes = new Set(['INVALID', 'CONFLICT', 'NOT_FOUND', 'LEADERBOARD_DISABLED', 'AUTH_REQUIRED'])
 
 function delivered<T>(value: OwnResultsResult<T>): OwnResultsTask<T> {
   return { result: Promise.resolve(value), cancel: () => {} }

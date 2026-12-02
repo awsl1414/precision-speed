@@ -1,0 +1,165 @@
+/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器，无需额外依赖。 */
+import type { MeasurementRun, QualifiedCompletion, ReportingAuthorization, ReportingPorts, SaveBody, SaveOperation, ScopedResponse, Summary } from '../../src/features/result-reporting/contracts.ts'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { isSaveBody } from '../../src/features/result-reporting/contracts.ts'
+import { createOriginalRoundReporting } from '../../src/features/result-reporting/original-round.ts'
+
+// 本文件不依赖冻结候选夹具：这里只验证上报正文与开关关闭时的业务状态。
+// 使用固定合成值，覆盖 consentRevision 已从 Hub 合同删除后的发送与回执分支。
+const COMPLETED_AT = 1_796_083_199_000
+const STARTED_AT = COMPLETED_AT - 2_000
+const ROUND_ID = 'd0000000-0000-4000-8000-000000000001'
+const RESULT_ID = 'd0000000-0000-4000-8000-000000000003'
+const POLICY = { expiresAtMs: STARTED_AT + 86_400_000, maxSubmitAgeMs: 3_600_000, receiptWindowMs: 604_800_000 }
+const REGISTRATION = { maxDownloadBps: 1_000_000_000, maxUploadBps: 1_000_000_000, maxLatencyMs: 5_000 }
+const SUMMARY: Summary = {
+  nodeId: 'fixture-site-a',
+  methodId: 'fixture-method-a',
+  completedAtMs: COMPLETED_AT,
+  downloadBps: 512_000,
+  uploadBps: 1_024_000,
+  latencyMs: 28,
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const result = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { result, resolve }
+}
+
+function harness(options: Partial<ReportingPorts> = {}) {
+  let now = STARTED_AT
+  const authorization: ReportingAuthorization = {
+    scope: {
+      deployment: 'fixture',
+      apiTarget: 'fixture-target',
+      appId: '00000000-0000-4000-8000-000000000001',
+      subjectKind: 'guest',
+      subjectId: 'A',
+      credentialInstance: {},
+      continuity: {},
+    },
+    credentialExpiresAtMs: POLICY.expiresAtMs,
+    policy: POLICY,
+  }
+  const fact = (generation: QualifiedCompletion['generation']): QualifiedCompletion => ({
+    kind: 'qualified',
+    generation,
+    nodeId: SUMMARY.nodeId,
+    methodId: SUMMARY.methodId,
+    completedAtMs: SUMMARY.completedAtMs,
+    download: { bytes: 64_000, elapsedMs: 1_000 },
+    upload: { bytes: 128_000, elapsedMs: 1_000 },
+    latencyMs: 27.5,
+  })
+  const completion = deferred<QualifiedCompletion | { readonly kind: 'not-qualified' }>()
+  let generation: QualifiedCompletion['generation'] | undefined
+  const response = deferred<ScopedResponse>()
+  const writes: { operation: SaveOperation, body: SaveBody }[] = []
+  const reads: SaveOperation[] = []
+  const receipt = {
+    action: 'save',
+    key: ROUND_ID,
+    outcome: 'applied',
+    appliedAtMs: COMPLETED_AT,
+    result: { resultId: RESULT_ID, revision: 'fixture-result-1', retainedUntilMs: COMPLETED_AT + 86_400_000, comparisonKey: 'fixture-comparison-key' },
+  }
+  const reporter = createOriginalRoundReporting({
+    now: () => now,
+    readAuthorization: () => authorization,
+    createSecureUuidV4: () => ROUND_ID,
+    readSaveRegistration: () => REGISTRATION,
+    startMeasurement(next): MeasurementRun {
+      generation = next
+      now = COMPLETED_AT
+      return { result: completion.result, cancel() {} }
+    },
+    async save(operation, body) {
+      if (!operation.authorizeSend(authorization.scope)) {
+        throw new Error('blocked')
+      }
+      writes.push({ operation, body })
+      return response.result
+    },
+    async readSaveReceipt(operation) {
+      if (!operation.authorizeSend(authorization.scope)) {
+        throw new Error('blocked')
+      }
+      reads.push(operation)
+      return { scope: authorization.scope, status: 200, body: receipt }
+    },
+    ...options,
+  })
+  return {
+    authorization,
+    reporter,
+    writes,
+    reads,
+    response,
+    receipt,
+    complete() {
+      assert.ok(generation, 'measurement must have started')
+      completion.resolve(fact(generation))
+    },
+    notQualified() {
+      completion.resolve({ kind: 'not-qualified' })
+    },
+  }
+}
+
+test('保存正文严格只有 summary：旧 consentRevision 不再构造，也不会出站', async () => {
+  assert.equal(isSaveBody({ summary: SUMMARY }), true)
+  // 旧合同正文必须被本端拒绝：字段集合只能是 summary。
+  assert.equal(isSaveBody({ summary: SUMMARY, consentRevision: 'fixture-consent-1' }), false)
+  assert.equal(isSaveBody({ consentRevision: 'fixture-consent-1' }), false)
+  assert.equal(isSaveBody({ summary: { ...SUMMARY, extra: 1 } }), false)
+  assert.equal(isSaveBody({ summary: { ...SUMMARY, downloadBps: 0 } }), false)
+
+  const h = harness()
+  const round = h.reporter.startRound()
+  h.complete()
+  assert.deepEqual(await round.localResult, SUMMARY)
+  assert.equal(round.status().kind, 'ready')
+  const writing = round.dispatch()
+  assert.equal(h.writes.length, 1)
+  assert.deepEqual(h.writes[0]?.body, { summary: SUMMARY })
+  assert.deepEqual(Object.keys(h.writes[0]?.body ?? {}), ['summary'])
+  h.response.resolve({ scope: h.authorization.scope, status: 201, body: h.receipt })
+  await writing
+  assert.equal(round.status().kind, 'confirmed')
+})
+
+test('上报开关关闭：保存 200 且 outcome 为 disabled，展示 disabled 而非已保存', async () => {
+  const h = harness()
+  const round = h.reporter.startRound()
+  h.complete()
+  assert.deepEqual(await round.localResult, SUMMARY)
+  const writing = round.dispatch()
+  h.response.resolve({ scope: h.authorization.scope, status: 200, body: { outcome: 'disabled' } })
+  await writing
+  assert.equal(round.status().kind, 'disabled')
+  assert.equal(h.writes.length, 1)
+  // 关闭不是未确认：不查回执，也不重复发送。
+  await round.checkReceipt()
+  assert.deepEqual(h.reads, [])
+  await round.dispatch()
+  assert.equal(h.writes.length, 1)
+  // 页面查询状态时仍保持 disabled，不会退化成正常回执。
+  assert.deepEqual(round.status(), { kind: 'disabled' })
+})
+
+test('disabled 之外的非合同 200 正文仍是未知，不冒充已保存', async () => {
+  for (const body of [{ outcome: 'disabled', extra: true }, { outcome: 'ignored' }, null, 'disabled']) {
+    const h = harness()
+    const round = h.reporter.startRound()
+    h.complete()
+    await round.localResult
+    const writing = round.dispatch()
+    h.response.resolve({ scope: h.authorization.scope, status: 200, body })
+    await writing
+    assert.equal(round.status().kind, 'pending')
+  }
+})

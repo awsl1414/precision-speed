@@ -8,17 +8,11 @@ export interface ReportingScope {
   readonly continuity: object
 }
 
+// 上报按服务条款默认开启，不再有逐轮同意代次；这里只固定原轮作用域与政策时限。
 export interface ReportingAuthorization {
   readonly scope: ReportingScope
   readonly credentialExpiresAtMs: number
-  readonly consent: {
-    readonly revision: string
-    readonly noticeVersion: string
-    readonly grantedAtMs: number
-    readonly expiresAtMs: number
-  }
   readonly policy: {
-    readonly noticeVersion: string
     readonly expiresAtMs: number
     readonly maxSubmitAgeMs: number
     readonly receiptWindowMs: number
@@ -34,9 +28,43 @@ export interface Summary {
   readonly latencyMs: number
 }
 
+// Hub 新合同的保存正文只含 summary；旧 consentRevision 属未知字段，带之即 422。
 export interface SaveBody {
   readonly summary: Summary
-  readonly consentRevision: string
+}
+
+function isWireId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[^\w.-]/.test(value)
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function isTime(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/**
+ * 严格校验即将发出的保存正文：字段集合只能是 `summary`，且摘要字段完整合规。
+ * 旧版本会把 `consentRevision` 一并发出，Hub 现在按未知字段 422 拒绝，这里先拦在本端。
+ */
+export function isSaveBody(value: unknown): value is SaveBody {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  const keys = Object.keys(value)
+  if (keys.length !== 1 || keys[0] !== 'summary') {
+    return false
+  }
+  const summary = (value as { readonly summary?: unknown }).summary
+  if (typeof summary !== 'object' || summary === null || Array.isArray(summary)) {
+    return false
+  }
+  const fields = summary as Record<string, unknown>
+  return Object.keys(fields).length === 6
+    && isWireId(fields.nodeId) && isWireId(fields.methodId) && isTime(fields.completedAtMs)
+    && isPositiveInteger(fields.downloadBps) && isPositiveInteger(fields.uploadBps) && isTime(fields.latencyMs)
 }
 
 export interface SaveReceipt {
@@ -101,6 +129,7 @@ export interface ReportingPorts {
 
 export type ReportingStatus
   = | { readonly kind: 'local-only' | 'ready' | 'sending' | 'pending' | 'checking' }
+    | { readonly kind: 'disabled' }
     | { readonly kind: 'confirmed', readonly scope: ReportingScope, readonly roundId: string, readonly receipt: SaveReceipt }
 
 export interface ReportingRound {

@@ -86,7 +86,10 @@ test('404 与 503 分开：未知不降为不存在，依赖故障不提示盲�
   assert.equal(failureOf(decodeOwnResultsResponse(response(500, errorBody('internal_error')), [200])).code, 'UNAVAILABLE')
   assert.equal(failureOf(decodeOwnResultsResponse(response(409, errorBody('revision_conflict')), [200])).code, 'CONFLICT')
   assert.equal(failureOf(decodeOwnResultsResponse(response(422, errorBody('invalid_input')), [200])).code, 'INVALID')
-  assert.equal(failureOf(decodeOwnResultsResponse(response(403, errorBody('consent_required')), [200])).code, 'CONSENT_REQUIRED')
+  assert.equal(failureOf(decodeOwnResultsResponse(response(403, errorBody('leaderboard_disabled')), [200])).code, 'LEADERBOARD_DISABLED')
+  assert.equal(failureOf(decodeOwnResultsResponse(response(403, errorBody('comparison_disabled')), [200])).code, 'COMPARISON_DISABLED')
+  // 旧 consent_required 已随 Hub 合同删除；未知 403 不能当作需授权。
+  assert.equal(failureOf(decodeOwnResultsResponse(response(403, errorBody('consent_required')), [200])).code, 'PROTOCOL')
 })
 
 test('401 只在合同挑战时归为需认证；畸形 401 与缺 no-store 都算协议异常', () => {

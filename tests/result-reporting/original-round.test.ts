@@ -43,8 +43,7 @@ function harness(options: Partial<ReportingPorts> = {}) {
   let auth: ReportingAuthorization | undefined = {
     scope: { deployment: 'fixture', apiTarget: 'fixture-target', appId: fixture.apps.a.id, subjectKind: 'guest', subjectId: 'A', credentialInstance: {}, continuity: {} },
     credentialExpiresAtMs: initialMs + fixturePolicy.guestTtlMs,
-    consent: { revision: save.consentRevision, noticeVersion: fixturePolicy.noticeVersion, grantedAtMs: fixturePolicy.grantedAtMs, expiresAtMs: fixturePolicy.policyEndsAtMs },
-    policy: { noticeVersion: fixturePolicy.noticeVersion, expiresAtMs: fixturePolicy.policyEndsAtMs, maxSubmitAgeMs: fixturePolicy.maxSubmitAgeMs, receiptWindowMs: fixturePolicy.receiptTtlMs },
+    policy: { expiresAtMs: fixturePolicy.policyEndsAtMs, maxSubmitAgeMs: fixturePolicy.maxSubmitAgeMs, receiptWindowMs: fixturePolicy.receiptTtlMs },
   }
   const original = auth
   const response = deferred<ScopedResponse>()
@@ -169,7 +168,9 @@ it('S01: frozen allowlisted SaveBody, original key, one PUT even with duplicate 
   await Promise.all([round.dispatch(), round.dispatch(), round.checkReceipt()])
   assert.equal(h.writes.length, 1)
   assert.equal(h.writes[0]?.operation.roundId, roundId)
-  assert.deepEqual(h.writes[0]?.body, save)
+  // Hub 新合同只接受 {summary}；任何旧同意字段都会 422，正文必须没有它。
+  assert.deepEqual(h.writes[0]?.body, { summary: save.summary })
+  assert.deepEqual(Object.keys(h.writes[0]?.body ?? {}), ['summary'])
   assert.ok(Object.isFrozen(h.writes[0]?.body.summary))
   assert.equal(h.writes[0]?.operation.authorizeSend(h.original.scope), false)
   h.response.resolve({ scope: h.original.scope, status: 201, body: { ...h.receipt, compatible: true } })
@@ -179,24 +180,35 @@ it('S01: frozen allowlisted SaveBody, original key, one PUT even with duplicate 
   assert.equal(h.writes.length, 1)
 })
 
-it('S01: missing or late authorization, old revision, withdrawal and regrant never backfill', async () => {
-  for (const change of ['missing', 'late', 'old-revision', 'notice', 'grant-in-future', 'withdraw']) {
+it('S01: 上报开关关闭时保存回执 disabled，不当作已保存', async () => {
+  const h = harness()
+  const round = h.startRound()
+  assert.deepEqual(await round.localResult, save.summary)
+  assert.equal(round.status().kind, 'ready')
+  const writing = round.dispatch()
+  h.response.resolve({ scope: h.original.scope, status: 200, body: { outcome: 'disabled' } })
+  await writing
+  assert.equal(round.status().kind, 'disabled')
+  assert.equal(h.writes.length, 1)
+  // 关闭不是未确认：不进入 pending，也不查回执。
+  await round.checkReceipt()
+  assert.equal(h.reads.length, 0)
+  await round.dispatch()
+  assert.equal(h.writes.length, 1)
+})
+
+it('S01: missing authorization, withdrawal and regrant never backfill', async () => {
+  for (const change of ['missing', 'late', 'withdraw']) {
     const h = harness()
     if (change === 'missing' || change === 'late') {
       h.setAuthorization()
-    }
-    if (change === 'grant-in-future') {
-      h.setAuthorization({ ...h.original, consent: { ...h.original.consent, grantedAtMs: initialMs + 1 } })
     }
     const round = h.startRound()
     if (change === 'late') {
       h.setAuthorization(h.original)
     }
-    if (change === 'old-revision' || change === 'notice' || change === 'withdraw') {
-      if (change === 'withdraw') {
-        h.invalidateAuthorization()
-      }
-      h.setAuthorization({ ...h.original, consent: { ...h.original.consent, revision: change === 'notice' ? h.original.consent.revision : 'grant-2', noticeVersion: change === 'notice' ? 'new-notice' : h.original.consent.noticeVersion } })
+    if (change === 'withdraw') {
+      h.invalidateAuthorization()
     }
     assert.deepEqual(await round.localResult, save.summary, change)
     await round.dispatch()
@@ -206,14 +218,14 @@ it('S01: missing or late authorization, old revision, withdrawal and regrant nev
 })
 
 it('S01: malformed random ID, absent reporting registration and all exact expiry bounds fail closed', async () => {
-  for (const change of ['random', 'unregistered', 'registration-limit', 'start', 'consent', 'credential', 'policy', 'submit', 'receipt']) {
+  for (const change of ['random', 'unregistered', 'registration-limit', 'start', 'credential', 'policy', 'submit', 'receipt']) {
     const h = harness({
       ...(change === 'random' ? { createSecureUuidV4: () => 'broken' } : {}),
       ...(change === 'unregistered' ? { readSaveRegistration: () => undefined } : {}),
       ...(change === 'registration-limit' ? { readSaveRegistration: () => ({ ...fixturePolicy, maxUploadBps: 1 }) } : {}),
     })
     const end = save.summary.completedAtMs
-    h.setAuthorization({ ...h.original, credentialExpiresAtMs: change === 'credential' ? end : h.original.credentialExpiresAtMs, consent: { ...h.original.consent, expiresAtMs: change === 'start' ? initialMs : change === 'consent' ? end : h.original.consent.expiresAtMs }, policy: { ...h.original.policy, expiresAtMs: change === 'policy' ? end : h.original.policy.expiresAtMs } })
+    h.setAuthorization({ ...h.original, credentialExpiresAtMs: change === 'credential' ? end : h.original.credentialExpiresAtMs, policy: { ...h.original.policy, expiresAtMs: change === 'start' || change === 'policy' ? end : h.original.policy.expiresAtMs } })
     const round = h.startRound()
     assert.deepEqual(await round.localResult, save.summary, change)
     if (change === 'submit') {
@@ -295,14 +307,14 @@ it('S02: a new authorized member round uses only its own key even when the previ
   const a = h.startRound()
   await a.localResult
   const writing = a.dispatch()
-  const member = { ...h.original, scope: { ...h.original.scope, subjectKind: 'member' as const, subjectId: 'B', credentialInstance: {}, continuity: {} }, consent: { ...h.original.consent, revision: 'member-1' } }
+  const member = { ...h.original, scope: { ...h.original.scope, subjectKind: 'member' as const, subjectId: 'B', credentialInstance: {}, continuity: {} } }
   h.setAuthorization(member)
   const b = h.startRound()
   assert.deepEqual(await b.localResult, save.summary)
   const writingB = b.dispatch()
   h.response.resolve({ scope: h.original.scope, status: 201, body: h.receipt })
   await Promise.all([writing, writingB])
-  assert.deepEqual(h.writes.map(({ operation, body }) => [operation.scope.subjectId, operation.roundId, body.consentRevision]), [['A', roundId, save.consentRevision], ['B', freshKey, 'member-1']])
+  assert.deepEqual(h.writes.map(({ operation, body }) => [operation.scope.subjectId, operation.roundId, Object.keys(body)]), [['A', roundId, ['summary']], ['B', freshKey, ['summary']]])
   assert.equal(a.status().kind, 'local-only')
   assert.equal(b.status().kind, 'pending')
   h.receiptRead(200, { ...h.receipt, key: freshKey })
@@ -342,7 +354,8 @@ it('S02: withdrawal during receipt lookup fences even a successful original repl
   await writing
   const checking = round.checkReceipt()
   h.invalidateAuthorization()
-  h.setAuthorization({ ...h.original, consent: { ...h.original.consent, revision: 'new-grant' } })
+  // 撤回后重新授权只供新轮，旧轮已作废；迟到回执不能复活它。
+  h.setAuthorization({ ...h.original, credentialExpiresAtMs: h.original.credentialExpiresAtMs, policy: { ...h.original.policy } })
   read.resolve({ scope: h.original.scope, status: 200, body: h.receipt })
   await checking
   assert.equal(round.status().kind, 'local-only')

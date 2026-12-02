@@ -1,4 +1,5 @@
 import type { MeasurementGeneration, MeasurementRun, QualifiedCompletion, ReportingAuthorization, ReportingPorts, ReportingRound, ReportingScope, ReportingStatus, SaveBody, SaveOperation, SaveReceipt, ScopedResponse, Summary } from './contracts.ts'
+import { isSaveBody } from './contracts.ts'
 
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -38,7 +39,7 @@ function sameScope(a: ReportingScope, b: ReportingScope): boolean {
 }
 
 function authorizationEnd(auth: ReportingAuthorization): number {
-  return Math.min(auth.credentialExpiresAtMs, auth.consent.expiresAtMs, auth.policy.expiresAtMs)
+  return Math.min(auth.credentialExpiresAtMs, auth.policy.expiresAtMs)
 }
 
 function capture(ports: ReportingPorts, now: number): ReportingAuthorization | undefined {
@@ -46,13 +47,11 @@ function capture(ports: ReportingPorts, now: number): ReportingAuthorization | u
   if (!auth) {
     return
   }
-  const { scope, consent, policy, credentialExpiresAtMs } = auth
+  const { scope, policy, credentialExpiresAtMs } = auth
   if (!scope.deployment || !scope.apiTarget || !scope.appId || !scope.subjectId
     || (scope.subjectKind !== 'guest' && scope.subjectKind !== 'member')
     || !scope.credentialInstance || !scope.continuity
-    || !isOpaqueValue(consent.revision) || !isOpaqueValue(consent.noticeVersion) || consent.noticeVersion !== policy.noticeVersion
-    || !isTime(consent.grantedAtMs) || consent.grantedAtMs > now
-    || !isTime(credentialExpiresAtMs) || !isTime(consent.expiresAtMs) || !isTime(policy.expiresAtMs)
+    || !isTime(credentialExpiresAtMs) || !isTime(policy.expiresAtMs)
     || !isPositiveInteger(policy.maxSubmitAgeMs) || !isPositiveInteger(policy.receiptWindowMs)
     || now >= authorizationEnd(auth)) {
     return
@@ -67,7 +66,6 @@ function capture(ports: ReportingPorts, now: number): ReportingAuthorization | u
       credentialInstance: scope.credentialInstance,
       continuity: scope.continuity,
     }),
-    consent: Object.freeze({ ...consent }),
     policy: Object.freeze({ ...policy }),
     credentialExpiresAtMs,
   })
@@ -75,9 +73,7 @@ function capture(ports: ReportingPorts, now: number): ReportingAuthorization | u
 
 function sameAuthorization(a: ReportingAuthorization, b: ReportingAuthorization): boolean {
   return sameScope(a.scope, b.scope) && a.credentialExpiresAtMs === b.credentialExpiresAtMs
-    && a.consent.revision === b.consent.revision && a.consent.noticeVersion === b.consent.noticeVersion
-    && a.consent.grantedAtMs === b.consent.grantedAtMs && a.consent.expiresAtMs === b.consent.expiresAtMs
-    && a.policy.noticeVersion === b.policy.noticeVersion && a.policy.expiresAtMs === b.policy.expiresAtMs
+    && a.policy.expiresAtMs === b.policy.expiresAtMs
     && a.policy.maxSubmitAgeMs === b.policy.maxSubmitAgeMs && a.policy.receiptWindowMs === b.policy.receiptWindowMs
 }
 
@@ -116,6 +112,11 @@ function parseReceipt(body: unknown, roundId: string, now: number): SaveReceipt 
     return
   }
   return Object.freeze({ resultId, revision, retainedUntilMs, comparisonKey })
+}
+
+// Hub 在用户关闭上报时返回 `{outcome:"disabled"}`：本轮未写入，不能当作已保存。
+function parseDisabled(body: unknown): boolean {
+  return record(body) && body.outcome === 'disabled' && Object.keys(body).length === 1
 }
 
 export function createOriginalRoundReporting(ports: ReportingPorts) {
@@ -201,7 +202,8 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
       const { scope, policy } = auth
       const authEnd = authorizationEnd(auth)
       const saveBody = body
-      if ((kind === 'save' && !registered(scope, saveBody.summary)) || stillInWindow(kind) === undefined) {
+      // 发送前再核一次正文形状：旧版带 consentRevision 的正文在这里被挡下，绝不出站。
+      if ((kind === 'save' && (!isSaveBody(saveBody) || !registered(scope, saveBody.summary))) || stillInWindow(kind) === undefined) {
         abandonReporting()
         return
       }
@@ -245,6 +247,12 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
         abandonReporting()
         return
       }
+      // 开关关闭时 Hub 以 200 返回 disabled，并且本轮没有写入；这不是已保存回执，也不进入待核。
+      if (kind === 'save' && status === 200 && tryRead(() => parseDisabled(response?.body))) {
+        body = undefined
+        state = { kind: 'disabled' }
+        return
+      }
       const success = status === 200 || (kind === 'save' && status === 201)
       const receipt = success ? tryRead(() => parseReceipt(response?.body, roundId, receivedAt)) : undefined
       state = receipt ? { kind: 'confirmed', scope, roundId, receipt } : { kind: 'pending' }
@@ -260,7 +268,8 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
       if (at >= submitEnd || !registered(auth.scope, summary) || !auth) {
         return
       }
-      body = Object.freeze({ summary, consentRevision: auth.consent.revision })
+      // Hub 合同只接受 {summary}；任何旧同意字段都会按未知字段 422。
+      body = Object.freeze({ summary })
       state = { kind: 'ready' }
     }
 
@@ -305,6 +314,9 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
         }
       }
       else if (state.kind === 'sending') {
+        recheck()
+      }
+      else if (state.kind === 'disabled') {
         recheck()
       }
       return { ...state }

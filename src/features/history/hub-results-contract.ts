@@ -14,7 +14,8 @@ export type OwnResultsErrorCode
     | 'CANCELLED'
     | 'SESSION_CHANGED'
     | 'AUTH_REQUIRED'
-    | 'CONSENT_REQUIRED'
+    | 'LEADERBOARD_DISABLED'
+    | 'COMPARISON_DISABLED'
     | 'NOT_FOUND'
     | 'CONFLICT'
     | 'INVALID'
@@ -111,7 +112,7 @@ export interface OwnClaimApplied {
   readonly comparisonKey: string
 }
 
-export type OwnReceiptAction = 'save' | 'consent-grant' | 'consent-withdraw' | 'delete' | 'claim' | 'publish' | 'unpublish'
+export type OwnReceiptAction = 'save' | 'reporting' | 'delete' | 'claim' | 'publish' | 'unpublish'
 
 export interface OwnResultAppliedReceipt {
   readonly action: OwnReceiptAction
@@ -184,7 +185,7 @@ function errorEnvelope(body: unknown): body is { code: string, message: string, 
 
 const badInput = ['400/bad_request', '413/payload_too_large', '415/unsupported_media_type', '422/invalid_input']
 const dependencyFailure = ['408/request_timeout', '500/internal_error', '502/bad_gateway', '503/service_unavailable', '504/gateway_timeout']
-const conflicts = ['409/idempotency_conflict', '409/revision_conflict', '409/claim_conflict', '409/notice_changed']
+const conflicts = ['409/idempotency_conflict', '409/revision_conflict', '409/claim_conflict']
 
 export function decodeOwnResultsResponse(response: HubHttpResponse, accepted: readonly number[]): OwnResultsResult<{ readonly status: number, readonly body: unknown }> {
   const { status, body } = response
@@ -213,8 +214,11 @@ export function decodeOwnResultsResponse(response: HubHttpResponse, accepted: re
   if (badInput.includes(pair) && (body.details === null || record(body.details))) {
     return failure('INVALID', { status })
   }
-  if (pair === '403/consent_required') {
-    return failure('CONSENT_REQUIRED', { status })
+  if (pair === '403/leaderboard_disabled') {
+    return failure('LEADERBOARD_DISABLED', { status })
+  }
+  if (pair === '403/comparison_disabled') {
+    return failure('COMPARISON_DISABLED', { status })
   }
   if (conflicts.includes(pair)) {
     return failure('CONFLICT', { status })
@@ -453,8 +457,8 @@ export function readDeleteReceiptResult(value: unknown, resultId: string): { rea
 }
 
 export function isReceiptAction(value: unknown): value is OwnReceiptAction {
-  return value === 'save' || value === 'consent-grant' || value === 'consent-withdraw'
-    || value === 'delete' || value === 'claim' || value === 'publish' || value === 'unpublish'
+  return value === 'save' || value === 'reporting' || value === 'delete'
+    || value === 'claim' || value === 'publish' || value === 'unpublish'
 }
 
 export function isActionKey(value: unknown): value is string {

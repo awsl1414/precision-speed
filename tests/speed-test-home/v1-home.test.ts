@@ -469,8 +469,7 @@ function reportRig() {
   const original: ReportingAuthorization = {
     scope: { deployment: 'test', apiTarget: origin, appId: apps.a.id, subjectKind: 'guest', subjectId: 'A', credentialInstance: {}, continuity: {} },
     credentialExpiresAtMs: policy.policyEndsAtMs,
-    consent: { revision: score.save.consentRevision, noticeVersion: policy.noticeVersion, grantedAtMs: policy.grantedAtMs, expiresAtMs: policy.policyEndsAtMs },
-    policy: { noticeVersion: policy.noticeVersion, expiresAtMs: policy.policyEndsAtMs, maxSubmitAgeMs: policy.maxSubmitAgeMs, receiptWindowMs: policy.receiptTtlMs },
+    policy: { expiresAtMs: policy.policyEndsAtMs, maxSubmitAgeMs: policy.maxSubmitAgeMs, receiptWindowMs: policy.receiptTtlMs },
   }
   const writes: { id: string, body: SaveBody }[] = []
   const reads: string[] = []
@@ -582,7 +581,8 @@ test('S01/S02/F08: 首页重复开始同一轮，本机先保存，原动作一�
     uploadMbps: 1.024,
   }, legacy] })
   assert.equal(r.reporting.status(), 'sending')
-  assert.deepEqual(report.writes, [{ id: score.roundId, body: { consentRevision: score.save.consentRevision, summary: {
+  // 只发 {summary}；旧 consentRevision 已从合同删除，带之会被 Hub 以未知字段 422 拒绝。
+  assert.deepEqual(report.writes, [{ id: score.roundId, body: { summary: {
     nodeId: node.id,
     methodId: score.summary.methodId,
     completedAtMs: clockMs + 1628,

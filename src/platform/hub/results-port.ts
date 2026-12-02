@@ -21,7 +21,7 @@ export interface HubResultsRequest {
   readonly path: string
   readonly query?: readonly (readonly [string, string])[]
   readonly headers?: Readonly<Record<string, string>>
-  readonly body?: Readonly<Record<string, string | number>>
+  readonly body?: Readonly<Record<string, string | number | boolean>>
 }
 
 export interface HubResultsPort {
@@ -34,7 +34,8 @@ export interface HubResultsPort {
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const OPAQUE = /^[\w.-]{1,128}$/
-const RECEIPT_ACTION = /^(?:delete|publish|unpublish|claim)$/
+// 回执动作枚举对齐 Hub 合同：旧的 consent-grant／consent-withdraw 已删除，新增 reporting 开关动作。
+const RECEIPT_ACTION = /^(?:save|reporting|delete|publish|unpublish|claim)$/
 const PRODUCT_PREFIX = '/precision-speed'
 
 export function validResultsPrefix(prefix: unknown): prefix is string {
@@ -119,11 +120,11 @@ function encodeQuery(query: HubResultsRequest['query']): EncodedQuery | undefine
 }
 
 function validBody(body: unknown): body is HubHttpRequest['body'] {
-  return record(body) && Object.values(body).every(value => typeof value === 'string'
+  return record(body) && Object.values(body).every(value => typeof value === 'string' || typeof value === 'boolean'
     || (typeof value === 'number' && Number.isFinite(value)))
 }
 
-type RouteKind = 'list' | 'item' | 'publication-preview' | 'publication' | 'claim-previews' | 'claim' | 'receipt'
+type RouteKind = 'list' | 'item' | 'publication-preview' | 'publication' | 'claim-previews' | 'claim' | 'receipt' | 'reporting'
 
 function resultRoute(path: string, method: HubResultsRequest['method']): RouteKind | undefined {
   const segments = path.split('/')
@@ -134,6 +135,9 @@ function resultRoute(path: string, method: HubResultsRequest['method']): RouteKi
   const tail = segments.slice(3)
   if (tail.length === 0) {
     return method === 'GET' ? 'list' : undefined
+  }
+  if (tail[0] === 'reporting') {
+    return tail.length === 1 && (method === 'GET' || method === 'PUT') ? 'reporting' : undefined
   }
   if (tail[0] === 'receipts') {
     return method === 'GET' && tail.length === 3 && RECEIPT_ACTION.test(tail[1]!) && OPAQUE.test(tail[2]!)

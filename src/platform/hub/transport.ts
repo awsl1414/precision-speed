@@ -7,7 +7,7 @@ export interface HubHttpRequest {
   readonly url: string
   readonly method: 'POST' | 'GET' | 'PUT' | 'DELETE'
   readonly headers: Readonly<Record<string, string>>
-  readonly body?: Readonly<Record<string, string | number>>
+  readonly body?: Readonly<Record<string, string | number | boolean>>
   readonly cache: 'no-store'
   readonly redirect: 'error'
   readonly retries: 0
