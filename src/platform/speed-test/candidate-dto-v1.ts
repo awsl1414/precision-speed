@@ -62,13 +62,6 @@ function endpoint(url: unknown, scheme: Scheme): CandidateEndpoint | undefined {
   return { url, hostname, explicitPort, effectivePort: explicitPort ?? 443 }
 }
 
-export function readHttpsOrigin(value: unknown): string | undefined {
-  const parsed = endpoint(value, 'https')
-  if (parsed && /^https:\/\/[^/]+\/?$/i.exec(parsed.url)?.[0] === parsed.url) {
-    return parsed.url.replace(/\/$/, '')
-  }
-}
-
 function budget(value: unknown): CandidateBudget | undefined {
   if (!record(value)) {
     return

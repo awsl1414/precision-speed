@@ -7,8 +7,8 @@ import type { CandidateResponse } from './candidate-source-v1.ts'
 import { createOriginalRoundReporting } from '../../features/result-reporting/original-round.ts'
 import { createV1RoundSession } from '../../features/speed-test/home/v1-round.ts'
 import { createV1HomeView } from '../../features/speed-test/home/v1-view.ts'
+import { readHttpsOrigin } from '../hub/origin.ts'
 import { isHubAppKey } from './anonymous-hub.ts'
-import { readHttpsOrigin } from './candidate-dto-v1.ts'
 import { createCandidateSourceV1 } from './candidate-source-v1.ts'
 
 export type AnonymousCandidatePort = AnonymousHubGet<CandidateResponse>
@@ -20,7 +20,6 @@ interface QualifiedPorts {
 }
 
 interface TrustedReporting extends Omit<ReportingPorts, 'startMeasurement'> {
-  readonly appKey: string
   readonly appId: string
   readonly deployment: string
   readonly resolveApprovedMethod: (scope: ReportingScope, completion: V1Completion) => string | undefined
@@ -41,7 +40,9 @@ interface HomeInputs {
 export function composeV1SpeedTest(input: HomeInputs) {
   const { trusted, appKey } = input
   const origin = readHttpsOrigin(input.origin)
-  const readCandidates = origin && isHubAppKey(appKey) && trusted
+  // 可信端口由运行时在门控通过后一次性注入；候选源只在这里按解析结果拼地址，
+  // 不再自检门控。可信候选源是上报端口的唯一来源。
+  const readCandidates = trusted && origin && isHubAppKey(appKey)
     ? createCandidateSourceV1({
         clock: trusted.clock,
         appKey,
@@ -72,7 +73,7 @@ export function composeV1SpeedTest(input: HomeInputs) {
       }),
     }),
   })
-  const port = readCandidates && input.reporting?.appKey === appKey ? input.reporting : undefined
+  const port = readCandidates ? input.reporting : undefined
   let invalidate: (() => void) | undefined
   let started: ReturnType<typeof session.startRound>
   let currentReport: ReportingRound | undefined

@@ -1,14 +1,15 @@
 import type { RankingTrustedPorts } from './hub-trusted.ts'
 import { createHubCommunityIdentity } from '../../features/identity/hub-identity.ts'
+import { hubTrustedEnabled } from './hub-env.ts'
 import { createHubTrustedAssembly } from './hub-trusted.ts'
 
-// 唯一受信装配入口。环境门控关闭、配置不全或缺端口时为 undefined，
-// 页面据此保持原闭锁行为：远端不可用、零请求、零登录。
-// 宿主测试直接以纯 Node 加载本模块，没有 `import.meta.env`，因此先探测再读。
+// 唯一受信装配入口。门控关闭时为 undefined，页面据此保持原闭锁行为：远端不可用、零请求、零登录。
+// 门控打开而配置不合格时，`createHubTrustedAssembly` 直接抛错，构建不会带错启动。
+// 宿主测试直接以纯 Node 加载本模块，没有 `import.meta.env`，因此先探测再读其余配置。
 const assembly = typeof import.meta.env === 'undefined'
   ? undefined
   : createHubTrustedAssembly({
-      trusted: import.meta.env.VITE_PRECISION_SPEED_HUB_TRUSTED,
+      trusted: hubTrustedEnabled,
       origin: import.meta.env.VITE_PRECISION_SPEED_HUB_ORIGIN,
       app: import.meta.env.VITE_PRECISION_SPEED_HUB_APP,
       environment: import.meta.env.VITE_PRECISION_SPEED_HUB_ENVIRONMENT,

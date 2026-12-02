@@ -1,4 +1,5 @@
 import type { SpeedTestChannel } from '../../features/speed-test/index.ts'
+import { readHttpsOrigin } from '../hub/origin.ts'
 import { asCarrier, asProvince } from './network-metadata.ts'
 
 export const LIGHT_RESPONSE_LIMIT_BYTES = 4 * 1024
@@ -88,25 +89,10 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-export function isWechatHttpsOrigin(value: unknown): value is string {
-  if (typeof value !== 'string') {
-    return false
-  }
-  const match = /^https:\/\/([a-z0-9.-]+)(?::([1-9]\d{0,4}))?$/.exec(value)
-  if (!match || match[0] !== value) {
-    return false
-  }
-  const [, host, port] = match
-  return host.length <= 253
-    && /\.[a-z][a-z0-9-]*$/.test(host)
-    && host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-    && (port === undefined || (port !== '443' && Number(port) <= 65535))
-}
-
 export function isApprovedOrigin(origin: unknown, requestOrigins: unknown): origin is string {
-  return isWechatHttpsOrigin(origin)
+  return readHttpsOrigin(origin) !== undefined
     && Array.isArray(requestOrigins)
-    && requestOrigins.every(isWechatHttpsOrigin)
+    && requestOrigins.every(item => readHttpsOrigin(item) !== undefined)
     && requestOrigins.includes(origin)
 }
 

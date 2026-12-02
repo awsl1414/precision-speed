@@ -89,7 +89,7 @@ function random(length: number) {
 
 function config(patch: Record<string, unknown> = {}) {
   return {
-    trusted: '1',
+    trusted: true,
     origin: ORIGIN,
     app: APP,
     environment: ENVIRONMENT,
@@ -117,20 +117,29 @@ async function signIn(fake: ReturnType<typeof fakeRequest>, login: ReturnType<ty
   return pending.result
 }
 
-test('门控关闭、配置不全或应用 UUID 非法时不装配且零副作用', () => {
-  for (const invalid of [
-    config({ trusted: undefined }),
-    config({ trusted: '0' }),
-    config({ trusted: 'true' }),
-    config({ origin: undefined }),
-    config({ app: undefined }),
-    config({ environment: undefined }),
-    config({ environment: ' ' }),
-    config({ appId: undefined }),
-    config({ appId: 'not-a-uuid' }),
-    { trusted: '1', origin: 'https://hub.example.invalid/path', app: APP, environment: ENVIRONMENT, appId: APP_ID },
-  ]) {
-    assert.equal(createHubTrustedAssembly(invalid as never, { request: fakeRequest().request }), undefined)
+test('门控关闭是不装配也不报错的正常态', () => {
+  const fake = fakeRequest()
+  assert.equal(createHubTrustedAssembly(config({ trusted: false }), { request: fake.request }), undefined)
+  assert.equal(fake.calls.length, 0)
+})
+
+test('门控打开而配置不合格时立刻抛错，不退化成闭锁', () => {
+  for (const [patch, key] of [
+    [{ origin: undefined }, 'VITE_PRECISION_SPEED_HUB_ORIGIN'],
+    [{ origin: 'http://hub.example.invalid' }, 'VITE_PRECISION_SPEED_HUB_ORIGIN'],
+    [{ origin: 'https://hub.example.invalid/path' }, 'VITE_PRECISION_SPEED_HUB_ORIGIN'],
+    [{ app: undefined }, 'VITE_PRECISION_SPEED_HUB_APP'],
+    [{ app: 'Not_An_App' }, 'VITE_PRECISION_SPEED_HUB_APP'],
+    [{ environment: undefined }, 'VITE_PRECISION_SPEED_HUB_ENVIRONMENT'],
+    [{ environment: ' ' }, 'VITE_PRECISION_SPEED_HUB_ENVIRONMENT'],
+    [{ appId: undefined }, 'VITE_PRECISION_SPEED_HUB_APP_ID'],
+    [{ appId: 'not-a-uuid' }, 'VITE_PRECISION_SPEED_HUB_APP_ID'],
+    [{ maxClockSkewMs: '70000' }, 'VITE_PRECISION_SPEED_HUB_CLOCK_SKEW_MS'],
+    [{ maxClockSkewMs: 'soon' }, 'VITE_PRECISION_SPEED_HUB_CLOCK_SKEW_MS'],
+  ] as const) {
+    const fake = fakeRequest()
+    assert.throws(() => createHubTrustedAssembly(config(patch) as never, { request: fake.request }), new RegExp(key))
+    assert.equal(fake.calls.length, 0)
   }
 })
 
