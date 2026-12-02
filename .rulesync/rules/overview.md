@@ -70,6 +70,12 @@ Precision Speed 是使用 weapp-vite、wevu 和 Vue SFC 的微信网络测速小
 - 微信运行时不得假定存在 `queueMicrotask`。即使某个 DevTools 版本探测为可用，也必须使用显式兼容层，或确认项目已经启用对应的 weapp-vite runtime global 注入。
 - 项目 ESLint 配置应接入 `@weapp-vite/eslint` 的 `miniProgramRuntimeRecommended` 或 `createMiniProgramRuntimeConfig()`，只检查会进入小程序运行时的 `src` 代码；config、构建脚本、测试、Web-only、WXS 和生成产物不纳入该规则。
 
+## 测试运行器
+
+- 单元测试统一使用 Node 内置的 `node:test`（`import { test } from 'node:test'`），用 `node --test tests/` 运行。仓库没有安装 `vitest`，改成 `import { it } from 'vitest'` 会让该文件 `ERR_MODULE_NOT_FOUND`，整组用例静默消失而 `pnpm typecheck` 仍通过。
+- 自动修复和代码改写工具可能把 `node:test` 换成 `vitest`，评审时核对测试文件的 import 来源，不只看 typecheck 与 build 是否通过。判断用例数是否减少，用 `node --test tests/` 的 `ℹ tests` 总数对比。
+- 编译真实产物的测试（`tests/**/rendered-*.test.ts`）必须用 `tests/support/clean-env.ts` 的 `withoutPrecisionEnv()` 包裹编译，不要依赖「环境里没有 `VITE_PRECISION_*`」。本机 `.env.local` 会被 Vite 编译自动加载，闭锁场景会变成联调场景；这些键不在 `process.env` 里，扫描进程环境无效。
+
 ## Local Docs First
 
 - After dependencies are installed, prefer reading local package docs under `node_modules/weapp-vite/dist/docs/` first.
