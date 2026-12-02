@@ -129,10 +129,8 @@ test('固定微信详情在旧自查变量有效时仍闭锁，局域网和测�
   let details: NetworkDetails | undefined
   t.after(host.network.subscribeDetails(snapshot => details = snapshot))
   await setImmediate()
-  assert.equal(details?.publicIp.status, 'disabled')
-  await host.network.refreshPublicIp()
+  assert.equal(details?.publicIp.status, 'disabled', '旧自查变量不能启用默认公网查询')
   const round = host.home.start()
-  await host.network.refreshPublicIp()
   await round
   host.network.refresh()
   await setImmediate()

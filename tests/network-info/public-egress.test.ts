@@ -133,7 +133,7 @@ test('接收边界含 4 KiB，不含截止时刻；超时和显式取消仅释�
   assert.equal(pendingTimers(), 0)
 })
 
-test('详情仅主动请求，起测、切网和离页封存地址，只有当前值可复制', async () => {
+test('详情自动请求，起测、切网和离页封存地址，只有当前值可复制', async () => {
   const { config, source, egressCalls } = fixture()
   let onChange: ((type: 'wifi' | 'offline') => void) | undefined
   const copied: string[] = []
@@ -167,47 +167,51 @@ test('详情仅主动请求，起测、切网和离页封存地址，只有当�
   })
   const close = listen()
   await setImmediate()
-  network.refresh()
-  await setImmediate()
-  assert.equal(egressCalls.length, 0)
-  const first = network.refreshPublicIp()
+  assert.equal(egressCalls.length, 1, '进入详情后无需点按即自动查询')
+  assert.equal(details?.publicIp.status, 'loading')
+
   const round = home.start()
   assert.equal(details?.publicIp.status, 'paused')
-  await network.refreshPublicIp()
-  assert.equal(egressCalls.length, 1)
   assert.equal(egressCalls[0].cancels, 1)
   egressCalls[0].resolve(response())
-  await first
-  assert.equal(await network.copyAddress('publicIp'), 'unavailable')
-  await round
-  assert.equal(details?.publicIp.status, 'ready')
-  const second = network.refreshPublicIp()
-  onChange?.('offline')
-  assert.equal(egressCalls[1].cancels, 1)
-  egressCalls[1].resolve(response())
-  await second
-  assert.equal(details?.publicIp.status, 'offline')
-  await network.refreshPublicIp()
-  assert.equal(egressCalls.length, 2)
-  onChange?.('wifi')
-  const third = network.refreshPublicIp()
-  close()
-  assert.equal(egressCalls[2].cancels, 1)
-  egressCalls[2].resolve(response())
-  await third
-  const closeAgain = listen()
   await setImmediate()
-  assert.equal(details?.publicIp.status, 'ready')
-  assert.equal(egressCalls.length, 3)
-  const current = network.refreshPublicIp()
-  egressCalls[3].resolve(response())
-  await current
+  assert.equal(await network.copyAddress('publicIp'), 'unavailable', '测速期间地址不可复制')
+
+  await round
+  assert.equal(details?.publicIp.status, 'loading', '测速结束后自动恢复查询，无需人工入口')
+  assert.equal(egressCalls.length, 2)
+  egressCalls[1].resolve(response())
+  await setImmediate()
   assert.deepEqual(details?.publicIp, { status: 'available', value: ipAddress })
-  assert.deepEqual(details?.summary.publicIp, { status: 'unavailable' })
+
+  onChange?.('offline')
+  assert.equal(details?.publicIp.status, 'offline')
+  assert.equal(await network.copyAddress('publicIp'), 'unavailable')
+  onChange?.('wifi')
+  assert.equal(details?.publicIp.status, 'loading', '重新联网后自动重新查询')
+  assert.equal(egressCalls.length, 3)
+  egressCalls[2].resolve(response())
+  await setImmediate()
+  assert.deepEqual(details?.publicIp, { status: 'available', value: ipAddress })
+  assert.deepEqual(details?.summary.publicIp, { status: 'unavailable' }, '首页摘要不借用详情自查结果')
   assert.equal(await network.copyAddress('publicIp'), 'copied')
   assert.deepEqual(copied, [ipAddress])
-  onChange?.('wifi')
+
+  network.refresh()
+  await setImmediate()
+  assert.equal(egressCalls.length, 4, '刷新设备字段同时重新查询该字段')
+  close()
+  assert.equal(egressCalls[3].cancels, 1)
+  egressCalls[3].resolve(response())
+  await setImmediate()
   assert.equal(await network.copyAddress('publicIp'), 'unavailable')
+
+  const closeAgain = listen()
+  await setImmediate()
+  assert.equal(egressCalls.length, 5, '重新进入详情重新查询')
+  egressCalls[4].resolve(response())
+  await setImmediate()
+  assert.deepEqual(details?.publicIp, { status: 'available', value: ipAddress })
   closeAgain()
   unsubscribe()
 })

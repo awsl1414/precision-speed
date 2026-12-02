@@ -25,10 +25,12 @@ export interface NetworkDetails {
   readonly localIp: NetworkField<string>
 }
 
+// 公网出口地址默认展示（D-07）：条件满足时进入 pending 并立即自动发起查询，
+// 没有「等用户点按」的停留态。pending 只在一个同步回合内存在，页面按「获取中」呈现。
 export type PublicIpField
   = | { readonly status: 'disabled' }
     | NetworkField<string>
-    | { readonly status: 'checking' | 'ready' | 'offline' | 'paused' }
+    | { readonly status: 'checking' | 'pending' | 'offline' | 'paused' }
 
 export type IpField = 'publicIp' | 'localIp'
 export type CopyIpResult = 'copied' | 'failed' | 'unavailable' | 'stale'
@@ -94,6 +96,9 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
         listener(next)
       }
     }
+    // 所有进入 pending 的路径都从 publish 收口，查询在此统一自动发起。
+    // 查询自身 publish 的是 loading/结果态，不会再次进入这里。
+    beginPublicIpLookup()
   }
 
   function canApply(fieldRevision: number) {
@@ -115,7 +120,7 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
       return initialNetworkDetails.publicIp
     }
     const offline = connection.status === 'available' && connection.value === 'offline'
-    const status = speedTestActive ? 'paused' : offline ? 'offline' : connection.status === 'loading' ? 'checking' : 'ready'
+    const status = speedTestActive ? 'paused' : offline ? 'offline' : connection.status === 'loading' ? 'checking' : 'pending'
     return { status }
   }
 
@@ -233,10 +238,16 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
     }
   }
 
-  async function refreshPublicIp(): Promise<void> {
+  function beginPublicIpLookup(): void {
+    if (!publicIpSource || !detailListeners.size || details.publicIp.status !== 'pending') {
+      return
+    }
+    void lookupPublicIp()
+  }
+
+  async function lookupPublicIp(): Promise<void> {
     const source = publicIpSource
-    const { status } = details.publicIp
-    if (!source || !detailListeners.size || (status !== 'ready' && status !== 'available' && status !== 'unavailable')) {
+    if (!source) {
       return
     }
     const lookupRevision = ++publicIpRevision
@@ -286,7 +297,6 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
 
   return {
     refresh: () => refresh(),
-    refreshPublicIp,
     configurePublicIpReader,
     setSpeedTestActive,
     subscribeSummary: (listener: (summary: NetworkSummary) => void) =>

@@ -331,7 +331,7 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
   }
 }
 
-test('实际编译详情页保留告知和手动入口，旧供应商配置不能启用网络请求', async (t) => {
+test('实际编译详情页保留常驻告知且不挂手动查询入口，旧供应商配置不能启用网络请求', async (t) => {
   const legacyDetails = JSON.stringify({
     enabled: true,
     version: 1,
@@ -345,21 +345,17 @@ test('实际编译详情页保留告知和手动入口，旧供应商配置不�
   })
   const directory = await buildHome(t, true, false, legacyDetails)
   const markup = readFileSync(join(directory, `${detailsPath}.wxml`), 'utf8')
-  assert.match(markup, /点按查询后，Precision Speed 的 Hub 服务将看到本次连接的公网出口 IP/)
-  const query = markup.match(/<button[^>]*class="network-info__button network-info__query\b[^"]*"[^>]*>/)?.[0]
-  assert.ok(query)
-  const action = query.match(/disabled="\{\{(\w+)\.disabled\}\}"/)?.[1]
-  const handler = query.match(/data-wi-tap="([^"]+)"/)?.[1]
-  assert.ok(action && handler)
+  // D-07 裁定公网出口默认展示，因此告知句不再以「点按查询」为前提，且页面没有查询按钮。
+  assert.match(markup, /进入本页会自动获取本次连接的公网出口 IP/)
+  assert.match(markup, /仅在本页显示/)
+  assert.doesNotMatch(markup, /network-info__query/)
+  assert.doesNotMatch(markup, /点按查询/)
   const home = await renderHome(t, directory, '4g')
   const detail = await home.openDetails()
-  assert.strictEqual(detail.data[action].disabled, true)
-  assert.strictEqual(detail.data[action].label, '查询公网出口 IP')
+  await setImmediate()
   assert.ok(Object.values(detail.data).some(value => Array.isArray(value)
     && value.some(field => field.key === 'publicIp' && field.text === '暂不可用' && !field.canCopy)
     && value.some(field => field.key === 'localIp' && field.text === '192.168.1.4' && field.canCopy)))
-  detail.__weapp_vite_inline({ type: 'tap', currentTarget: { dataset: { wd: 1, wi: handler } } })
-  await setImmediate()
   assert.equal(home.requestAttempts, 0)
   assert.equal(home.loginAttempts, 0)
 })

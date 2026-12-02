@@ -89,6 +89,6 @@
 
 ## 范围外的同步项
 
-- 客户端配套规格已同步：[网络详情](../add-mini-program-experience/specs/network-information/spec.md#requirement-按需查询本次连接的公网出口)保留独立自查，归属只在 Hub 推荐时使用；[历史](../add-mini-program-experience/specs/speed-test-history/spec.md)、[排行](../add-mini-program-experience/specs/speed-test-ranking/spec.md)及[成绩接入](../add-mini-program-experience/cloud-delivery.md#成绩接入及排行计算)限定为既有口径，Hub 当次结果不进入历史、成绩报告、排行或附件。批准新成绩口径后另立功能规格。
+- 客户端配套规格已同步：[网络详情](../add-mini-program-experience/specs/network-information/spec.md#requirement-默认展示本次连接的公网出口)保留独立自查（D-07 后进入详情即自动展示，无手动查询入口），归属只在 Hub 推荐时使用；[历史](../add-mini-program-experience/specs/speed-test-history/spec.md)、[排行](../add-mini-program-experience/specs/speed-test-ranking/spec.md)及[成绩接入](../add-mini-program-experience/cloud-delivery.md#成绩接入及排行计算)限定为既有口径，Hub 当次结果不进入历史、成绩报告、排行或附件。批准新成绩口径后另立功能规格。
 - 客户端仍待协调者复核 `openspec/changes/add-mini-program-experience/design.md` 的 Context、「本机记录和公开记录分别管理」及 Migration Plan 中未限定来源的「成功成绩」，以及同变更 `specs/mini-program-shell/spec.md` 的说明页问答「怎么回看或公开自己的成绩」中「成功成绩自动保存到本机历史」。两处均应区分既有可保存成绩与 Hub 当次结果。`specs/network-community/spec.md` 的附件选择已限定为已登记的本机成功记录，无需改变附件行为。
 - 客户端 `docs/product/precision-speed.md` 的测速流程、结果、历史边界、说明页问答及当前网络段尾，与 `README.md` 的产品状态在对应交付阶段另行同步。Hub `design.md` 的文件传输与默认预算、`dispatch-plan.md` 的 C1/V1 协议表与文件 API 类别/构建命令由协调者同步；Hub 候选 API、错误码和节点准入不需要扩展字段。
