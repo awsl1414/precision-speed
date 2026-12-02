@@ -39,6 +39,15 @@ export interface HubResultsPort {
    */
   readonly credentialExpiresAtMs?: () => number | undefined
   readonly requestOnce: (session: HubSessionSnapshot, request: HubResultsRequest) => HubTask<HubHttpResponse>
+  /**
+   * 游客档位的成绩出站：只在当前快照确实是 `guest` 时放行，按同一套路径/查询/头策略校验，
+   * 并在最终出站时绑定 `Authorization: PrecisionGuest <token>`。
+   *
+   * 令牌是调用方持有的上报专用凭证，不是会话身份：这里不读写会话凭据，也不因 401 关闭成员会话。
+   * 401 原样交回调用方处理（重签一次），因为游客令牌失效不等于会话失效。
+   * 缺该能力时游客路径整体闭锁，调用方必须保持只本机保存。
+   */
+  readonly requestAsGuest?: (token: string, request: HubResultsRequest) => HubTask<HubHttpResponse>
 }
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -156,6 +165,12 @@ function validSaveBody(body: unknown): body is Readonly<Record<string, HubResult
 
 type RouteKind = 'list' | 'item' | 'save' | 'publication-preview' | 'publication' | 'claim-previews' | 'claim' | 'receipt'
 
+// 契约 1.3：成绩路由分两档认证。`A/G` 档同时接受 `Authorization: Bearer` 与
+// `Authorization: PrecisionGuest`；`A` 档（公开预览、发布/撤回、认领预览与认领）只接受成员会话。
+// 客户端只把游客令牌用在测速上报这两条路上（保存与查询原 save 回执），
+// 所以这里按最小权限只放行 save / receipt，不放开列表、详情、删除等 A/G 读删路由。
+const GUEST_ROUTES: ReadonlySet<RouteKind> = new Set<RouteKind>(['save', 'receipt'])
+
 function resultRoute(path: string, method: HubResultsRequest['method']): RouteKind | undefined {
   const segments = path.split('/')
   // ['', 'me', 'results', ...]
@@ -202,6 +217,9 @@ function resultRoute(path: string, method: HubResultsRequest['method']): RouteKi
 /**
  * 校验并构造一次本人成绩请求。返回 undefined 表示该请求不属于已声明作用域，
  * 调用方必须把它当作不可用，而不是退成游客或其他出口。
+ *
+ * `kind` 是本次出站使用的认证档位，不是当前会话状态：`member` 走成员范围策略，
+ * `guest` 只放行 `A/G` 档路由。两者都不在这里加认证头——头由调用方在最终出站时绑定。
  */
 export function scopedResultsRequest(
   base: string,
@@ -212,7 +230,7 @@ export function scopedResultsRequest(
 ): HubHttpRequest | undefined {
   const { method, path, headers, body } = request
   const root = `${base}${prefix}`
-  if (kind !== 'member' || typeof path !== 'string' || !path.startsWith(`${root}/`)
+  if (typeof path !== 'string' || !path.startsWith(`${root}/`)
     || (method !== 'GET' && method !== 'POST' && method !== 'PUT' && method !== 'DELETE')) {
     return
   }
@@ -224,6 +242,9 @@ export function scopedResultsRequest(
   const route = resultRoute(relative, method)
   // 成绩路由统一位于应用根的 /precision-speed 下；绑定前缀与实际路径必须一致。
   if (!route || prefix !== PRODUCT_PREFIX) {
+    return
+  }
+  if (kind === 'guest' && !GUEST_ROUTES.has(route)) {
     return
   }
 
@@ -305,14 +326,17 @@ export function scopedResultsRequest(
     return
   }
 
-  const permitted = binding.access(Object.freeze({
-    method,
-    path: relative,
-    query: query.query,
-    ...(json && { body: json }),
-  }))
-  if (permitted !== 'member') {
-    return
+  // 绑定只描述成员范围策略；游客档位按上表的认证分档判定，不借用成员策略。
+  if (kind === 'member') {
+    const permitted = binding.access(Object.freeze({
+      method,
+      path: relative,
+      query: query.query,
+      ...(json && { body: json }),
+    }))
+    if (permitted !== 'member') {
+      return
+    }
   }
 
   return Object.freeze({

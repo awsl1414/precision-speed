@@ -1,15 +1,22 @@
 import type { OwnResultsScope, OwnResultsSessionPort } from '../../features/history/hub-results-client.ts'
 import type { ReportingAuthorization, ReportingScope, SaveBody, SaveOperation, ScopedResponse } from '../../features/result-reporting/contracts.ts'
 import type { V1Completion } from '../../features/speed-test/home/v1-round.ts'
+import type { GuestCredentialTransport } from '../hub/guest-credential.ts'
 import type { HubResultsPort, HubResultsRequest } from '../hub/results-port.ts'
 import type { TrustedReporting } from '../speed-test/reporting.ts'
 import { isSaveBody } from '../../features/result-reporting/contracts.ts'
+import { issueGuestCredential } from '../hub/guest-credential.ts'
 import { REPORTING_READING_LIMITS } from '../speed-test/reporting.ts'
 
-// 成绩出口与历史页共用同一条本人成绩出口和唯一 Bearer；这里只按 Hub 合同拼路径、复核作用域，
+// 成绩出口与历史页共用同一条本人成绩出口；这里只按 Hub 合同拼路径、复核作用域，
 // 不解码业务回执——回执判定仍留在 `features/result-reporting`。
 const PRODUCT_PREFIX = '/precision-speed'
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+// 游客轮的匿名归属桶：Hub 不接收这个值，它只在本端把游客轮与成员轮分开。
+// 真正的匿名归属由 `PrecisionGuest` 令牌在 Hub 侧解析，本端不猜游客主体。
+const GUEST_SUBJECT = 'guest'
+// 429 未给出 `Retry-After` 时的退避长度：本轮不上报，退避到期后再签发。
+const GUEST_RETRY_FALLBACK_MS = 60_000
 
 export interface WechatReportingSources {
   /** 与历史页共用的本人成绩会话；`credentialInstance` / `continuity` 由它维护。 */
@@ -31,6 +38,25 @@ export interface WechatReportingSources {
   readonly now?: () => number
   /** 宿主安全随机源；缺省用 `wx.getRandomValues`。池空时端口显式返回 undefined。 */
   readonly random?: (length: number) => Promise<Uint8Array>
+  /**
+   * 游客成绩出口。Hub 的成绩路由有 `A/G` 档：除成员 `Bearer` 外还接受
+   * `Authorization: PrecisionGuest <token>`，所以匿名用户也有一条上报路径。
+   *
+   * 游客凭证是**上报专用的匿名归属桶**，不是「当前用户是游客」的身份断言：
+   * 它不改变会话内核对身份的认定，社区发帖、举报、维护仍然只接受成员会话。
+   * 缺该来源时游客路径整体闭锁，只本机保存。
+   */
+  readonly guest?: {
+    /** 匿名签发传输：无正文、无账号头，与受信装配共用同一个宿主出口。 */
+    readonly issue: GuestCredentialTransport
+    /**
+     * 组合方对「本轮没有成员会话，也按游客上报」的显式本地决定。
+     * 端口自己不会把 `unavailable` 当成游客；只有组合方在这里给出决定且内核接受时，
+     * 快照才变成 `guest`，随后的轮次按游客上报。这与内核约定一致：
+     * 只有组合方获得独立、明确的本地无会话决策，才确认游客。
+     */
+    readonly confirmGuestRound?: () => boolean
+  }
 }
 
 function tryRead<T>(read: () => T): T | undefined {
@@ -56,6 +82,14 @@ function sameIdentity(scope: ReportingScope, session: OwnResultsScope, sources: 
     && scope.subjectId === session.subjectId
     && scope.credentialInstance === session.credentialInstance
     && scope.continuity === session.continuity
+}
+
+function sameGuestIdentity(scope: ReportingScope, epoch: GuestEpoch, sources: WechatReportingSources): boolean {
+  return scope.deployment === sources.deployment && scope.apiTarget === sources.apiTarget
+    && scope.appId === sources.appId && scope.subjectKind === 'guest'
+    && scope.subjectId === GUEST_SUBJECT
+    && scope.credentialInstance === epoch.credentialInstance
+    && scope.continuity === epoch.continuity
 }
 
 function formatUuidV4(bytes: Uint8Array): string {
@@ -126,6 +160,17 @@ function createUuidPool(random: (length: number) => Promise<Uint8Array>) {
 }
 
 /**
+ * 游客授权纪元：一轮游客成绩的授权快照。`credentialInstance` / `continuity` 在纪元内保持不变，
+ * 401 重签只换令牌，不换纪元——否则已经在途的轮次会因为「授权变了」丢掉刚成功的回执。
+ * 这不是身份，只是上报端口内的匿名归属桶；成员身份仍只来自会话内核。
+ */
+interface GuestEpoch {
+  readonly credentialInstance: object
+  readonly continuity: object
+  readonly expiresAtMs: number
+}
+
+/**
  * 把 Hub 结果出口装成首页要求的可信上报端口。
  *
  * 出站顺序按 `features/result-reporting/README.md`：先让成绩核心按实际选中的精确作用域调用
@@ -150,12 +195,140 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
       : undefined
   }
 
+  // 游客凭证只缓存在本端口实例里：不落盘、不进会话内核。它是上报专用的出站凭证，
+  // 不是身份——离开本页或重启就从本机消失，下一次需要时重新签发。
+  let guestEpoch: GuestEpoch | undefined
+  let guestToken: string | undefined
+  /** 签发端点未交付（404/501）：本实例不再尝试，游客只本机保存。 */
+  let guestBlocked = false
+  /** 429 退避截止；到期前不签发、不上报。 */
+  let guestRetryAtMs = 0
+  let guestIssuing: Promise<boolean> | undefined
+  /** 游客纪元的对应代次；换代后旧凭证不再对应当前匿名桶。 */
+  let guestGeneration: number | undefined
+
+  function readGuestSnapshot() {
+    const snapshot = tryRead(() => results.current())
+    return snapshot?.kind === 'guest' ? snapshot : undefined
+  }
+
+  function readGuestEpoch(): GuestEpoch | undefined {
+    const at = tryRead(now)
+    if (!isTime(at) || !guestEpoch) {
+      return
+    }
+    if (at >= guestEpoch.expiresAtMs) {
+      // 授权窗已过：丢弃旧纪元，下一次需要时重新签发。已在途的轮次本就应作废。
+      guestEpoch = undefined
+      guestToken = undefined
+      return
+    }
+    return guestEpoch
+  }
+
+  /**
+   * 签发一次并缓存；并发调用共用同一次签发。已持有纪元时只换令牌，保留授权窗与引用标记，
+   * 所以 401 重签不会让在途轮次的授权快照失效。
+   */
+  function issueGuestToken(): Promise<boolean> {
+    if (guestIssuing) {
+      return guestIssuing
+    }
+    const guest = sources.guest
+    const at = tryRead(now)
+    if (!guest || guestBlocked || !isTime(at) || at < guestRetryAtMs || !readGuestSnapshot()) {
+      return Promise.resolve(false)
+    }
+    const task = issueGuestCredential(guest.issue, sources.resultsBase, at)
+    guestIssuing = task.result.then((outcome) => {
+      if (outcome.kind === 'issued') {
+        guestEpoch ??= Object.freeze({
+          credentialInstance: Object.freeze({}),
+          continuity: Object.freeze({}),
+          expiresAtMs: outcome.credential.expiresAtMs,
+        })
+        guestToken = outcome.credential.guestToken
+        return true
+      }
+      if (outcome.kind === 'absent' || outcome.kind === 'not-implemented') {
+        // 路由不存在：能力未交付，降级本机只存，不重试。
+        guestBlocked = true
+      }
+      else if (outcome.kind === 'rate-limited') {
+        const retryAt = tryRead(now)
+        const delay = typeof outcome.retryAfterSeconds === 'number'
+          ? outcome.retryAfterSeconds * 1_000
+          : GUEST_RETRY_FALLBACK_MS
+        guestRetryAtMs = isTime(retryAt) ? retryAt + delay : guestRetryAtMs
+      }
+      return false
+    }).catch(() => {
+      // 签发链上的任何异常都只意味着「本轮没有凭证」，不得变成未处理的 rejection。
+      return false
+    }).finally(() => {
+      guestIssuing = undefined
+    })
+    return guestIssuing
+  }
+
+  /**
+   * 游客授权：只在内核快照确实是 `guest` 且本端口已经持有未过期的游客凭证时给出。
+   * 没有凭证时这里只触发一次异步签发，本轮按「本机只存」处理——首轮可能不上报，
+   * 但从下一轮起凭证已缓存，同一天内不再重签。
+   */
+  function readGuestAuthorization(): ReportingAuthorization | undefined {
+    const snapshot = readGuestSnapshot()
+    if (!snapshot) {
+      return
+    }
+    // 快照换代（离开游客又回来）后旧凭证不再对应当前匿名桶，丢弃重来。
+    if (guestGeneration !== snapshot.generation) {
+      guestGeneration = snapshot.generation
+      guestEpoch = undefined
+      guestToken = undefined
+    }
+    const epoch = readGuestEpoch()
+    if (!epoch || !guestToken) {
+      void issueGuestToken()
+      return
+    }
+    if (!Number.isSafeInteger(policy.maxSubmitAgeMs) || policy.maxSubmitAgeMs <= 0
+      || !Number.isSafeInteger(policy.receiptWindowMs) || policy.receiptWindowMs <= 0) {
+      return
+    }
+    return {
+      scope: {
+        deployment: sources.deployment,
+        apiTarget: sources.apiTarget,
+        appId: sources.appId,
+        subjectKind: 'guest',
+        subjectId: GUEST_SUBJECT,
+        credentialInstance: epoch.credentialInstance,
+        continuity: epoch.continuity,
+      },
+      credentialExpiresAtMs: epoch.expiresAtMs,
+      policy: Object.freeze({ expiresAtMs: epoch.expiresAtMs, ...policy }),
+    }
+  }
+
   function readAuthorization(): ReportingAuthorization | undefined {
+    const snapshot = tryRead(() => results.current())
+    if (snapshot?.kind === 'unavailable') {
+      // 内核按约定不把冷启动、退出和 401 自动当成游客。这里只在组合方给出
+      // 明确的「本轮无成员会话」决定时确认一次；确认成功后同一次调用就继续走游客分支。
+      tryRead(() => sources.guest?.confirmGuestRound?.())
+    }
+    const latest = tryRead(() => results.current())
+    if (latest?.kind === 'guest') {
+      return readGuestAuthorization()
+    }
+    if (latest?.kind !== 'member') {
+      return
+    }
     const at = tryRead(now)
     const scope = currentScope()
-    const snapshot = tryRead(() => results.current())
     const credentialExpiresAtMs = tryRead(() => results.credentialExpiresAtMs?.())
-    if (!isTime(at) || !scope || snapshot?.kind !== 'member' || snapshot.userId !== scope.subjectId
+    if (!isTime(at) || !scope || latest.userId !== scope.subjectId
       || !isTime(credentialExpiresAtMs) || at >= credentialExpiresAtMs
       || !Number.isSafeInteger(policy.maxSubmitAgeMs) || policy.maxSubmitAgeMs <= 0
       || !Number.isSafeInteger(policy.receiptWindowMs) || policy.receiptWindowMs <= 0) {
@@ -179,10 +352,6 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
 
   function send(request: HubResultsRequest, operation: SaveOperation): Promise<ScopedResponse> {
     const scope = operation.scope
-    // 最终出站复核：这是排队与拦截器之后的唯一复位点，必须用实际选中的精确作用域。
-    if (!operation.authorizeSend(scope)) {
-      return Promise.reject(new Error('reporting egress refused'))
-    }
     const sessionScope = currentScope()
     const snapshot = tryRead(() => results.current())
     if (!sessionScope || snapshot?.kind !== 'member' || snapshot.userId !== scope.subjectId
@@ -204,6 +373,60 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
       response => ({ scope, status: response.status, body: response.body }),
       () => Promise.reject(new Error('reporting egress failed')),
     )
+  }
+
+  /**
+   * 游客出站：按同一套路径/头策略校验，令牌只在最终出站时绑定为 `Authorization: PrecisionGuest`。
+   * 401 说明令牌过期或失效：重签一次并只重发一次；重签不成则把 401 交回成绩核心，
+   * 由它按「未上报」收敛，端口不自作主张重试。
+   */
+  function sendAsGuest(request: HubResultsRequest, operation: SaveOperation): Promise<ScopedResponse> {
+    const scope = operation.scope
+    const asGuest = results.requestAsGuest
+    const epoch = readGuestEpoch()
+    const token = guestToken
+    if (!asGuest || !epoch || !token || !readGuestSnapshot() || !sameGuestIdentity(scope, epoch, sources)) {
+      return Promise.reject(new Error('reporting scope changed'))
+    }
+    if (results.appBase !== sources.resultsBase) {
+      return Promise.reject(new Error('reporting target mismatch'))
+    }
+    let task
+    try {
+      // 同一同步段：内核在这里捕获游客快照并绑定 PrecisionGuest 令牌。
+      task = asGuest(token, request)
+    }
+    catch {
+      return Promise.reject(new Error('reporting egress unavailable'))
+    }
+    return task.result.then((response) => {
+      if (response.status !== 401) {
+        return { scope, status: response.status, body: response.body }
+      }
+      return issueGuestToken().then((renewed) => {
+        const next = renewed ? guestToken : undefined
+        if (!next) {
+          return { scope, status: response.status, body: response.body }
+        }
+        return asGuest(next, request).result.then(
+          retried => ({ scope, status: retried.status, body: retried.body }),
+          () => Promise.reject(new Error('reporting egress failed')),
+        )
+      })
+    }, () => Promise.reject(new Error('reporting egress failed')))
+  }
+
+  /**
+   * 最终出站复核：这是排队与拦截器之后的唯一复位点，必须用实际选中的精确作用域。
+   * 成员走唯一 Bearer，游客走上报专用的 PrecisionGuest 令牌，两条路径都不再把凭证交给成绩核心。
+   */
+  function dispatch(request: HubResultsRequest, operation: SaveOperation): Promise<ScopedResponse> {
+    if (!operation.authorizeSend(operation.scope)) {
+      return Promise.reject(new Error('reporting egress refused'))
+    }
+    return operation.scope.subjectKind === 'guest'
+      ? sendAsGuest(request, operation)
+      : send(request, operation)
   }
 
   function savePath(roundId: string): string {
@@ -251,7 +474,7 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
       for (const [field, value] of Object.entries(body.summary)) {
         summary[field] = value
       }
-      return send({
+      return dispatch({
         method: 'PUT',
         path: savePath(operation.roundId),
         headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' },
@@ -262,7 +485,7 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
       if (!UUID_V4.test(operation.roundId)) {
         throw new Error('reporting round rejected')
       }
-      return send({
+      return dispatch({
         method: 'GET',
         path: `${sources.resultsBase}${PRODUCT_PREFIX}/me/results/receipts/save/${operation.roundId}`,
         headers: { 'Cache-Control': 'no-store' },
