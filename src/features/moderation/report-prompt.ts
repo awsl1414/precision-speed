@@ -24,7 +24,8 @@ export interface ReportPromptState {
 interface ReportPromptDependencies {
   identity: Pick<ReturnType<typeof createIdentityClient>, 'ensureSession' | 'invalidateSession'>
   submit: ModerationClient['submit']
-  newMutation: () => CloudMutationV1
+  /** 返回 undefined 表示宿主安全随机源暂不可用，这次提交必须如实拒绝。 */
+  newMutation: () => CloudMutationV1 | undefined
   publish: (state: ReportPromptState) => void
 }
 
@@ -88,7 +89,13 @@ export function createReportPrompt({ identity, submit, newMutation, publish }: R
       }
 
       entry.phase = 'submitting'
-      draft.mutation ??= newMutation()
+      if (!draft.mutation) {
+        const mutation = newMutation()
+        if (!mutation) {
+          throw new ModerationError({ code: 'UNAVAILABLE', retryable: true })
+        }
+        draft.mutation = mutation
+      }
       drafts.set(entry.key, draft)
       update()
       const { sessionToken } = session.credential

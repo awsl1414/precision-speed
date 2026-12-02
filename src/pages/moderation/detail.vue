@@ -13,18 +13,16 @@ import IdentityLogin from '../../features/identity/IdentityLogin.vue'
 import { ModerationError } from '../../features/moderation/client.ts'
 import ModerationGate from '../../features/moderation/ModerationGate.vue'
 import ModerationStatus from '../../features/moderation/ModerationStatus.vue'
-import { createModerationMutation } from '../../features/moderation/mutation.ts'
 import { describeModerationError, reportReasonLabel, reportStatusLabel } from '../../features/moderation/presentation.ts'
-import { moderation } from '../../features/moderation/runtime.ts'
+import { moderationSources } from '../../features/moderation/sources.ts'
 import { useModerationAccess } from '../../features/moderation/use-moderation-access.ts'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
 import { goBack, openPage, selectTab } from '../../platform/wechat/navigation.ts'
 import { readWindowLayout } from '../../platform/wechat/window-layout.ts'
 
 definePageJson({ navigationBarTitleText: '举报详情', disableScroll: true })
 
 const layout = ref(readWindowLayout())
-const { identity } = cloudRuntime
+const { identity, client: moderation, newMutation } = moderationSources
 const images = useCommunityImageGroup()
 const { tiles } = images
 const { state: access, login, run, confirmLogin, cancelLogin } = useModerationAccess()
@@ -169,8 +167,17 @@ async function takeDown() {
   let reload = false
   try {
     const result = await run((token) => {
-      attempt ??= { revision: current.targetRevision, mutation: createModerationMutation() }
-      return moderation.takeDown({ reportId, expectedTargetRevision: attempt.revision }, token, attempt.mutation)
+      let pending = attempt
+      if (!pending) {
+        // 安全随机源池空时不能拿伪随机充当幂等键，只能如实拒绝这次写入。
+        const mutation = newMutation()
+        if (!mutation) {
+          throw new ModerationError({ code: 'UNAVAILABLE', retryable: true })
+        }
+        pending = { revision: current.targetRevision, mutation }
+        attempt = pending
+      }
+      return moderation.takeDown({ reportId, expectedTargetRevision: pending.revision }, token, pending.mutation)
     }, 'write')
     if (unloaded) {
       return

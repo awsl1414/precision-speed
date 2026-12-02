@@ -1,11 +1,11 @@
 import type { IdentityPrompt } from '../identity/contracts.ts'
 import type { ModerationAccessState } from './access.ts'
 import { onUnload, ref } from 'wevu'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
 import { createModerationAccess } from './access.ts'
+import { moderationSources } from './sources.ts'
 
 export function useModerationAccess() {
-  const { identity } = cloudRuntime
+  const { identity } = moderationSources
   const state = ref<ModerationAccessState>({ phase: 'checking' })
   const login = ref<IdentityPrompt | null>(null)
   const access = createModerationAccess(identity, value => state.value = value)
