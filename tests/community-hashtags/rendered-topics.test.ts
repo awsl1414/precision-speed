@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createContext, runInContext } from 'node:vm'
 import { buildTestArtifact } from 'weapp-vite/test'
+import { withoutPrecisionEnv } from '../support/clean-env.ts'
 
 const paths = {
   page: 'pages/community/topic',
@@ -32,11 +33,14 @@ async function artifact(t: TestContext, fixture = false) {
   if (!fixture && process.env.PS_TOPIC_WECHAT_DIST) {
     return resolve(process.env.PS_TOPIC_WECHAT_DIST)
   }
-  await mkdir('.tmp', { recursive: true })
-  const directory = await mkdtemp(resolve('.tmp', 'precision-topic-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  const result = await buildTestArtifact({ outDir: directory, ...(fixture ? { configFile: resolve('tests/community-hashtags/topic-render.config.ts') } : {}) })
-  return result.miniprogramRootPath
+  // 固定装配场景验证默认闭锁，本机的 `.env.local` 会让产物变成联调装配，编译前先清空 VITE_*。
+  return withoutPrecisionEnv(async () => {
+    await mkdir('.tmp', { recursive: true })
+    const directory = await mkdtemp(resolve('.tmp', 'precision-topic-'))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    const result = await buildTestArtifact({ outDir: directory, ...(fixture ? { configFile: resolve('tests/community-hashtags/topic-render.config.ts') } : {}) })
+    return result.miniprogramRootPath
+  })
 }
 
 function host(directory: string) {

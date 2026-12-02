@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createContext, runInContext } from 'node:vm'
 import { buildTestArtifact } from 'weapp-vite/test'
+import { withoutPrecisionEnv } from '../support/clean-env.ts'
 
 // 排行页真实编译后挂载：固定装配闭锁时不登录、不请求，也不出现任何「本人」行。
 type Data = Record<string, any>
@@ -17,11 +18,14 @@ const tick = () => setImmediate()
 const snapshot = (value: unknown) => JSON.parse(JSON.stringify(value))
 
 async function artifact(t: TestContext) {
-  await mkdir('.tmp', { recursive: true })
-  const directory = await mkdtemp(resolve('.tmp', 'precision-ranking-'))
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  const result = await buildTestArtifact({ outDir: directory })
-  return result.miniprogramRootPath
+  // 验证固定装配闭锁；本机的 `.env.local` 会让产物变成联调装配，编译前先清空 VITE_*。
+  return withoutPrecisionEnv(async () => {
+    await mkdir('.tmp', { recursive: true })
+    const directory = await mkdtemp(resolve('.tmp', 'precision-ranking-'))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    const result = await buildTestArtifact({ outDir: directory })
+    return result.miniprogramRootPath
+  })
 }
 
 function host(directory: string) {
