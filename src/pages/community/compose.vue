@@ -1119,13 +1119,13 @@ async function back() {
     <ActionOverlay
       :open="stopUploadOpen"
       kind="sheet"
-      title="停止上传？"
-      description="停止后会保留图片和已填写的内容。"
+      title="停止本次上传？"
+      description="返回后仍可编辑草稿，已选图片会保留。"
       :bottom-inset="layout.bottomInset"
       :top-inset="sheetTopInset"
       :close-on-backdrop="false"
-      close-label="停止，返回草稿"
-      confirm-label="继续上传"
+      close-label="停止并返回草稿"
+      confirm-label="继续等待"
       hide-dismiss
       stacked-actions
       @close="confirmStopUpload"

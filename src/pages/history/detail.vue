@@ -13,7 +13,7 @@ import { historyPublication, hubHistoryResults, speedHistory, speedUnitPreferenc
 import { goBack } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
-type Sheet = 'publish' | 'withdraw' | 'delete-remote' | 'delete-local' | 'claim' | 'receipt'
+type Sheet = 'publish' | 'withdraw' | 'delete-remote' | 'delete-local' | 'claim' | 'receipt' | 'check-delete'
 type RemoteStatus = 'unavailable' | 'loading' | 'ready' | 'failed' | 'not-found' | 'deleted'
 
 export interface HistorySheetPreview {
@@ -39,6 +39,9 @@ const review = ref<PublicationReview | null>(null)
 const pending = ref<PendingReceipt | undefined>(undefined)
 const feedback = ref('')
 const busy = ref(false)
+// 上次公开动作仍未决时状态只能是「待核对」，也不提供新的写动作。
+const pendingCheck = computed(() => pending.value !== undefined)
+let afterCheck = false
 
 let recordId = ''
 let resultId = ''
@@ -77,7 +80,8 @@ const remoteLabel = computed(() => {
       default: return '读取中'
     }
   }
-  return publicationStateLabels[current.publication.state]
+  // 上次动作的结果仍未决时，不把当前读到的状态当成最终事实。
+  return pendingCheck.value ? '待核对' : publicationStateLabels[current.publication.state]
 })
 
 // 过期、待核对和未知结果都按原状态显示，不把本机记录当作远端事实。
@@ -94,6 +98,9 @@ const remoteNote = computed(() => {
   }
   if (!current) {
     return ''
+  }
+  if (pendingCheck.value) {
+    return '上次公开操作的结果待核对。'
   }
   const expires = formatHistoryTime(current.expiresAtMs)
   switch (current.publication.state) {
@@ -298,7 +305,7 @@ async function openSheet(next: Sheet) {
   }
   feedback.value = ''
   review.value = null
-  if (next === 'delete-local' || next === 'receipt') {
+  if (next === 'delete-local' || next === 'receipt' || next === 'check-delete') {
     sheet.value = next
     return
   }
@@ -363,6 +370,27 @@ async function confirm() {
       refreshRemote()
       return
     }
+    // 「核对后删除」先按原动作原键核对上次公开动作；未决时保持待核对，不清空事实。
+    if (current === 'check-delete') {
+      const result = await historyPublication.checkReceipt(resultId).result
+      if (unloaded) {
+        return
+      }
+      if (!result.ok) {
+        feedback.value = result.error.code === 'INVALID' ? '没有可核对的原动作。' : message(result.error)
+        return
+      }
+      if (result.value.outcome === 'unresolved') {
+        feedback.value = '原动作仍未确认。未决不代表没有提交，请稍后再核对。'
+        return
+      }
+      pending.value = historyPublication.pendingReceipt(resultId)
+      refreshRemote()
+      closeSheet()
+      showFeedback('原动作已确认生效，请确认删除范围。')
+      afterCheck = true
+      return
+    }
     const reviewed = review.value
     if (!reviewed) {
       feedback.value = '请先预览并确认当前状态。'
@@ -399,6 +427,11 @@ async function confirm() {
   }
   finally {
     busy.value = false
+    // 核对通过后再开删除确认；删除目标仍由用户再次确认。
+    if (afterCheck) {
+      afterCheck = false
+      void openSheet('delete-remote')
+    }
   }
 }
 
@@ -495,7 +528,7 @@ async function back() {
               </view>
               <view class="history-detail__publication">
                 <view class="history-detail__publication-row">
-                  <text class="history-detail__label">远端上榜状态</text>
+                  <text class="history-detail__label">排行公开状态</text>
                   <text class="history-detail__value" aria-live="polite">仅本机</text>
                 </view>
                 <text class="history-detail__publication-note">
@@ -556,56 +589,77 @@ async function back() {
               </view>
               <view class="history-detail__publication">
                 <view class="history-detail__publication-row">
-                  <text class="history-detail__label">远端上榜状态</text>
+                  <text class="history-detail__label">排行公开状态</text>
                   <text class="history-detail__value" aria-live="polite">{{ remoteLabel }}</text>
                 </view>
                 <text v-if="feedback" class="history-detail__publication-note" aria-live="polite">{{ feedback }}</text>
               </view>
               <text class="history-detail__publication-period">{{ remoteNote }}</text>
               <view class="history-detail__actions">
-                <button
-                  v-if="actions.receipt"
-                  class="history-detail__action history-detail__action--recovery"
-                  :disabled="busy"
-                  @tap="openSheet('receipt')"
-                >
-                  核对上次操作
-                </button>
-                <button
-                  v-if="actions.withdraw"
-                  class="history-detail__action"
-                  :disabled="busy"
-                  @tap="openSheet('withdraw')"
-                >
-                  撤回上榜成绩
-                </button>
-                <button
-                  v-else-if="actions.publish"
-                  class="history-detail__action history-detail__action--primary"
-                  :disabled="busy"
-                  @tap="openSheet('publish')"
-                >
-                  预览并上榜
-                </button>
-                <button
-                  v-if="actions.claim"
-                  class="history-detail__action history-detail__action--recovery"
-                  :disabled="busy"
-                  @tap="openSheet('claim')"
-                >
-                  认领到当前账号
-                </button>
-                <button
-                  v-if="actions.remove"
-                  class="history-detail__action history-detail__action--danger"
-                  :disabled="busy"
-                  @tap="openSheet('delete-remote')"
-                >
-                  删除远端成绩
-                </button>
-                <button class="history-detail__action" @tap="back">
-                  返回历史列表
-                </button>
+                <template v-if="pendingCheck">
+                  <button
+                    class="history-detail__action history-detail__action--danger"
+                    :disabled="busy"
+                    @tap="openSheet('check-delete')"
+                  >
+                    核对后删除
+                  </button>
+                  <button
+                    class="history-detail__action history-detail__action--recovery"
+                    :disabled="busy"
+                    @tap="openSheet('receipt')"
+                  >
+                    重试查询
+                  </button>
+                  <button class="history-detail__action" @tap="back">
+                    返回历史列表
+                  </button>
+                </template>
+                <template v-else>
+                  <button
+                    v-if="actions.receipt"
+                    class="history-detail__action history-detail__action--recovery"
+                    :disabled="busy"
+                    @tap="openSheet('receipt')"
+                  >
+                    核对上次操作
+                  </button>
+                  <button
+                    v-if="actions.withdraw"
+                    class="history-detail__action"
+                    :disabled="busy"
+                    @tap="openSheet('withdraw')"
+                  >
+                    撤回上榜成绩
+                  </button>
+                  <button
+                    v-else-if="actions.publish"
+                    class="history-detail__action history-detail__action--primary"
+                    :disabled="busy"
+                    @tap="openSheet('publish')"
+                  >
+                    预览并上榜
+                  </button>
+                  <button
+                    v-if="actions.claim"
+                    class="history-detail__action history-detail__action--recovery"
+                    :disabled="busy"
+                    @tap="openSheet('claim')"
+                  >
+                    认领到当前账号
+                  </button>
+                  <button
+                    v-if="actions.remove"
+                    class="history-detail__action history-detail__action--danger"
+                    :disabled="busy"
+                    @tap="openSheet('delete-remote')"
+                  >
+                    删除远端成绩
+                  </button>
+                  <button class="history-detail__action" @tap="back">
+                    返回历史列表
+                  </button>
+                </template>
               </view>
             </view>
             <view v-else class="history-detail__status">

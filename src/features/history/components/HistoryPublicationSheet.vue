@@ -16,7 +16,7 @@ export interface HistorySheetPreview {
 }
 
 const props = defineProps<{
-  action: 'publish' | 'withdraw' | 'delete-remote' | 'delete-local' | 'claim' | 'receipt'
+  action: 'publish' | 'withdraw' | 'delete-remote' | 'delete-local' | 'claim' | 'receipt' | 'check-delete'
   preview: HistorySheetPreview | null
   unit: SpeedUnit
   busy: boolean
@@ -56,6 +56,12 @@ const copy = computed(() => {
         title: '认领到当前账号',
         description: '认领后这条游客成绩归当前账号所有，原游客凭证不再能读取或删除它。不重传、不自动上榜。',
         confirm: props.busy ? '认领中…' : '确认认领',
+      }
+    case 'check-delete':
+      return {
+        title: '先核对公开状态',
+        description: '核对后再确认仅删除本机记录，或同时撤回公开成绩。',
+        confirm: props.busy ? '核对中…' : '核对状态',
       }
     case 'receipt':
       return {
@@ -112,7 +118,8 @@ const fields = computed(() => {
 })
 
 const showMetrics = computed(() => props.preview !== null && props.action !== 'withdraw'
-  && props.action !== 'delete-remote' && props.action !== 'delete-local' && props.action !== 'receipt')
+  && props.action !== 'delete-remote' && props.action !== 'delete-local' && props.action !== 'receipt'
+  && props.action !== 'check-delete')
 </script>
 
 <template>
@@ -127,7 +134,7 @@ const showMetrics = computed(() => props.preview !== null && props.action !== 'w
     :close-label="action === 'publish' ? undefined : '取消'"
     :confirm-label="copy.confirm"
     :confirm-disabled="confirmDisabled"
-    :confirm-tone="action === 'publish' || action === 'claim' ? 'primary' : action === 'receipt' ? 'outline' : 'danger'"
+    :confirm-tone="action === 'publish' || action === 'claim' ? 'primary' : action === 'receipt' || action === 'check-delete' ? 'outline' : 'danger'"
     @close="emit('close')"
     @confirm="emit('confirm')"
   >

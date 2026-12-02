@@ -60,7 +60,7 @@ const rejected = computed(() => rows.value.filter(image => image.status === 'bou
     <view v-else>
       <view v-if="failed.length" class="compose-images__notice" role="alert">
         <text v-for="row in failed" :key="row.localImageId" class="compose-images__notice-line">
-          第 {{ row.position }} 张图片上传失败。
+          第 {{ row.position }} 张图上传失败，草稿已保留。
         </text>
         <text class="compose-images__notice-line">可以重试失败的图片，或在预览中移除。</text>
       </view>
