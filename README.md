@@ -28,6 +28,12 @@ pnpm open
 | `pnpm lint` | 检查代码风格 |
 | `pnpm dev:web` / `pnpm build:web` | Web 预览与构建 |
 
+### 社区开关
+
+社区总开关是 `src/platform/wechat/community-env.ts` 的 `communityEnabled` 常量，默认 `true`。关闭：改成 `false`，重新 `pnpm build` 并发布；Hub 仓同值 `PS_COMMUNITY_ENABLED=false`。底栏列表、`app.json` 的 `tabBar.list` 和说明页的举报入口都从这个常量取值，不另写一份。
+
+为什么不用环境变量：`app.json` 的 `tabBar.list` 是静态配置，weapp-vite 为了生成它会在 Node 里求值 `app.vue` 的 `defineAppJson` 宏，那次求值读不到 `import.meta.env`，也不继承 Vite 的 `define`。用 `VITE_*` 会让 `app.json` 和运行期底栏给出两个答案；源码常量走普通 import 链，两边始终一致。用户可见行为见[产品文档的社区开关](docs/product/precision-speed.md#社区开关)。
+
 ## 代码目录
 
 | 路径 | 职责 |

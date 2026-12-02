@@ -4,6 +4,7 @@ import AppHeader from '../../components/AppHeader.vue'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
 import { useModerationEntry } from '../../features/moderation/use-moderation-entry'
+import { communityEnabled } from '../../platform/wechat/community-env'
 import { openPage, syncTabBar, takeAboutTarget } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
@@ -52,7 +53,9 @@ const expanded = ref<QuestionId>()
 const scrollTarget = ref('')
 const openingModeration = ref(false)
 // 举报处理入口只在身份已确认维护能力后出现：游客与上下文未加载时都不显示，不占位也不闪。
-const moderationEntry = useModerationEntry()
+// 社区关闭时没有可举报的帖子和回复，入口随之消失；这里连维护权限都不读，
+// 不为一个不可达的入口绑定身份订阅。
+const moderationEntry = communityEnabled ? useModerationEntry() : ref(false)
 const {
   enabled: adEnabled,
   adUnitIds,

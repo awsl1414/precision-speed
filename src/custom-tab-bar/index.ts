@@ -1,11 +1,11 @@
-import type { TabPagePath } from '../platform/wechat/navigation'
+import type { TabBarPagePath } from '../platform/wechat/navigation'
 import { selectTab, tabBarItems } from '../platform/wechat/navigation'
 import { readWindowLayout } from '../platform/wechat/window-layout'
 
 Component({
   data: {
     items: tabBarItems,
-    selected: '' as TabPagePath | '',
+    selected: '' as TabBarPagePath | '',
     covered: false,
     bottomInset: 0,
   },
@@ -20,7 +20,7 @@ Component({
     },
   },
   methods: {
-    async onTabTap(event: WechatMiniprogram.BaseEvent<object, { tab: TabPagePath }>) {
+    async onTabTap(event: WechatMiniprogram.BaseEvent<object, { tab: TabBarPagePath }>) {
       const { tab } = event.currentTarget.dataset
       if (this.data.covered || this.data.selected === tab) {
         return
