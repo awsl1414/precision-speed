@@ -1,6 +1,6 @@
 # 成绩私存：原轮绑定（内部候选）
 
-`original-round.ts` 只负责起测作用域快照、合格完成与唯一保存意向、原回执防串；是否保存成绩由 Hub 部署配置决定，客户端不提供逐轮同意或用户开关。入口 `createOriginalRoundReporting(ports)` 由 [V1 组装](../../platform/speed-test/home-v1.ts)在显式注入可信端口时启用。首页只使用 `home`，不会把页面状态当作可信完成或远端权限。固定微信装配不注入该端口；未启用私存，不读旧历史或排行服务。适用规格为 `add-mini-program-experience` 的 `speed-test-history` 和 `add-network-speed-test` 的测量边界。
+`original-round.ts` 只负责起测作用域快照、合格完成与唯一保存意向、原回执防串；是否保存成绩由 Hub 部署配置决定，客户端不提供逐轮同意或用户开关。入口 `createOriginalRoundReporting(ports)` 由 [V1 组装](../../platform/speed-test/home-v1.ts)在显式注入可信端口时启用。首页只使用 `home`，不会把页面状态当作可信完成或远端权限。固定微信装配不注入该端口；不私存成绩，也不读旧历史或排行服务。适用规格为 `add-mini-program-experience` 的 `speed-test-history` 和 `add-network-speed-test` 的测量边界。
 
 ## 接线顺序
 

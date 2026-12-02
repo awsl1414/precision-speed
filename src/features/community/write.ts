@@ -3,6 +3,7 @@ import type { CloudFailureV1, CloudMutationV1, CloudRequestV1 } from '../../../s
 import type { createWechatCloud } from '../../platform/wechat/cloud.ts'
 import type { createIdentityClient, EnsureSessionResult, IdentityAction, IdentityPrompt } from '../identity/index.ts'
 import { WechatCloudError } from '../../platform/wechat/cloud.ts'
+import { serviceUnavailable } from '../service-availability/copy.ts'
 import { hasFields, isInteger, isReply, isText, isTimestamp } from './index.ts'
 
 type Operation = CommunityMutationOperation
@@ -270,7 +271,7 @@ export function createCommunityWriter(
           }
           if (error instanceof WechatCloudError && error.reason === 'not-configured') {
             attempt.uncertain = wasUncertain
-            return { status: 'failed', message: '社区服务暂未开放。' }
+            return { status: 'failed', message: serviceUnavailable('社区') }
           }
           return { status: 'failed', message: '暂时无法确认提交结果。请原样重试，避免重复提交。' }
         }

@@ -207,8 +207,10 @@ function message(error: OwnResultsFailure): string {
     case 'UNAVAILABLE': return '远端暂不可用，已保留当前状态。'
     case 'RATE_LIMITED': return `请求过于频繁，请 ${error.retryAfterSeconds ?? 1} 秒后再试。`
     case 'AUTH_REQUIRED': return '当前登录状态需要重新确认，请回到本页重新核对后再试。'
-    case 'LEADERBOARD_DISABLED': return '上榜功能当前未启用，成绩仍保留在本人远端记录中。'
-    case 'COMPARISON_DISABLED': return '比较功能当前未启用。'
+    // Hub 部署的受理范围（`leaderboard_enabled` / `comparison_enabled` 关闭时 403）：
+    // 是这份部署不接收，而不是客户端有功能开关，也不代表以后没有这个能力。
+    case 'LEADERBOARD_DISABLED': return '当前服务不接收上榜，成绩仍保留在本人远端记录中。'
+    case 'COMPARISON_DISABLED': return '当前服务不接收匿名比较。'
     case 'NOT_FOUND': return '当前账号下未查到这条成绩。未知不等于不存在，请核对后重试。'
     case 'CONFLICT': return '远端版本已变化，请重新预览后再确认。'
     case 'INVALID': return '这次确认未通过预览核对，请重新预览后再确认。'

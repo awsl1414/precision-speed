@@ -3,6 +3,7 @@ import type { CloudFailureV1 } from '../../../shared/cloud/index.ts'
 import type { createWechatCloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
 import { WechatCloudError } from '../../platform/wechat/cloud.ts'
 import { CommunityReadError, hasFields } from '../community/index.ts'
+import { serviceUnavailable } from '../service-availability/copy.ts'
 import { isAuthorDetail, isAuthorDraftPost, isAuthorPage } from './contracts.ts'
 
 type Runtime = ReturnType<typeof createWechatCloudRuntime>
@@ -14,9 +15,14 @@ function isDisabled(error: CloudFailureV1['error']): boolean {
     && error.issues?.some(issue => issue.field === 'op' && issue.reason === 'unsupported_operation') === true)
 }
 
+/**
+ * `AuthorServiceUnavailable` 是旧云拒绝作者操作（未实现或版本不支持），`not-configured` 是整条云后端
+ * 没配置：两种都意味着当前构建取不到作者数据，属部署事实。不能说成「功能未开放」——那是产品策略，
+ * 这里既没有产品开关，也没有待上线计划。
+ */
 export function describeAuthorReadError(error: unknown): string {
   if (error instanceof AuthorServiceUnavailable || (error instanceof WechatCloudError && error.reason === 'not-configured')) {
-    return '作者服务暂未开放。'
+    return serviceUnavailable('作者')
   }
   if (error instanceof CommunityReadError) {
     if (error.code === 'AUTH_REQUIRED' || error.code === 'FORBIDDEN') {
