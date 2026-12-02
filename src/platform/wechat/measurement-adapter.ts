@@ -13,6 +13,9 @@ const UPLOAD_PATH = '/upload'
 // 服务端把小于 10 MiB 的下载请求抬到 10 MiB，且只按 Content-Length 回传；
 // 有效字节仍以客户端实际读到为准，因此这里只做请求参数，不做长度断言。
 const DOWNLOAD_MIN_BYTES = 10 * 1024 * 1024
+// 上传按段发送的定长字节数。wx.request 没有上传进度回调，只能逐段拿回执累加；
+// 段大小独立成常量并可由调用方注入，便于测试用小段验证内存与回执语义。
+const UPLOAD_SEGMENT_BYTES = 8 * 1024 * 1024
 const DOWNLOAD_MARKER = 'download'
 const RECEIPT = /^upload size:(\d+)$/
 
@@ -72,6 +75,8 @@ export interface WechatMeasurementAdapterOptions {
   readonly connectSocket?: MeasurementConnectSocket
   // 防缓存参数只用于让节点不去命中入口缓存，不参与任何事实。
   readonly random?: () => number
+  // 上传段长；缺省 8 MiB。只影响单次请求的载荷与内存峰值，不改变预算或回执校验。
+  readonly uploadSegmentBytes?: number
 }
 
 const hostRequest: MeasurementRequest = options => wx.request<ArrayBuffer>(options)
@@ -301,6 +306,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     let settled = false
     let received = 0
     let firstChunkAt: number | undefined
+    let lastChunkAt: number | undefined
     let resolve!: (value: unknown) => void
     let reject!: (reason: unknown) => void
     const result = new Promise<unknown>((onSuccess, onFailure) => {
@@ -345,6 +351,19 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       stop(true)
       resolve(fact(identity, 'download', { effectiveBytes: bytes, elapsedMs }))
     }
+    // 到点结算：时间窗里已经收到的字节就是本次方向的有效样本，不能因为没达到字节上限而丢掉。
+    // 用末块到达时间作 finishedAt，避免定时器晚触发把样本挤到窗口外。
+    const settleAtDeadline = () => {
+      if (settled) {
+        return
+      }
+      if (received > 0 && firstChunkAt !== undefined && lastChunkAt !== undefined && lastChunkAt > firstChunkAt) {
+        succeed(received, lastChunkAt)
+        return
+      }
+      // 窗口内一个字节都没收到（或只在一个时刻收到）才判无读数。
+      fail()
+    }
 
     const onChunk = (chunk: { readonly data: ArrayBuffer }) => {
       if (settled) {
@@ -354,13 +373,23 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       if (!Number.isSafeInteger(size) || size <= 0) {
         return
       }
-      firstChunkAt ??= clock.now()
+      const at = clock.now()
+      // 截止之后到达的分块不属于本次窗口样本，不能拉长读数。
+      if (at > deadlineMs) {
+        return
+      }
+      firstChunkAt ??= at
+      lastChunkAt = at
       received += size
-      if (firstChunkAt !== undefined && received >= maxBytes) {
+      if (received >= maxBytes) {
         // 到达预算即停，多到的尾字节不计入样本，也不继续消耗流量。
-        succeed(maxBytes, clock.now())
+        succeed(maxBytes, at)
       }
     }
+
+    // 先挂兜底定时器再发请求：同步结算时才能在同一处清掉它。
+    const remaining = Math.max(0, deadlineMs - clock.now())
+    cancelWatchdog = clock.schedule(remaining, settleAtDeadline)
 
     try {
       task = request({
@@ -394,7 +423,13 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
             fail()
             return
           }
-          succeed(body && body.byteLength > 0 ? body.byteLength : received, clock.now())
+          const at = clock.now()
+          // 宿主在窗口之后才报告结束：仍按窗口内已收字节结算，不用超出窗口的耗时。
+          if (at > deadlineMs) {
+            settleAtDeadline()
+            return
+          }
+          succeed(body && body.byteLength > 0 ? body.byteLength : received, at)
         },
         fail,
         complete() {},
@@ -404,9 +439,6 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     catch {
       fail()
     }
-
-    const remaining = Math.max(0, deadlineMs - clock.now())
-    cancelWatchdog = clock.schedule(remaining, fail)
 
     return {
       result,
@@ -427,12 +459,22 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     if (!endpoint || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || deadlineMs <= clock.now()) {
       return rejected('upload unavailable')
     }
-    // chunked 上传在节点上回执 -1，因此必须发送带 Content-Length 的定长正文。
-    const payload = new Uint8Array(maxBytes)
+    // 分段定长上传：节点要求定长正文（chunked 上传回执 -1），而 wx.request 只在整次请求
+    // 结束时给回执、没有上传进度，所以按固定长度的段串行发送，逐段累加节点确认的字节。
+    // 段内复用同一缓冲区，峰值内存是段长而不是整个预算（100 MiB 预算下不会一次性分配 100 MiB）。
+    const injected = options.uploadSegmentBytes
+    const segmentBytes = Math.max(1, Math.min(
+      typeof injected === 'number' && Number.isSafeInteger(injected) && injected > 0 ? injected : UPLOAD_SEGMENT_BYTES,
+      maxBytes,
+    ))
+    const scratch = new Uint8Array(segmentBytes)
+    const url = `${endpoint.url}?r=${random()}`
     const startedAt = clock.now()
     let task: MeasurementRequestTask | undefined
     let cancelWatchdog: (() => void) | undefined
     let settled = false
+    let confirmed = 0
+    let lastReceiptAt = startedAt
     let resolve!: (value: unknown) => void
     let reject!: (reason: unknown) => void
     const result = new Promise<unknown>((onSuccess, onFailure) => {
@@ -449,7 +491,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
           task?.abort()
         }
         catch {
-          // 同上。
+          // 宿主拒绝重复中止时，已封存的结果不得恢复。
         }
       }
     }
@@ -466,65 +508,105 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
         return
       }
       const elapsedMs = finishedAt - startedAt
-      if (!Number.isFinite(elapsedMs) || elapsedMs <= 0 || finishedAt > deadlineMs) {
+      if (!Number.isSafeInteger(confirmed) || confirmed <= 0 || confirmed > maxBytes
+        || !Number.isFinite(elapsedMs) || elapsedMs <= 0 || finishedAt > deadlineMs) {
         fail()
         return
       }
       settled = true
       stop(true)
       resolve(fact(identity, 'upload', {
-        serverReceivedBytes: maxBytes,
+        serverReceivedBytes: confirmed,
         elapsedMs,
         // 轮次由客户端生成；回执本身不携带轮次，ackRound 只能由同一轮绑定。
         ackRound: identity.measurementRound,
       }))
     }
-
-    try {
-      task = request({
-        url: `${endpoint.url}?r=${random()}`,
-        method: 'POST',
-        data: payload.buffer,
-        header: {
-          'content-type': 'application/octet-stream',
-          'accept': 'text/plain',
-          'accept-encoding': 'identity',
-          'cache-control': 'no-cache, no-store, max-age=0',
-          'pragma': 'no-cache',
-        },
-        timeout: Math.max(1, deadlineMs - startedAt),
-        redirect: 'manual',
-        enableCache: false,
-        enableProfile: false,
-        enableChunked: false,
-        dataType: 'other',
-        responseType: 'arraybuffer',
-        success(response) {
-          if (settled) {
-            return
-          }
-          if (response.statusCode !== 200 || !(response.data instanceof ArrayBuffer)) {
-            fail()
-            return
-          }
-          const match = RECEIPT.exec(ascii(response.data))
-          // 回执必须等于实际发送量：只在成功状态或仅靠客户端计数都不能证明服务端收满。
-          if (!match || Number(match[1]) !== maxBytes) {
-            fail()
-            return
-          }
-          succeed(clock.now())
-        },
-        fail,
-        complete() {},
-      })
-    }
-    catch {
+    // 到点结算：已完成段的回执之和就是窗口内的有效样本，未完成段的回执不计入。
+    const settleAtDeadline = () => {
+      if (settled) {
+        return
+      }
+      if (confirmed > 0 && lastReceiptAt > startedAt) {
+        succeed(lastReceiptAt)
+        return
+      }
+      // 一段都没完成才判无读数。
       fail()
     }
 
+    const nextSegment = () => {
+      if (settled) {
+        return
+      }
+      const now = clock.now()
+      if (now >= deadlineMs) {
+        settleAtDeadline()
+        return
+      }
+      const size = Math.min(segmentBytes, maxBytes - confirmed)
+      // 只有最后一段可能短于缓冲区，这时才切出一份定长正文；其余段直接复用同一 ArrayBuffer。
+      const body = size === scratch.byteLength ? scratch.buffer : scratch.buffer.slice(0, size)
+      try {
+        task = request({
+          url,
+          method: 'POST',
+          data: body,
+          header: {
+            'content-type': 'application/octet-stream',
+            'accept': 'text/plain',
+            'accept-encoding': 'identity',
+            'cache-control': 'no-cache, no-store, max-age=0',
+            'pragma': 'no-cache',
+          },
+          timeout: Math.max(1, deadlineMs - now),
+          redirect: 'manual',
+          enableCache: false,
+          enableProfile: false,
+          enableChunked: false,
+          dataType: 'other',
+          responseType: 'arraybuffer',
+          success(response) {
+            if (settled) {
+              return
+            }
+            const at = clock.now()
+            // 回执到得太晚：这一段属于窗口外，只用已完成段结算。
+            if (at > deadlineMs) {
+              settleAtDeadline()
+              return
+            }
+            if (response.statusCode !== 200 || !(response.data instanceof ArrayBuffer)) {
+              fail()
+              return
+            }
+            const match = RECEIPT.exec(ascii(response.data))
+            // 每段回执必须等于该段实际发送量：只靠客户端计数不能证明服务端收满。
+            if (!match || Number(match[1]) !== size) {
+              fail()
+              return
+            }
+            confirmed += size
+            lastReceiptAt = at
+            if (confirmed >= maxBytes) {
+              succeed(at)
+              return
+            }
+            nextSegment()
+          },
+          fail,
+          complete() {},
+        })
+      }
+      catch {
+        fail()
+      }
+    }
+
+    // 先挂兜底定时器再发首段：同步结算时才能在同一处清掉它。
     const remaining = Math.max(0, deadlineMs - clock.now())
-    cancelWatchdog = clock.schedule(remaining, fail)
+    cancelWatchdog = clock.schedule(remaining, settleAtDeadline)
+    nextSegment()
 
     return {
       result,

@@ -269,7 +269,6 @@ export function createV1RoundSession(deps: Dependencies) {
       batch,
       candidateId: candidate.id,
       clock,
-      profile: networkType === 'wifi' ? 'wifi' : 'conservative',
       adapterFor: () => ({ authorize: () => identity.endpointFingerprint, open: (...args) => adapter.open(...args) }),
       isCurrent: () => active === run,
       onDownload(reading) {

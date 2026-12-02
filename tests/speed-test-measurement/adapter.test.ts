@@ -177,12 +177,31 @@ test('download 的完整响应以实际正文长度为准，8 字节 download �
   }
 })
 
-test('download 超时与取消都会 abort 且不产生事实', async () => {
+test('download 到点用窗口内已收字节结算，并 abort 剩余流量', async () => {
   const { clock, requester, instance } = adapter()
-  const timed = instance.open(candidate(), identity, LIMITS).download(LIMITS)
+  const operation = instance.open(candidate(), identity, LIMITS).download(LIMITS)
   requester.chunk(0, zeros(512))
+  clock.advance(2000)
+  requester.chunk(0, zeros(512))
+  clock.advance(3000)
+  // 时间窗先到：已收到的 1024 字节就是本次方向的有效样本，不因未达上限而丢掉。
+  assert.deepEqual(await outcome(operation), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    effectiveBytes: 1024,
+    elapsedMs: 2000,
+  })
+  assert.equal(requester.calls[0]!.aborted, 1)
+})
+
+test('download 到点仍零字节才判无读数，取消也 abort', async () => {
+  const { clock, requester, instance } = adapter()
+  const empty = instance.open(candidate(), identity, LIMITS).download(LIMITS)
   clock.advance(5000)
-  assert.ok((await outcome(timed)) instanceof Error)
+  assert.ok((await outcome(empty)) instanceof Error)
   assert.equal(requester.calls[0]!.aborted, 1)
 
   const { clock: cancelClock, requester: cancelRequester, instance: cancelInstance } = adapter()
@@ -200,7 +219,7 @@ test('download 在首块之后端口过期到点才算 elapsed，单块到达不
   clock.advance(200)
   requester.chunk(0, zeros(1024))
   clock.advance(2800)
-  // 到截止仍未达到上限：外层计时器触发失败，不能把最后一块当成有效结束。
+  // 到截止时首末块同一时刻，算不出正耗时：这类样本不能伪造 elapsed，判无读数。
   assert.ok((await outcome(operation)) instanceof Error)
 })
 
@@ -311,4 +330,93 @@ test('候选层把适配器事实交给 measureCandidate 时只在回执一致�
   assert.equal(record.ackRound, record.measurementRound)
   assert.equal(record.serverReceivedBytes, LIMITS.maxBytes)
   await setImmediate()
+})
+
+// 100 MiB 预算下的上传载荷：每段都是定长正文，段内复用同一 ArrayBuffer，峰值内存是段长。
+// 用 3 MiB 段长代替默认 8 MiB，让用例不真的分配 100 MiB。
+test('upload 按段发送定长正文并复用同一缓冲区，100 MiB 预算不会一次性分配', async () => {
+  const clock = fakeClock()
+  const requester = fakeRequester()
+  const instance = createWechatMeasurementAdapter({
+    clock,
+    request: requester.request,
+    uploadSegmentBytes: 3 * 1024 * 1024,
+    random: () => 0.5,
+  })
+  const limits = { deadlineMs: 20_000, maxBytes: 100 * 1024 * 1024 }
+  const operation = instance.open(candidate(), identity, limits).upload(limits)
+
+  const segment = 3 * 1024 * 1024
+  let index = 0
+  while (index < requester.calls.length) {
+    const call = requester.calls[index]!
+    clock.advance(100)
+    call.options.success({ statusCode: 200, data: ascii(`upload size:${call.options.data!.byteLength}`), header: {} })
+    index++
+  }
+
+  const bodies = requester.calls.map(call => call.options.data!.byteLength)
+  assert.equal(bodies.length, 34)
+  assert.deepEqual(bodies.slice(0, 33), Array.from({ length: 33 }).fill(segment))
+  assert.equal(bodies.at(-1), 100 * 1024 * 1024 - 33 * segment)
+  // 整段复用同一个缓冲区：内存峰值是段长而不是整个预算；只有末段短于段长时才切一份。
+  const fullSegments = requester.calls.slice(0, 33)
+  assert.ok(fullSegments.every(call => call.options.data === fullSegments[0]!.options.data))
+  assert.notEqual(requester.calls.at(-1)!.options.data, fullSegments[0]!.options.data)
+  assert.deepEqual(await outcome(operation), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'upload',
+    validEnd: true,
+    serverReceivedBytes: 100 * 1024 * 1024,
+    elapsedMs: 34 * 100,
+    ackRound: identity.measurementRound,
+  })
+})
+
+test('upload 到点用已完成段之和结算，在途段 abort 且不计入', async () => {
+  const clock = fakeClock()
+  const requester = fakeRequester()
+  const instance = createWechatMeasurementAdapter({ clock, request: requester.request, uploadSegmentBytes: 4096, random: () => 0.5 })
+  const limits = { deadlineMs: 5000, maxBytes: 100_000 }
+  const operation = instance.open(candidate(), identity, limits).upload(limits)
+  clock.advance(100)
+  requester.calls[0]!.options.success({ statusCode: 200, data: ascii('upload size:4096'), header: {} })
+  clock.advance(100)
+  requester.calls[1]!.options.success({ statusCode: 200, data: ascii('upload size:4096'), header: {} })
+  // 第三段在途时到点：只用两段回执结算。
+  clock.advance(4800)
+  assert.deepEqual(await outcome(operation), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'upload',
+    validEnd: true,
+    serverReceivedBytes: 8192,
+    elapsedMs: 200,
+    ackRound: identity.measurementRound,
+  })
+  assert.equal(requester.calls[2]!.aborted, 1)
+})
+
+test('upload 到点一段都没完成才判无读数', async () => {
+  const { clock, requester, instance } = adapter()
+  const operation = instance.open(candidate(), identity, LIMITS).upload(LIMITS)
+  clock.advance(5000)
+  assert.ok((await outcome(operation)) instanceof Error)
+  assert.equal(requester.calls[0]!.aborted, 1)
+})
+
+test('upload 某段回执不一致即失败，不把前面成功的段当完整读数', async () => {
+  const clock = fakeClock()
+  const requester = fakeRequester()
+  const instance = createWechatMeasurementAdapter({ clock, request: requester.request, uploadSegmentBytes: 4096, random: () => 0.5 })
+  const limits = { deadlineMs: 5000, maxBytes: 12_288 }
+  const operation = instance.open(candidate(), identity, limits).upload(limits)
+  clock.advance(100)
+  requester.calls[0]!.options.success({ statusCode: 200, data: ascii('upload size:4096'), header: {} })
+  clock.advance(100)
+  requester.calls[1]!.options.success({ statusCode: 200, data: ascii('upload size:4095'), header: {} })
+  assert.ok((await outcome(operation)) instanceof Error)
 })
