@@ -18,29 +18,33 @@ function createFixture(read: (cursor?: string) => Promise<CloudPageV1<PostSummar
   return { pager, calls, snapshots, latest: () => snapshots.at(-1)! }
 }
 
-test('分页保留服务端顺序，去掉页内和跨页重复 ID，合并前校验锚点', async () => {
+test('分页保留服务端顺序，去掉页内和跨页重复 ID，锚点不一致时从第一页刷新恢复', async () => {
   const items = [postSummary('first'), postSummary('second'), postSummary('third')]
   let pageTwo = page([items[1], items[2]], null, 3000)
   const { pager, calls, latest } = createFixture(async cursor => cursor ? pageTwo : page([items[0], items[0], items[1]], 'second-page'))
   await pager.reset()
+  assert.deepEqual(latest().state, { status: 'ready', items: items.slice(0, 2), hasMore: true })
+
+  // 第二页的 asOfMs 与首屏不一致：续翻拿到的游标不属于同一快照，按游标失效
+  // 从第一页刷新，而不是把不一致的页拼进列表。
   await pager.loadMore()
-  assert.equal(latest().state.status, 'more-error')
-  assert.deepEqual(latest().state.items, items.slice(0, 2))
-  assert.equal(latest().state.hasMore, true)
+  assert.deepEqual(calls, [undefined, 'second-page', undefined])
+  assert.deepEqual(latest().state, { status: 'ready', items: items.slice(0, 2), hasMore: true })
 
   pageTwo = page([items[1], items[2], items[2]])
   await Promise.all([pager.loadMore(), pager.loadMore()])
-  assert.deepEqual(calls, [undefined, 'second-page', 'second-page'])
+  assert.deepEqual(calls, [undefined, 'second-page', undefined, 'second-page'])
   assert.deepEqual(latest().state, { status: 'ready', items, hasMore: false })
 })
 
-test('列表可越过无可见项目的中间页，重复游标转到可重试错误', async () => {
-  const { pager, latest } = createFixture(async cursor => page([], cursor ?? 'scan-more'))
+test('列表可越过无可见项目的中间页，重复游标触发刷新恢复', async () => {
+  const { pager, calls, latest } = createFixture(async cursor => page([], cursor ?? 'scan-more'))
   await pager.reset()
   assert.deepEqual(latest().state, { status: 'ready', items: [], hasMore: true })
+  // 重复游标与锚点不一致同属「续翻无效」，走同一条刷新恢复路径。
   await pager.loadMore()
-  assert.equal(latest().state.status, 'more-error')
-  assert.equal(latest().state.hasMore, true)
+  assert.deepEqual(calls, [undefined, 'scan-more', undefined])
+  assert.deepEqual(latest().state, { status: 'ready', items: [], hasMore: true })
 })
 
 test('筛选切换和卸载不会提交较早的响应', async () => {

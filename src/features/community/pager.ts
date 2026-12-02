@@ -1,5 +1,4 @@
 import type { CloudPageV1 } from '../../../shared/cloud/index.ts'
-import { WechatCloudError } from '../../platform/wechat/cloud.ts'
 import { CommunityReadError } from './index.ts'
 
 type PageStatus = 'loading' | 'refreshing' | 'loading-more' | 'ready' | 'first-error' | 'more-error'
@@ -48,7 +47,7 @@ export function createCommunityPager<Item>(
         return
       }
       if (cursor !== undefined && (page.asOfMs !== asOfMs || (page.nextCursor !== null && seenCursors.has(page.nextCursor)))) {
-        throw new WechatCloudError('invalid-response')
+        throw new CommunityReadError('CURSOR_INVALID')
       }
 
       const merged = cursor === undefined ? [] : items.slice()

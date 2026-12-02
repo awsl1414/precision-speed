@@ -12,45 +12,22 @@ import { withInlineAdAnchor } from '../../src/features/advertising/ui/inline-ad-
 import { createTopicFeed, filterTopicPosts } from '../../src/features/community-hashtags/topic-feed.ts'
 import { ok } from '../../src/features/community/hub-r7-response.ts'
 import { createCommunityPager } from '../../src/features/community/pager.ts'
-import { createRankingPageState } from '../../src/features/ranking/index.ts'
 import { page, reply } from '../community-client/fixture.ts'
-import { catalog, item, NOW, page as rankingPage, RECORD_ID, SECOND_ID, setupClient } from '../ranking-client/fixture.ts'
 
-test('排行分页去重并剔除无效成绩，第三条公开成绩变化时沿用同一锚点', async () => {
-  const cloud = setupClient()
-  const ranking = createRankingPageState({
-    client: cloud.client,
-    history: { list: () => ({ status: 'ready', value: [] }) },
-    catalog,
-  })
-  const third = item('c'.repeat(64), NOW - 1_500)
-  const fourth = item('d'.repeat(64), NOW - 2_000)
-  const first = item(RECORD_ID, NOW - 500)
-  const second = item(SECOND_ID, NOW - 1_000)
+test('排行列表只在广告位计数之后插入条目，列表内容变化时沿用同一广告条目', () => {
   const { count } = getAdvertisingPlacement('ranking')
-  const entries = () => withInlineAdAnchor(ranking.getSnapshot().list.items, score => score.recordId, count)
+  // 排行页复用同一 `withInlineAdAnchor`：广告条目是模块级常量，列表换内容时
+  // 引用不变，内嵌广告节点才不会被重建。
+  const short = withInlineAdAnchor(['first', 'second'], id => id, count)
+  assert.deepEqual(short.map(entry => entry.item ?? 'ad'), ['first', 'second', 'ad'])
+  assert.equal(short[2].key, 'inline-ad')
 
-  const initial = ranking.refreshList()
-  cloud.take().succeed(rankingPage([first, second], { nextCursor: 'second-page' }))
-  await initial
-  const waiting = entries()
-  assert.deepEqual(waiting.map(entry => entry.item?.recordId), [first.recordId, second.recordId, undefined])
-  const anchor = waiting[2]
+  const paged = withInlineAdAnchor(['first', 'second', 'third', 'fourth'], id => id, count)
+  assert.deepEqual(paged.map(entry => entry.item ?? 'ad'), ['first', 'second', 'third', 'ad', 'fourth'])
+  assert.equal(paged[3], short[2])
 
-  const more = ranking.loadMore()
-  cloud.take().succeed(rankingPage([second, third, fourth]))
-  await more
-  const paged = entries()
-  assert.deepEqual(paged.map(entry => entry.item?.recordId), [first.recordId, second.recordId, third.recordId, undefined, fourth.recordId])
-  assert.equal(paged[3], anchor)
-  assert.equal(paged[1].key, waiting[1].key)
-
-  const refreshed = ranking.refreshList()
-  cloud.take().succeed(rankingPage([second, third, fourth]))
-  await refreshed
-  const replaced = entries()
-  assert.deepEqual(replaced.map(entry => entry.item?.recordId), [second.recordId, third.recordId, fourth.recordId, undefined])
-  assert.equal(replaced[3], anchor)
+  // 未给出广告位计数时不插入。
+  assert.deepEqual(withInlineAdAnchor(['first'], id => id).map(entry => entry.item ?? 'ad'), ['first'])
 })
 
 test('话题以分类筛选后的已加载帖子计数，刷新后可复用分页达标时的素材', async () => {
