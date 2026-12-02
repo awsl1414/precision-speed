@@ -154,7 +154,9 @@ export function comparisonCopy(state: ComparisonSnapshot, input: { readonly load
       return { ...base, message: '无法确认比较时限，请检查设备时间。' }
     case 'history':
       // 历史读取失败没有可比较目标，因此单独给「重试对比」重新读一次本机历史。
-      return { ...base, message: '无法读取本机测速历史', action: 'retry' }
+      // 文案与测速历史页、发帖附件选择一致（T29 H1）：失败多可重试，故用「暂未」；
+      // 「本机」不能省，本页与附件页同时存在远端成绩，去掉会被读成远端也读不到。
+      return { ...base, message: '暂未读取本机测速历史', action: 'retry' }
     case 'loading':
       return { ...base, message: '正在查询对比…' }
     case 'insufficient':

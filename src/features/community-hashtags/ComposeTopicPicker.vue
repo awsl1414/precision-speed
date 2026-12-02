@@ -104,7 +104,7 @@ function selectTopic(topicId?: string) {
     open
     kind="sheet"
     long-content
-    title="关联话题"
+    title="添加话题"
     dismiss-label="关闭"
     :bottom-inset="bottomInset"
     :top-inset="topInset"

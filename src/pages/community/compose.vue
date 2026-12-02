@@ -29,7 +29,7 @@ import ComposeImages from '../../features/community-media/ComposeImages.vue'
 import { useCommunityImageGroup } from '../../features/community-media/read-runtime'
 import { categoryLabels } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
-import { countCommunityText, textLimits } from '../../features/community/text-draft'
+import { formatTextLimitHint, textLimits } from '../../features/community/text-draft'
 import { speedHistory, speedUnitPreference } from '../../features/history/runtime'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
 import { rankingScoreCatalog } from '../../features/ranking/ranking-services'
@@ -45,12 +45,8 @@ const { identity } = communitySources
 // Hub 模式不含图片上传；不构造旧云媒体草稿，避免入口隐藏后仍有旧云副作用。
 const current = ref(createAuthorDraft(undefined, communitySources.hub ? undefined : createComposeImages))
 const draft = computed(() => current.value.text)
-function textLimitLabel(value: string, limit: number) {
-  const count = countCommunityText(value.trim())
-  return count === undefined ? `最多 ${limit} 字` : `${count} / ${limit}`
-}
-const titleLimitLabel = computed(() => textLimitLabel(draft.value.title, textLimits.title))
-const bodyLimitLabel = computed(() => textLimitLabel(draft.value.body, textLimits.post))
+const titleLimitLabel = computed(() => formatTextLimitHint(draft.value.title, textLimits.title))
+const bodyLimitLabel = computed(() => formatTextLimitHint(draft.value.body, textLimits.post))
 const confirmationOpen = ref(false)
 const busy = ref(false)
 const prompt = ref<IdentityPrompt | null>(null)
@@ -139,7 +135,7 @@ const topicRows = computed(() => topics.value.map((topic, index) => ({
 const topicsFull = computed(() => topics.value.length >= maxDraftTopics)
 const topicLimitMessage = '已选满 5 个，移除后可以继续添加。'
 const topicCountLabel = computed(() => `${topics.value.length} / ${maxDraftTopics}`)
-const topicAddLabel = computed(() => topics.value.length ? '＋ 继续关联' : '＃ 关联话题')
+const topicAddLabel = computed(() => topics.value.length ? '＋ 继续添加' : '＃ 添加话题')
 const pickerOpen = ref(false)
 const pickerQuery = ref('')
 const pickerFromBody = ref(false)

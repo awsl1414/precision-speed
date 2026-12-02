@@ -16,11 +16,7 @@ const score = computed(() => presentPublicScoreAttachment(props.attachment, unit
 
 <template>
   <view class="public-score-attachment">
-    <view class="public-score-attachment__heading">
-      <text>附带测速 · {{ score.network }}</text>
-      <text class="public-score-attachment__source">{{ score.source }}</text>
-    </view>
-    <text class="public-score-attachment__node">{{ score.nodeLabel }}</text>
+    <text class="public-score-attachment__byline">{{ score.byline }}</text>
     <SpeedMetrics
       :download="score.metrics.download"
       :upload="score.metrics.upload"
@@ -39,35 +35,16 @@ const score = computed(() => presentPublicScoreAttachment(props.attachment, unit
   border-radius: 15px;
 }
 
-.public-score-attachment__heading,
+.public-score-attachment__byline,
 .public-score-attachment__note {
+  display: block;
   font-size: 12px;
   line-height: 18px;
   color: var(--ps-color-muted);
-}
-
-.public-score-attachment__heading {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  justify-content: space-between;
-}
-
-.public-score-attachment__source {
-  flex: none;
-  color: var(--ps-color-accent);
-}
-
-.public-score-attachment__node,
-.public-score-attachment__note {
-  display: block;
-}
-
-.public-score-attachment__node {
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 20px;
-  color: var(--ps-color-text);
   overflow-wrap: anywhere;
+}
+
+.public-score-attachment__byline {
+  margin-bottom: 2px;
 }
 </style>

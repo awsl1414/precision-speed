@@ -30,6 +30,20 @@ export function countCommunityText(text: string): number | undefined {
   return count
 }
 
+/**
+ * 字数提示：用实时计数说明已经写了多少（T29 C2 采信 §03A/§03B/§60 的计数器形态）。
+ * 计数只覆盖上限，因此空内容和超长这两处没有可信的 1–N 区间时，要同时给出区间，
+ * 否则「至少 1 字」这条下限信息会在计数器形态下丢失。
+ */
+export function formatTextLimitHint(text: string, limit: number): string {
+  const bounds = `限 1–${limit} 字`
+  const count = countCommunityText(text.trim())
+  if (count === undefined) {
+    return bounds
+  }
+  return count === 0 || count > limit ? `${count} / ${limit}，${bounds}` : `${count} / ${limit}`
+}
+
 function exceedsLimit(text: string, max: number): boolean {
   if (text.length <= max) {
     return false

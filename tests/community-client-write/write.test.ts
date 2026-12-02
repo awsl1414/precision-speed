@@ -7,7 +7,7 @@ import { createIdentityService } from '../../server/modules/identity/index.ts'
 import { createMemoryIdentityStore } from '../../server/modules/identity/memory.ts'
 import { createCommunityClient } from '../../src/features/community/index.ts'
 import { bindCommunityOwnership } from '../../src/features/community/ownership.ts'
-import { countCommunityText, validatePostDraft, validateReplyDraft } from '../../src/features/community/text-draft.ts'
+import { countCommunityText, formatTextLimitHint, textLimits, validatePostDraft, validateReplyDraft } from '../../src/features/community/text-draft.ts'
 import { communityCommand, createCommunityWriter } from '../../src/features/community/write.ts'
 import { createIdentityClient } from '../../src/features/identity/index.ts'
 import { createWechatCloud } from '../../src/platform/wechat/cloud.ts'
@@ -93,6 +93,14 @@ test('先校验分类、去除首尾空白，并校验中英文长度边界', ()
   assert.deepEqual(validatePostDraft(draft.draftId, { ...draft, title: `  ${draft.title}\n` }), { input: draft })
 })
 
+test('字数提示用实时计数，并在空内容和超长时补回 1–N 的上下限', () => {
+  assert.equal(formatTextLimitHint('', textLimits.title), '0 / 40，限 1–40 字')
+  assert.equal(formatTextLimitHint('   ', textLimits.title), '0 / 40，限 1–40 字', '只有空白等同于没写')
+  assert.equal(formatTextLimitHint('网络波动', textLimits.title), '4 / 40')
+  assert.equal(formatTextLimitHint('题'.repeat(40), textLimits.title), '40 / 40')
+  assert.equal(formatTextLimitHint('题'.repeat(41), textLimits.title), '41 / 40，限 1–40 字')
+})
+
 test('标题计数按可见字素计算，宿主缺少字素分割能力时不猜测复合字素', async ({ mock }) => {
   assert.equal(countCommunityText('网络e\u0301👩‍💻'), 4)
   mock.property(Intl, 'Segmenter', undefined)
@@ -100,6 +108,9 @@ test('标题计数按可见字素计算，宿主缺少字素分割能力时不�
   const fallback = await import(moduleUrl.href) as typeof import('../../src/features/community/text-draft.ts')
   assert.equal(fallback.countCommunityText('网速Wi-Fi'), 7)
   assert.equal(fallback.countCommunityText('网络e\u0301👩‍💻'), undefined)
+  assert.equal(fallback.formatTextLimitHint('网速Wi-Fi', textLimits.title), '7 / 40')
+  // 宿主缺少字素分割能力时只能给区间，不能猜计数。
+  assert.equal(fallback.formatTextLimitHint('网络e\u0301👩‍💻', textLimits.title), '限 1–40 字')
 })
 
 test('取消和失败保留原确认，登录成功后要由用户再确认，期间拦截并发操作', async () => {
