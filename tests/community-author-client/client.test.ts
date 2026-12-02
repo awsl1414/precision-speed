@@ -450,14 +450,14 @@ test('修订回包和查询都失败时保留原请求，换号后不查询、�
   assert.equal(f.writes().length, 2)
 })
 
-test('旧服务未开放作者读取时保留审核失败草稿，不重传已知失败', async () => {
+test('旧服务不具备作者读取能力时保留审核失败草稿，不重传已知失败', async () => {
   const f = fixture()
   const token = await f.switchAccount(accountA)
   f.disableAuthorReads()
   f.verdict.title = 'unavailable'
-  assert.match(await f.submit(), /作者服务暂未开放/)
+  assert.match(await f.submit(), /作者服务暂不可用/)
   assert.ok(f.draft.attempt)
-  assert.match(await f.submit(), /作者服务暂未开放/)
+  assert.match(await f.submit(), /作者服务暂不可用/)
   await assert.rejects(f.author.mine({}, token), AuthorServiceUnavailable)
   assert.equal(f.writes().length, 1)
   assert.equal(f.draft.text.title, '  网络记录 ')

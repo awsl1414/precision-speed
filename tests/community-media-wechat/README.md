@@ -20,7 +20,7 @@
 
 ## 发帖页联动
 
-`createComposeImageFactory` 需要显式注入带图发布支持及受信任的上传 origin。默认发布页调用省略该配置。联动开放需要在目标环境验证微信上传域名、私有存储、`community.reserveImages`、`community.completeImage`、`community.cancelImages`，以及 `community.submitPost` 对帖子配图的有序绑定与 `pending` 回执。还需要验证媒体审核回调、作者状态查询和通过审核后的可见性。`imageIds` 明确被拒绝时保留草稿并显示服务未开放。
+`createComposeImageFactory` 需要显式注入带图发布支持及受信任的上传 origin。默认发布页调用省略该配置。联动开放需要在目标环境验证微信上传域名、私有存储、`community.reserveImages`、`community.completeImage`、`community.cancelImages`，以及 `community.submitPost` 对帖子配图的有序绑定与 `pending` 回执。还需要验证媒体审核回调、作者状态查询和通过审核后的可见性。`imageIds` 明确被拒绝时保留草稿，文案按原因分开：能力未交付（`unsupported`）说「随帖附带图片的能力尚未实现」，配图本身不可用说「图片不可用，请检查配图后重新确认」，不笼统说成服务未开放。
 
 停止上传或离开草稿会中止可中止的传输并撤销已知的未提交槽位。停止后保留已封存的图片，供下一次确认复用。云函数请求只提供 Promise，尚未返回 ID 或撤销失败的槽位由服务端租约回收。提交结果未知期间保留原请求及关联图片供查询或重放。
 

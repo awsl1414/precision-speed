@@ -6,6 +6,7 @@ import type { CommunityCategory, CommunityClient, PostDetail, PostSummary, Reply
 import { validateTopicName } from '../../../shared/community/topic-name.ts'
 import { WechatCloudError } from '../../platform/wechat/cloud.ts'
 import { hasCommunityImageCover, isCommunityImageIds } from '../community-media/image-projection.ts'
+import { serviceUnavailable } from '../service-availability/copy.ts'
 
 export type { CommunityCategory, CommunityClient, PostDetail, PostSummary, ReplyItem } from './contracts.ts'
 
@@ -197,7 +198,7 @@ export function isMissingPost(error: unknown): boolean {
 }
 
 export function describeReadError(error: unknown, fallback: string): string {
-  return error instanceof WechatCloudError && error.reason === 'not-configured' ? '社区服务暂未开放。' : fallback
+  return error instanceof WechatCloudError && error.reason === 'not-configured' ? serviceUnavailable('社区') : fallback
 }
 
 export const categoryLabels: Record<CommunityCategory, string> = {
