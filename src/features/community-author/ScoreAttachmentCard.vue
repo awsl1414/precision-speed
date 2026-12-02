@@ -7,6 +7,8 @@ import { formatScoreAttachmentByline, scoreAttachmentReadingsNote, scoreAttachme
 const props = defineProps<{
   record: ScoreAttachmentView
   preview?: boolean
+  /** 附件当前不可随帖发布时的说明；草稿摘要与发布确认用它提醒，而不是只等提交被拒。 */
+  unavailable?: string
 }>()
 
 // 抽屉行与草稿摘要都先给「节点 · 网络」（T29 C4 采信 §60 的节点行）：用户要挑的是
@@ -23,6 +25,7 @@ const byline = computed(() => formatScoreAttachmentByline({
   <view class="score-attachment">
     <text class="score-attachment__byline">{{ byline }}</text>
     <text v-if="record.completedAt" class="score-attachment__detail">{{ record.completedAt }}</text>
+    <text v-if="unavailable" class="score-attachment__detail score-attachment__unavailable">{{ unavailable }}</text>
     <SpeedMetrics
       :download="record.metrics.download"
       :upload="record.metrics.upload"
@@ -57,5 +60,9 @@ const byline = computed(() => formatScoreAttachmentByline({
 
 .score-attachment__note {
   padding-bottom: 10px;
+}
+
+.score-attachment__unavailable {
+  color: var(--ps-color-warning);
 }
 </style>

@@ -48,7 +48,9 @@ export const category = members('networkExperience', 'broadbandPlan')
 const state = members('published', 'rejected', 'reviewUnavailable', 'takenDown')
 const yes: Guard<true> = (value): value is true => value === true
 const no: Guard<false> = (value): value is false => value === false
-const field = members('input', 'draftId', 'category', 'title', 'body', 'expectedRevision', 'unpublishedOnly', 'limit', 'idempotencyKey', 'mutationStartedAtMs')
+// `imageIds` 与 `scoreReport` 是 T36 定的拒绝字段：Hub 对未交付的帖子附件回 422 not_implemented，
+// 并在这两个字段上标 `unsupported`。读侧靠它们把「能力未交付」与「用户填错」分开。
+const field = members('input', 'draftId', 'category', 'title', 'body', 'expectedRevision', 'unpublishedOnly', 'limit', 'idempotencyKey', 'mutationStartedAtMs', 'imageIds', 'scoreReport')
 const reason = members('invalid', 'unsupported', 'length', 'rejected', 'unavailable')
 
 export type Category = Guarded<typeof category>

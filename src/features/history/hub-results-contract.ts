@@ -19,6 +19,7 @@ export type OwnResultsErrorCode
     | 'NOT_FOUND'
     | 'CONFLICT'
     | 'INVALID'
+    | 'NOT_IMPLEMENTED'
     | 'RATE_LIMITED'
     | 'PROTOCOL'
 
@@ -222,6 +223,11 @@ export function decodeOwnResultsResponse(response: HubHttpResponse, accepted: re
   }
   if (conflicts.includes(pair)) {
     return failure('CONFLICT', { status })
+  }
+  // `501 not_implemented` 是 Hub 侧能力未交付，不是依赖故障也不是协议异常：
+  // 既不能归为可重试的 UNAVAILABLE，也不能归为不可解释的 PROTOCOL。
+  if (pair === '501/not_implemented') {
+    return failure('NOT_IMPLEMENTED', { status })
   }
   if (body.details !== null) {
     return failure('PROTOCOL', { status })

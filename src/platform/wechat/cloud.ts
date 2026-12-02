@@ -49,6 +49,7 @@ const cloudErrorCodes = {
   CONTENT_REJECTED: true,
   REVIEW_UNAVAILABLE: true,
   RATE_LIMITED: true,
+  NOT_IMPLEMENTED: true,
   UNAVAILABLE: true,
 } satisfies Record<CloudErrorCode, true>
 const recognizedErrorCodes = Object.keys(cloudErrorCodes)

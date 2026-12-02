@@ -125,6 +125,9 @@ const receiptCover = computed(() => previewImages.value[0]?.path)
 const receiptOtherImages = computed(() => previewImages.value.slice(1))
 const scoreIssue = computed(() => current.value.scoreIssue)
 const hasConfirmedAttachment = computed(() => !!current.value.confirmedAttachment)
+// 附件当前不可随帖发布时由装配层给出的说明（见 community-author/sources）。
+// 页面只展示这个事实，不按后端来源判断功能是否显示：入口照常可用。
+const scoreUnavailable = communitySources.scoreAttachmentNotice
 const topics = computed(() => current.value.topics ?? [])
 const topicRows = computed(() => topics.value.map((topic, index) => ({
   ...topic,
@@ -978,7 +981,7 @@ async function back() {
             <text>{{ selectedScore ? '测速记录' : '添加测速记录' }}</text>
             <text class="compose-score__entry-hint">{{ selectedScore ? '查看' : '选填' }} ›</text>
           </button>
-          <ScoreAttachmentCard v-if="selectedScore" :record="selectedScore" />
+          <ScoreAttachmentCard v-if="selectedScore" :record="selectedScore" :unavailable="scoreUnavailable" />
           <text v-if="scoreIssue" class="compose-form__error" role="alert">{{ scoreIssue }}</text>
         </view>
         <text v-if="error && !confirmationOpen" class="compose-form__error" role="alert">{{ error }}</text>
@@ -1017,6 +1020,7 @@ async function back() {
       :records="scoreRows"
       :read-failed="scoreReadFailed"
       :selected-id="selectedScore?.id"
+      :notice="scoreUnavailable"
       :bottom-inset="layout.bottomInset"
       :top-inset="sheetTopInset"
       @close="closeScoreOverlay"
@@ -1158,7 +1162,7 @@ async function back() {
         </view>
       </view>
       <view v-if="selectedScore && (!retryingReview || recovering)" class="compose-score">
-        <ScoreAttachmentCard :record="selectedScore" preview />
+        <ScoreAttachmentCard :record="selectedScore" preview :unavailable="scoreUnavailable" />
       </view>
       <text v-if="!recovering && !retryingReview" class="compose-preview__visibility">{{ confirmationVisibility }}</text>
       <text v-if="error" class="compose-form__error" role="alert">{{ error }}</text>

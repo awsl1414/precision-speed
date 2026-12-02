@@ -92,6 +92,15 @@ test('404 与 503 分开：未知不降为不存在，依赖故障不提示盲�
   assert.equal(failureOf(decodeOwnResultsResponse(response(403, errorBody('consent_required')), [200])).code, 'PROTOCOL')
 })
 
+test('501 not_implemented 归为未实现能力：既不是依赖故障，也不是协议异常', () => {
+  const error = failureOf(decodeOwnResultsResponse(response(501, errorBody('not_implemented')), [200]))
+  assert.equal(error.code, 'NOT_IMPLEMENTED')
+  assert.equal(error.retryable, false)
+  assert.equal(error.status, 501)
+  // 同状态码的其它码仍是协议异常，不因数字相近而合流。
+  assert.equal(failureOf(decodeOwnResultsResponse(response(501, errorBody('other_code')), [200])).code, 'PROTOCOL')
+})
+
 test('401 只在合同挑战时归为需认证；畸形 401 与缺 no-store 都算协议异常', () => {
   const challenge = response(401, errorBody('unauthorized'), { 'www-authenticate': 'Bearer' })
   assert.equal(failureOf(decodeOwnResultsResponse(challenge, [200])).code, 'AUTH_REQUIRED')

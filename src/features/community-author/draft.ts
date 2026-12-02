@@ -492,8 +492,9 @@ export function createAuthorDraftSubmission({
         draft.scoreIssue = scoreIssue
         return scoreIssue
       }
-      if (command.input.imageIds.length && code === 'BAD_REQUEST'
-        && issues.some(issue => issue.field === 'imageIds' && issue.reason === 'unsupported')) {
+      // 附件能力未交付（T36 定的 422 not_implemented）是已确定的拒绝，不是待查结果：
+      // 清掉原动作，避免页面停在「确认提交状态」上反复查询；文案由 describeWriteError 给出。
+      if (code === 'NOT_IMPLEMENTED') {
         draft.attempt = undefined
         return result.message
       }
