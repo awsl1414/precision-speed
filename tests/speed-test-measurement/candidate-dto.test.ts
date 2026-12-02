@@ -88,3 +88,39 @@ test('吞吐端点不改变同主机去重规则：同主机同端口仍只允�
   const twin = candidate({ id: 'fixture-site-b', socketUrl: `wss://${HOST}:${PORT}/other` })
   assert.equal(parse({ ...envelope(candidate()), candidates: [candidate(), twin] }), undefined)
 })
+
+// Hub 按 settings.products.precision_speed.budget 下发预算，默认每方向 10 秒、下载 1 GiB、
+// 上传 100 MiB。客户端只校验宿主可观测的上下界，不写死这组默认值。
+const HUB_DEFAULT_BUDGET = {
+  selectionMaxMs: 1200,
+  selectionMaxRequests: 1,
+  downloadMaxMs: 10_000,
+  uploadMaxMs: 10_000,
+  downloadMaxBytes: 1_073_741_824,
+  uploadMaxBytes: 104_857_600,
+  totalMaxBytes: 1_178_599_424,
+}
+
+test('预算接受 Hub 默认的 10 秒 / 1 GiB / 100 MiB，并保留原值不做截断', () => {
+  const parsed = parse(envelope(candidate({ budget: HUB_DEFAULT_BUDGET })))
+  assert.ok(parsed)
+  assert.deepEqual(parsed.candidates[0].budget, HUB_DEFAULT_BUDGET)
+})
+
+test('预算接受上界内的其它 Hub 配置，超出上界整条拒绝而不是截断', () => {
+  const inRange = { ...HUB_DEFAULT_BUDGET, downloadMaxMs: 60_000, uploadMaxMs: 1, totalMaxBytes: 8 * 1024 ** 3 }
+  assert.ok(parse(envelope(candidate({ budget: inRange }))))
+
+  for (const budget of [
+    { ...HUB_DEFAULT_BUDGET, downloadMaxMs: 60_001 },
+    { ...HUB_DEFAULT_BUDGET, uploadMaxMs: 0 },
+    { ...HUB_DEFAULT_BUDGET, downloadMaxMs: 10_000.5 },
+    { ...HUB_DEFAULT_BUDGET, totalMaxBytes: 8 * 1024 ** 3 + 1 },
+    { ...HUB_DEFAULT_BUDGET, totalMaxBytes: 1_073_741_824, downloadMaxBytes: 1_073_741_825 },
+    { ...HUB_DEFAULT_BUDGET, uploadMaxBytes: 104_857_601, totalMaxBytes: 104_857_600 },
+    { ...HUB_DEFAULT_BUDGET, uploadMaxBytes: 0 },
+    { ...HUB_DEFAULT_BUDGET, selectionMaxRequests: 2 },
+  ]) {
+    assert.equal(parse(envelope(candidate({ budget }))), undefined, JSON.stringify(budget))
+  }
+})

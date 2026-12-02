@@ -83,7 +83,10 @@ test('N01/N02: confirmed fields and additions; reject an entire structurally inv
     withStation({ label: 'line\nbreak' }),
     withStation({ expiresAtMs: response.expiresAtMs - 1 }),
     withStation({ budget: { ...station.budget, selectionMaxRequests: 2 } }),
-    withStation({ budget: { ...station.budget, uploadMaxMs: 6001 } }),
+    withStation({ budget: { ...station.budget, uploadMaxMs: 60_001 } }),
+    withStation({ budget: { ...station.budget, downloadMaxMs: 0 } }),
+    withStation({ budget: { ...station.budget, totalMaxBytes: 8 * 1024 ** 3 + 1 } }),
+    withStation({ budget: { ...station.budget, downloadMaxBytes: 0 } }),
     withStation({ budget: { ...station.budget, totalMaxBytes: 10 } }),
     withStation({ control: { kind: 'socket', url: station.control.url } }),
     withStation({ control: { ...station.control, url: 'https://b.node-a.example.invalid/hello' } }),
@@ -94,11 +97,21 @@ test('N01/N02: confirmed fields and additions; reject an entire structurally inv
   }
   assert.equal(parseCandidateDtoV1(Uint8Array.of(0xFF).buffer), undefined)
   for (const url of [
-    'ws://node-a.example.invalid/ws', 'wss://127.0.0.1/ws', 'wss://0x7f.1/ws', 'wss://[::1]/ws',
-    'wss://node-a.example.invalid./ws', 'wss://*.example.invalid/ws', 'wss://localhost/ws',
-    'wss://node-a.example.invalid:0/ws', 'wss://node-a.example.invalid:65536/ws', 'wss://node-a.example.invalid:/ws',
-    'wss://user@node-a.example.invalid/ws', 'wss://node-a.example.invalid/ws#f', 'wss://node-a.example.invalid/ws?q=1',
-    'wss://node-a.example.invalid\\ws', 'wss://node-a.example.invalid/ws\n',
+    'ws://node-a.example.invalid/ws',
+    'wss://127.0.0.1/ws',
+    'wss://0x7f.1/ws',
+    'wss://[::1]/ws',
+    'wss://node-a.example.invalid./ws',
+    'wss://*.example.invalid/ws',
+    'wss://localhost/ws',
+    'wss://node-a.example.invalid:0/ws',
+    'wss://node-a.example.invalid:65536/ws',
+    'wss://node-a.example.invalid:/ws',
+    'wss://user@node-a.example.invalid/ws',
+    'wss://node-a.example.invalid/ws#f',
+    'wss://node-a.example.invalid/ws?q=1',
+    'wss://node-a.example.invalid\\ws',
+    'wss://node-a.example.invalid/ws\n',
   ]) {
     assert.equal(parse(withStation({ socketUrl: url, control: { kind: 'socket' } })), undefined, url)
   }
@@ -135,7 +148,9 @@ test('N02: once per active read, Retry-After fences user attempts, no automatic 
     calls++
     assert.deepEqual(input, {
       path: '/api/v1/apps/ps-a/precision-speed/speed-tests/candidates?use_ip_hint=false',
-      method: 'GET', maxResponseBytes: 32768, deadlineMs: 30100,
+      method: 'GET',
+      maxResponseBytes: 32768,
+      deadlineMs: 30100,
     })
     return operation(calls === 1
       ? { status: 429, headers: { 'Retry-After': '2' }, body: body({ code: 'too_many_requests', message: '限流', details: null }) }
@@ -159,7 +174,9 @@ test('N02/N04: filter unknown adapters only after whole-batch validation and kee
   const last = { ...other, id: 'last', adapterId: station.adapterId, socketUrl: 'wss://node-c.example.invalid/ws' }
   for (const candidates of [[station, other, last], [station, { ...other, expiresAtMs: 0 }, last]]) {
     const read = createCandidateSourceV1({
-      clock, appKey: 'ps-a', isSupportedAdapter: key => key === station.adapterId,
+      clock,
+      appKey: 'ps-a',
+      isSupportedAdapter: key => key === station.adapterId,
       request: () => operation({ status: 200, headers: {}, body: body({ ...response, candidates }) }),
     })
     const outcome = await read(readRound).result
@@ -168,7 +185,7 @@ test('N02/N04: filter unknown adapters only after whole-batch validation and kee
     }
     else {
       assert.equal(outcome.kind, 'ready')
-      if (outcome.kind !== 'ready') throw new Error('missing batch')
+      if (outcome.kind !== 'ready') { throw new Error('missing batch') }
       assert.deepEqual(outcome.batch.candidates.map(candidate => candidate.id), [station.id, 'last'])
       assert.equal(outcome.batch.deadlineMs, 30_100)
       assert.equal(selectionDeadlineMs(outcome.batch, outcome.batch.candidates[0], 100, true), 1300)
@@ -191,7 +208,7 @@ test('N04: request consumes snapshot TTL and selection takes the lowest deadline
     }
     else {
       assert.equal(outcome.kind, 'ready')
-      if (outcome.kind !== 'ready') throw new Error('missing batch')
+      if (outcome.kind !== 'ready') { throw new Error('missing batch') }
       const { batch } = outcome
       assert.equal(batch.deadlineMs, 1000)
       assert.equal(selectionDeadlineMs(batch, batch.candidates[0], 999, true), 1000)
@@ -205,8 +222,10 @@ test('N04/N05: candidate request cancellation and whole-round expiration discard
     const pending = deferred<{ status: number, headers: {}, body: ArrayBuffer }>()
     const read = createCandidateSourceV1({ clock, appKey: 'ps-a', isSupportedAdapter: () => true, request: () => pending })
     const attempt = read(readRound)
-    if (cancel) attempt.cancel()
-    else clock.move(30_000)
+    if (cancel) {
+      attempt.cancel()
+    }
+    else { clock.move(30_000) }
     assert.equal((await attempt.result).kind, cancel ? 'cancelled' : 'timeout')
     assert.equal(pending.cancels(), 1)
     pending.resolve({ status: 429, headers: { 'Retry-After': '10' }, body: body(null) })
@@ -229,7 +248,6 @@ function measurement(options: {
   socketUrl?: string
   waitForDownload?: ReturnType<typeof deferred<unknown>>
   waitForUpload?: ReturnType<typeof deferred<unknown>>
-  profile?: 'wifi' | 'conservative'
 } = {}) {
   const clock = fakeClock()
   const dto = parse(withStation({ budget: options.budget ?? station.budget, socketUrl: options.socketUrl ?? station.socketUrl }))!
@@ -239,41 +257,42 @@ function measurement(options: {
     batch: { snapshotVersion, measurementRound, candidates: dto.candidates, deadlineMs: options.deadlineMs ?? 30_100 },
     candidateId: station.id,
     clock,
-    profile: options.profile ?? 'conservative',
-    adapterFor: id => options.supported !== false && id === station.adapterId ? {
-      authorize: candidate => options.authorized !== false && candidate.socket.explicitPort === 51090 ? endpointFingerprint : undefined,
-      open(candidate, round) {
-        assert.equal(candidate.socket.url, station.socketUrl)
-        assert.deepEqual(round, identity)
-        calls.push('open')
-        return {
-          download(limit) {
-            calls.push('download')
-            limits.push(limit)
-            if (options.waitForDownload) return options.waitForDownload
-            clock.move(1024)
-            return operation(options.download ?? downloadFact)
+    adapterFor: id => options.supported !== false && id === station.adapterId
+      ? {
+          authorize: candidate => options.authorized !== false && candidate.socket.explicitPort === 51090 ? endpointFingerprint : undefined,
+          open(candidate, round) {
+            assert.equal(candidate.socket.url, station.socketUrl)
+            assert.deepEqual(round, identity)
+            calls.push('open')
+            return {
+              download(limit) {
+                calls.push('download')
+                limits.push(limit)
+                if (options.waitForDownload) { return options.waitForDownload }
+                clock.move(1024)
+                return operation(options.download ?? downloadFact)
+              },
+              upload(limit) {
+                calls.push('upload')
+                limits.push(limit)
+                if (options.waitForUpload) { return options.waitForUpload }
+                clock.move(512)
+                return operation(options.upload ?? uploadFact)
+              },
+              close: () => { calls.push('close') },
+            }
           },
-          upload(limit) {
-            calls.push('upload')
-            limits.push(limit)
-            if (options.waitForUpload) return options.waitForUpload
-            clock.move(512)
-            return operation(options.upload ?? uploadFact)
-          },
-          close: () => { calls.push('close') },
         }
-      },
-    } : undefined,
+      : undefined,
   })
   return { job, clock, calls, limits }
 }
 
-test('N05: complete same-station, same-round download and server receipt; short complete capped upload is limited', async () => {
+test('N05: complete same-station, same-round download and server receipt; reaching the byte cap is limited', async () => {
   const { job, calls, limits, clock } = measurement()
   assert.deepEqual(await job.result, {
     kind: 'complete',
-    download: { bytes: 65536, elapsedMs: 1024, limited: false },
+    download: { bytes: 65536, elapsedMs: 1024, limited: true },
     upload: { bytes: 65536, elapsedMs: 512, limited: true },
   })
   assert.deepEqual(calls, ['open', 'download', 'upload', 'close'])
@@ -283,8 +302,11 @@ test('N05: complete same-station, same-round download and server receipt; short 
 
 test('N05: no formal upload after handshake, eight-byte marker, missing end, mismatched station or over-budget download', async () => {
   for (const download of [
-    { opened: true }, new Uint8Array(8), { ...downloadFact, validEnd: undefined },
-    { ...downloadFact, endpointFingerprint: 'wrong' }, { ...downloadFact, effectiveBytes: 65537 },
+    { opened: true },
+    new Uint8Array(8),
+    { ...downloadFact, validEnd: undefined },
+    { ...downloadFact, endpointFingerprint: 'wrong' },
+    { ...downloadFact, effectiveBytes: 65537 },
     { ...downloadFact, elapsedMs: 1025 },
   ]) {
     const { job, calls } = measurement({ download })
@@ -295,13 +317,18 @@ test('N05: no formal upload after handshake, eight-byte marker, missing end, mis
 
 test('N05: send success, missing receipt, prior-round receipt, or wrong snapshot cannot complete the round', async () => {
   for (const upload of [
-    { sent: true }, { ...uploadFact, serverReceivedBytes: undefined },
-    { ...uploadFact, ackRound: 'previous-round' }, { ...uploadFact, measurementRound: 'previous-round' },
-    { ...uploadFact, snapshotVersion: 'previous-publication' }, { ...uploadFact, serverReceivedBytes: 65537 },
+    { sent: true },
+    { ...uploadFact, serverReceivedBytes: undefined },
+    { ...uploadFact, ackRound: 'previous-round' },
+    { ...uploadFact, measurementRound: 'previous-round' },
+    { ...uploadFact, snapshotVersion: 'previous-publication' },
+    { ...uploadFact, serverReceivedBytes: 65537 },
   ]) {
     const { job } = measurement({ upload })
     assert.deepEqual(await job.result, {
-      kind: 'partial', reason: 'failed', download: { bytes: 65536, elapsedMs: 1024, limited: false },
+      kind: 'partial',
+      reason: 'failed',
+      download: { bytes: 65536, elapsedMs: 1024, limited: true },
     })
   }
 })
@@ -314,19 +341,24 @@ test('N02/N03: missing adapter or exact-endpoint permission makes zero connectio
   }
 })
 
-test('N04/N05: lower budget limits and consumed bytes forbid further work', async () => {
-  for (const profile of ['wifi', 'conservative'] as const) {
-    const { job, limits } = measurement({
-      profile, budget: { ...station.budget, downloadMaxBytes: 20_000_000, uploadMaxBytes: 20_000_000, totalMaxBytes: 20_000_000 },
-    })
-    assert.equal((await job.result).kind, 'complete')
-    const cap = profile === 'wifi' ? 12_681_216 : 3_244_032
-    assert.equal(limits[0].maxBytes, cap)
-    assert.equal(limits[1].maxBytes, cap - 65536)
-  }
-  const { job, calls } = measurement({ budget: { ...station.budget, totalMaxBytes: 65536 } })
-  assert.equal((await job.result).kind, 'partial')
-  assert.deepEqual(calls, ['open', 'download', 'close'])
+test('N04/N05: byte caps come from the Hub budget and consumed bytes forbid further work', async () => {
+  const { job, limits } = measurement({
+    budget: { ...station.budget, downloadMaxBytes: 20_000_000, uploadMaxBytes: 20_000_000, totalMaxBytes: 20_000_000 },
+  })
+  assert.equal((await job.result).kind, 'complete')
+  assert.equal(limits[0].maxBytes, 20_000_000)
+  assert.equal(limits[1].maxBytes, 20_000_000 - 65536)
+
+  // 低于单向上限的 totalMaxBytes 才是唯一截断来源：不再有第二套网络类型上限。
+  const { job: downloadCap, limits: downloadLimits } = measurement({
+    budget: { ...station.budget, downloadMaxBytes: 40_000, uploadMaxBytes: 40_000, totalMaxBytes: 40_000 },
+  })
+  assert.equal((await downloadCap.result).kind, 'complete')
+  assert.equal(downloadLimits[0].maxBytes, 40_000)
+  assert.equal(downloadLimits[1].maxBytes, 40_000 - 65536)
+  const { job: uploadCap, calls: uploadCalls } = measurement({ budget: { ...station.budget, totalMaxBytes: 65536 } })
+  assert.equal((await uploadCap.result).kind, 'partial')
+  assert.deepEqual(uploadCalls, ['open', 'download', 'close'])
 })
 
 test('N05: a capped upload at its own deadline is partial; cancellation hides even the download', async () => {
@@ -336,8 +368,11 @@ test('N05: a capped upload at its own deadline is partial; cancellation hides ev
     const { job, calls, clock, limits } = measurement({ waitForUpload: pending, budget })
     await new Promise<void>(resolve => setImmediate(resolve))
     assert.deepEqual(limits[1], { deadlineMs: 1637, maxBytes: 65536 })
-    if (cancel) job.cancel()
-    else clock.move(513)
+    if (cancel) {
+      job.cancel()
+    }
+    // 适配器在 1637 到点结算；这一层兜底定时器比它晚 250 ms 才触发。
+    else { clock.move(513 + 250) }
     assert.equal((await job.result).kind, cancel ? 'cancelled' : 'partial')
     pending.resolve(uploadFact)
     assert.deepEqual(calls, ['open', 'download', 'upload', 'close'])
@@ -346,20 +381,30 @@ test('N05: a capped upload at its own deadline is partial; cancellation hides ev
   }
 })
 
-test('N04/N05: expired before opening, cancel/timeout in flight, and equal-deadline callback without timer delivery', async () => {
+test('N04/N05: expired before opening, cancel, and a silent host all stay without a reading', async () => {
   const expired = measurement({ deadlineMs: 100 })
   assert.equal((await expired.job.result).kind, 'timeout')
   assert.deepEqual(expired.calls, [])
-  for (const mode of ['cancel', 'timer', 'callback']) {
+  for (const mode of ['cancel', 'timer']) {
     const pending = deferred<unknown>()
     const { job, clock, calls, limits } = measurement({ waitForDownload: pending, deadlineMs: 1200 })
     assert.equal(limits[0].deadlineMs, 1200)
-    if (mode === 'cancel') job.cancel()
-    else clock.move(1100, mode === 'timer')
+    if (mode === 'cancel') {
+      job.cancel()
+    }
+    // 宿主一直不回：适配器在 1200 到点结算，兜底定时器在 1450 触发。
+    else { clock.move(1350, true) }
     pending.resolve(downloadFact)
     assert.equal((await job.result).kind, mode === 'cancel' ? 'cancelled' : 'timeout')
     assert.deepEqual(calls, ['open', 'download', 'close'])
     assert.equal(pending.cancels(), 1)
     assert.equal(clock.pending(), 0)
   }
+
+  // 宿主恰在窗口末尾交出事实：新口径下它就是这 10 秒的有效样本，不再判 timeout。
+  const pending = deferred<unknown>()
+  const { job, clock } = measurement({ waitForDownload: pending, deadlineMs: 1200 })
+  clock.move(1100, false)
+  pending.resolve(downloadFact)
+  assert.equal((await job.result).kind, 'complete')
 })

@@ -21,7 +21,6 @@ function rig(requestBytes = 65536) {
     batch: { snapshotVersion: 'fixture-release-1', measurementRound: 'round-1', deadlineMs: 30_000, candidates: [station] },
     candidateId: station.id,
     clock,
-    profile: 'conservative',
     adapterFor: id => id === station.adapterId ? adapter : undefined,
   })
   return { clock, requester, sockets, job, station, requestBytes }
@@ -79,23 +78,37 @@ test('取消后适配器封存结果，轮次不产出方向事实', async () =>
   assert.equal(requester.calls[0]!.aborted, 1)
 })
 
-test('下载阶段到点未达上限时轮次判 timeout，适配器也 abort', async () => {
+test('下载到点未达上限时用窗口内已收字节结算，轮次不再判 timeout', async () => {
   const clock = fakeClock(1000)
   const requester = fakeRequester()
   const sockets = fakeConnectSocket()
   const adapter = createWechatMeasurementAdapter({ clock, request: requester.request, connectSocket: sockets.connectSocket })
-  const station = candidate()
+  // 预算把两个方向都压到 500 ms，让「到点」先于「到量」发生。
+  const base = candidate()
+  const station = candidate({ budget: { ...base.budget, downloadMaxMs: 500, uploadMaxMs: 500 } })
   const job = measureCandidate({
-    // 预算把下载压到 500 ms，让「到点」先于「到量」发生。
     batch: { snapshotVersion: 'fixture-release-1', measurementRound: 'round-1', deadlineMs: 30_000, candidates: [station] },
     candidateId: station.id,
     clock,
-    profile: 'conservative',
     adapterFor: () => adapter,
   })
   await new Promise(resolve => setImmediate(resolve))
+  clock.advance(100)
   requester.chunk(0, new ArrayBuffer(1024))
-  clock.advance(6000)
-  assert.equal((await job.result).kind, 'timeout')
+  clock.advance(200)
+  requester.chunk(0, new ArrayBuffer(1024))
+  // 下载窗口 500 ms 到点：已收 2048 字节就是有效样本，剩余流量 abort。
+  clock.advance(200)
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(requester.calls[0]!.aborted, 1)
+
+  // 上传窗口同样 500 ms 且没有任何段完成：这一段才是无读数，轮次降为 partial。
+  clock.advance(500)
+  const result = await job.result
+  assert.equal(result.kind, 'partial')
+  if (result.kind !== 'partial') {
+    throw new Error('missing partial')
+  }
+  assert.deepEqual(result.download, { bytes: 2048, elapsedMs: 200, limited: false })
+  assert.equal(result.reason, 'timeout')
 })

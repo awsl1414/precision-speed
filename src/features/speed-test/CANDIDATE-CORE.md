@@ -7,7 +7,9 @@
 - `platform/speed-test/candidate-source-v1.ts` 接收注入的匿名 GET、应用键、适配键查询及单调时钟。宿主须使用配置并获准的 Hub HTTPS origin，不发送凭据、不跟随跳转，在解码前限制响应体，返回原始响应字节。应长持有同一应用的 source 以保留 429 等待；每次用户主动发起用新的轮次 ID、同一时钟与该轮起点，不复用候选。没有请求口或允许运行的条件时不构造或调用它。
 - `platform/speed-test/candidate-dto-v1.ts` 检查整批后才允许按支持键筛选。WSS 按规范主机与实际端口去重；实际调用使用原始 URL。`matchesCandidateDomains` 只比对已归一化的两栏证据（HTTPS 保留显式端口形态）；它不证明 AppID 配置、运营许可或 TLS 生效。无获准参数时拒绝查询串，不从例址推导路径或参数。
 - `features/speed-test/candidate-measurement.ts` 接收本轮选中的 ID。`authorize` 必须是无网络的检查，按完整端点、真实用途、具体端口和许可决定是否提供可核对的端点指纹；缺证据即拒绝。`open` 只创建一个可控连接，不重试、不换站；`download`、`upload` 应按给定截止与载荷上限停止调度（包括控制、握手、尾量在内的协议约束仍须经许可确定）。注入操作的 `cancel` 和连接的 `close` 必须能立即停止新的调度并释放监听；已在途的物理传输可能不能追回。注入时钟和定时器须共用一个单调时间轴，定时回调不得同步触发。
-- 适配器只在确认应用层有效结束后归一化方向事实（内部边界，不是帧格式）。两方向都带 `snapshotVersion`、`endpointFingerprint`、`measurementRound`、`direction`、`validEnd` 和 `elapsedMs`；下载还带 `effectiveBytes`，上传还带 `serverReceivedBytes` 和 `ackRound`。握手及 `send` 完成不产生事实，活性标记不得计入有效载荷。短窗达到载荷上限但有效结束时标 `limited`；单向有效至多得到 `partial`，不填零。`complete` 只证明同站同轮双向完成，不等于成绩资格；必需时延、口径、落地与上报不在此切片内。
+- 每个方向的预算只来自 Hub 下发的 `budget`（默认每方向 10 秒、下载 1 GiB、上传 100 MiB），客户端不再保存第二份流量上限。方向在「时间窗用完」与「达到该方向字节上限」两者中先到者结束，两种都是正常结束并产出读数；只有该方向一个有效字节都没拿到（上传一段都没完成）才算 `timeout`/失败。
+- 适配器只在确认应用层有效结束后归一化方向事实（内部边界，不是帧格式）。两方向都带 `snapshotVersion`、`endpointFingerprint`、`measurementRound`、`direction`、`validEnd` 和 `elapsedMs`；下载还带 `effectiveBytes`，上传还带 `serverReceivedBytes` 和 `ackRound`。握手及 `send` 完成不产生事实，活性标记不得计入有效载荷。到点结算时用窗口内已收字节与末块（或末个已完成段）时间，不用定时器实际触发时间，避免把样本挤到窗口外。`limited` 只表示因达到字节上限而提前结束，与时间窗长短无关；单向有效至多得到 `partial`，不填零。`complete` 只证明同站同轮双向完成，不等于成绩资格；必需时延、口径、落地与上报不在此切片内。
+- 上传按固定长度段串行发送（默认 8 MiB，可注入）：每段各自带 `Content-Length`、各自校验 `upload size:<N>` 回执，段内复用同一缓冲区，峰值内存是段长而不是整个预算。T80 实测该节点按请求计字节，12 段 8 MiB 加 1 段 4 MiB 的回执之和等于单段 100 MiB 的 `upload size:104857600`。
 - `selectionDeadlineMs` 提供共享起点下单站的截止计算。`home/v1-round.ts` 负责并行选站、正式时延、阶段交接与封存；页面及已有 App 生命周期桥只转交可见性与取消事件。
 
 ## 定向验证

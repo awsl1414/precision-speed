@@ -26,6 +26,8 @@ export interface MeasurementAdapter {
 interface DirectionReading {
   readonly bytes: number
   readonly elapsedMs: number
+  // 该方向是否因字节上限（Hub 下发的 budget）而结束：读数只是下限，真实能力可能更高。
+  // 与时间窗长短无关；到点结束时为 false。
   readonly limited: boolean
 }
 
@@ -34,17 +36,18 @@ type MeasurementOutcome
     | { readonly kind: 'partial', readonly download: DirectionReading, readonly reason: 'timeout' | 'failed' | 'budget' }
     | { readonly kind: 'timeout' | 'failed' | 'cancelled' | 'unavailable' }
 
-const NETWORK_MAX_BYTES = { wifi: 12_681_216, conservative: 3_244_032 }
-
 interface MeasurementInput {
   readonly batch: CandidateBatch
   readonly candidateId: string
   readonly clock: RoundClock
-  readonly profile: keyof typeof NETWORK_MAX_BYTES
   readonly adapterFor: (id: string) => MeasurementAdapter | undefined
   readonly isCurrent?: () => boolean
   readonly onDownload?: (reading: DirectionReading) => void
 }
+
+// 适配器在自己的截止时间（limits.deadlineMs）用已观测字节结算一个方向；宿主回调可能晚于
+// 定时器，这层兜底只用于避免回调永不到来时把整轮卡住，不参与任何读数。
+const HOST_SETTLE_GRACE_MS = 250
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -71,11 +74,11 @@ function readDirection(
     || typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs) || elapsedMs <= 0 || elapsedMs > maxElapsedMs) {
     return
   }
-  return { bytes, elapsedMs, limited: elapsedMs < 1000 && bytes === maxBytes }
+  return { bytes, elapsedMs, limited: bytes === maxBytes }
 }
 
 export function measureCandidate(input: MeasurementInput): RoundOperation<MeasurementOutcome> {
-  const { batch, candidateId, clock, profile, adapterFor } = input
+  const { batch, candidateId, clock, adapterFor } = input
   let cancelled = false
   const isCurrent = () => !cancelled && (input.isCurrent?.() ?? true)
   let connection: MeasurementConnection | undefined
@@ -106,13 +109,13 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
     }
     const identity = Object.freeze({ snapshotVersion: batch.snapshotVersion, measurementRound: batch.measurementRound, endpointFingerprint })
     const { budget } = candidate
-    const totalBytes = Math.min(budget.totalMaxBytes, NETWORK_MAX_BYTES[profile])
+    const totalBytes = budget.totalMaxBytes
 
     const phase = async (direction: 'download' | 'upload', maxMs: number, maxBytes: number) => {
       const startedMs = clock.now()
       const deadlineMs = Math.min(batch.deadlineMs, startedMs + maxMs)
       const limits = Object.freeze({ deadlineMs, maxBytes })
-      const operation = runTimedOperation(clock, deadlineMs, () => {
+      const operation = runTimedOperation(clock, deadlineMs + HOST_SETTLE_GRACE_MS, () => {
         if (!isCurrent()) {
           throw new Error('inactive round')
         }
@@ -129,14 +132,12 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
       if (!isCurrent()) {
         return { kind: 'cancelled' } as const
       }
-      const now = clock.now()
-      if (now >= deadlineMs) {
-        return { kind: 'timeout' } as const
-      }
+      // 到点结束也是有效样本：适配器用窗口内已收字节结算，这里不再把 now >= deadlineMs 判成超时。
       if (outcome.kind !== 'received') {
-        return outcome
+        // 适配器在截止前就拒绝 = 真的失败；到点仍一个字节都没拿到 = 无响应（timeout）。
+        return outcome.kind === 'failed' && clock.now() >= deadlineMs ? { kind: 'timeout' } as const : outcome
       }
-      const reading = readDirection(outcome.value, direction, identity, maxBytes, now - startedMs)
+      const reading = readDirection(outcome.value, direction, identity, maxBytes, clock.now() - startedMs)
       return reading ? { kind: 'valid' as const, reading } : { kind: 'failed' as const }
     }
 
