@@ -370,7 +370,8 @@ function createCommunityAccess(): HubCommunityBinding['access'] {
     if (method === 'GET') {
       if ((path === '/posts' && page(query, ['limit', 'cursor', 'category']))
         || (/^\/posts\/[^/]+$/.test(path) && !query)
-        || (/^\/posts\/[^/]+\/replies$/.test(path) && page(query, ['limit', 'cursor']))) {
+        || (/^\/posts\/[^/]+\/replies$/.test(path) && page(query, ['limit', 'cursor']))
+        || (/^\/topics\/[^/]+\/posts$/.test(path) && page(query, ['limit', 'cursor']))) {
         return 'public'
       }
       if ((path === '/me/posts' && page(query, ['limit', 'cursor']))
@@ -380,8 +381,10 @@ function createCommunityAccess(): HubCommunityBinding['access'] {
       return
     }
     if (method === 'POST' && !query) {
-      if ((path === '/posts' && body(payload, ['draftId', 'category', 'title', 'body']))
-        || (/^\/posts\/[^/]+\/submissions$/.test(path) && body(payload, ['mode', 'expectedRevision', 'category', 'title', 'body']))
+      // 话题、图片与测速记录按页面既有字段名放行；Hub 尚未实现图片与附件字段，
+      // 由服务端判定未知字段并拒绝，客户端不做预剥离。
+      if ((path === '/posts' && body(payload, ['draftId', 'category', 'title', 'body', 'topics', 'imageIds', 'scoreReport']))
+        || (/^\/posts\/[^/]+\/submissions$/.test(path) && body(payload, ['mode', 'expectedRevision', 'category', 'title', 'body', 'topics', 'imageIds', 'scoreReport']))
         || (/^\/posts\/[^/]+\/replies$/.test(path) && body(payload, ['body']))) {
         return 'member'
       }
@@ -546,8 +549,8 @@ export function createHubTrustedAssembly(
       app: config.app as string,
       environment,
       session,
-      // 预填会写草稿并导航；当前没有接管发帖页，保持关闭。
-      canPrefillCompose: () => false,
+      // 发帖页已由本项目接管，话题预填直接写当前草稿，按当前会话决定是否沿用。
+      canPrefillCompose: () => true,
       anonymous: {
         appBase: appBaseUrl,
         environment,

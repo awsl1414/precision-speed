@@ -76,9 +76,6 @@ export function communityCommand<Op extends Operation>(op: Op, input: WriteInput
 
 export function describePostScoreError(error: WriteFailure): string {
   const issues = error.issues?.filter(({ field }) => field === 'scoreReport' || field.startsWith('scoreReport.'))
-  if (error.code === 'BAD_REQUEST' && issues?.some(({ reason }) => reason === 'unsupported')) {
-    return '当前服务暂未开放附加测速记录。草稿已保留，可稍后重试或移除测速记录后重新确认。'
-  }
   if (error.code === 'INVALID_SCORE' || error.code === 'SCORE_EXPIRED' || (error.code === 'BAD_REQUEST' && issues?.length)) {
     return '这条测速记录无法使用。请更换或移除测速记录后重新确认。'
   }
@@ -93,7 +90,7 @@ export function describeWriteError(error: WriteFailure, op: Operation): string {
     }
   }
   const body = op === 'community.createReply' ? '回复正文' : '正文'
-  const labels: Record<string, string> = { category: '分类', title: '标题', body, topics: '话题', imageIds: '图片' }
+  const labels: Record<string, string> = { category: '分类', title: '标题', body, topics: '话题', imageIds: '图片', scoreReport: '测速记录' }
   const fields = (error.issues ?? [])
     .map(issue => labels[issue.field])
     .filter(field => typeof field === 'string')
@@ -101,12 +98,8 @@ export function describeWriteError(error: WriteFailure, op: Operation): string {
 
   switch (error.code) {
     case 'BAD_REQUEST':
-      if (op === 'community.submitPost' && error.issues?.some(issue => issue.field === 'imageIds' && issue.reason === 'unsupported')) {
-        return '当前服务暂未开放带图发布。草稿已保留，可稍后重试或移除图片后重新确认。'
-      }
-      if (op === 'community.submitPost' && error.issues?.some(issue => issue.field === 'topics' && issue.reason === 'unsupported')) {
-        return '当前服务暂未开放话题发布。可以保留草稿稍后再试，或移除话题后发布。'
-      }
+      // 富内容被服务端判为未知或非法字段时，按问题字段指向用户可修改的位置，
+      // 不推断成“功能未开放”或替用户剥离内容。
       return fields ? `请检查${fields}的填写内容。` : '提交内容有误，请检查后重试。'
     case 'CONTENT_REJECTED': return `${fields || '内容'}未通过审核，请修改后重新确认。`
     case 'REVIEW_UNAVAILABLE': return `${fields || '内容'}暂时无法审核，已保留草稿。请稍后重试。`

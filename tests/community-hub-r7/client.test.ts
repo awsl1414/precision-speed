@@ -1,5 +1,5 @@
-import type { CommunityHttpRequest, CommunitySession, CommunitySessionPort } from '../../src/features/community/hub-r7-session.ts'
-import type { HubHttpResponse } from '../../src/platform/hub/transport.ts'
+import type { CommunitySession, CommunitySessionPort } from '../../src/features/community/hub-r7-session.ts'
+import type { HubHttpRequest, HubHttpResponse } from '../../src/platform/hub/transport.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { prepareAuthorRemoval, prepareAuthorRetry, prepareAuthorRevision } from '../../src/features/community-author/hub-r7-author.ts'
@@ -30,7 +30,8 @@ function fixture(initial: CommunitySession = { kind: 'member', generation: 1, us
   let generation = initial.generation
   const controls = { read: true, write: true }
   const listeners = new Set<() => void>()
-  const requests: Array<CommunityHttpRequest & { capturedSession: CommunitySession }> = []
+  // 端口收到的是宿主形状（HubHttpRequest）；保留原始形状才能断言未裁剪的请求体。
+  const requests: Array<HubHttpRequest & { capturedSession: CommunitySession }> = []
   const queue: Array<HubHttpResponse | Error | Promise<HubHttpResponse>> = []
   let cancels = 0
   let invalidations = 0
@@ -189,10 +190,12 @@ test('五项写操作只发送锁定形状；两种作者重提分别发保存�
   }
 })
 
-test('非法写形状、富字段、旧重提布尔、伪造作者视图均零流量', () => {
+test('非法写形状、旧字段、坏话题项、伪造作者视图均零流量', () => {
   const { client, requests } = fixture()
-  for (const extra of [{ scoreReport: null }, { attachment: null }, { imageIds: [] }, { topics: [] }, { source: 'cloud' }])
+  for (const extra of [{ scoreReport: null }, { attachment: null }, { source: 'cloud' }, { topics: [{ topicId: 'a', name: 'b' }] }, { topics: [{ name: '' }] }, { imageIds: [''] }])
     failed(client.prepareFirstPost({ ...caption, ...extra }, action('new')), 'BAD_REQUEST')
+  failed(client.prepareFirstPost({ ...caption, topics: Array.from({ length: 6 }, (_, index) => ({ name: `话题${index}a` })) }, action('many')), 'BAD_REQUEST')
+  failed(client.prepareFirstPost({ ...caption, topics: [{ name: '甲a' }, { name: '甲a' }] }, action('dupe')), 'BAD_REQUEST')
   for (const input of [{ retryUnchanged: true, expectedRevision: 1 }, { mode: 'retryUnchanged', expectedRevision: 1, body: '混用' }, { mode: 'revise', expectedRevision: 1 }, { mode: 'revise', expectedRevision: 1, body: '修订', draftId: 'd1' }])
     failed(client.prepareRevision('p1', input as never, action('new')), 'BAD_REQUEST')
   for (const key of ['', ' ', 'x\n', '中', 'x'.repeat(129)])
@@ -200,6 +203,29 @@ test('非法写形状、富字段、旧重提布尔、伪造作者视图均零�
   failed(client.prepareDeletePost('..', { expectedRevision: 1 }, action('delete')), 'BAD_REQUEST')
   failed(prepareAuthorRemoval(client, author, action('forged')), 'SESSION_CHANGED')
   assert.equal(requests.length, 0)
+})
+
+test('话题按页面顺序透传；图片与测速记录原样发出，Hub 拒绝时如实失败', async () => {
+  const { client, queue, requests } = fixture()
+  const topics = [{ topicId: 'tag-a' }, { name: '新话题' }]
+  const first = success(client.prepareFirstPost({ ...caption, topics }, action('topics')))
+  queue.push(response(201, published))
+  assert.equal((await client.confirm(first).result).attribution, 'confirmed')
+  assert.deepEqual(requests.at(-1)!.body, { ...caption, topics })
+
+  const rich = success(client.prepareFirstPost({
+    ...caption,
+    draftId: 'd-rich',
+    imageIds: ['i1', 'i2'],
+    scoreReport: { v: 1, roundId: 'round-1', nodeId: 'n1', methodId: 'm1', finishedAtMs: time, downloadBps: 100, uploadBps: 20, latencyMs: 12, networkType: 'wifi' },
+  }, action('rich')))
+  queue.push(fault(422, 'invalid_input'))
+  const rejected = await client.confirm(rich).result
+  // Hub 尚未实现图片与附件字段：请求确实发出，服务端拒绝后如实失败，不伪装成已发布。
+  assert.equal(rejected.attribution, 'rejected', JSON.stringify(rejected))
+  assert.equal(rejected.attribution === 'rejected' ? rejected.error.code : '', 'BAD_REQUEST')
+  assert.deepEqual(requests.at(-1)!.body?.imageIds, ['i1', 'i2'])
+  assert.deepEqual(requests.at(-1)!.body?.scoreReport, { v: 1, roundId: 'round-1', nodeId: 'n1', methodId: 'm1', finishedAtMs: time, downloadBps: 100, uploadBps: 20, latencyMs: 12, networkType: 'wifi' })
 })
 
 test('超时后仍是原确认：停写只读、空草稿无归因、不能换新键或主体，原样 200 收敛', async () => {

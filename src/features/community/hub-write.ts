@@ -1,8 +1,9 @@
 import type { CloudErrorCode, CloudFailureV1, CloudIssueV1 } from '../../../shared/cloud/index.ts'
 import type { IdentityAction } from '../identity/contracts.ts'
 import type { HubCommunityIdentity } from '../identity/hub-identity.ts'
+import type { ScoreReportAttachment } from './hub-r7-actions.ts'
 import type { HubCommunityClient } from './hub-r7-client.ts'
-import type { Issue } from './hub-r7-contract.ts'
+import type { Issue, TopicChoice } from './hub-r7-contract.ts'
 import type { ConfirmedAction } from './hub-r7-ledger.ts'
 import type { CommunityFailure } from './hub-r7-response.ts'
 import type { CommunityConfirmationFactory, CommunityWriteOperation, ConfirmationState, Outcome, WriteCommand, WritePreparation } from './write.ts'
@@ -15,8 +16,9 @@ import { describeWriteError } from './write.ts'
  * 生成 R7 spec 并交给 `client.confirm`。页面不感知动作键、版本和回执形状，
  * 也不会绕过 R7 的一次性确认语义。
  *
- * 只覆盖 R7 首发 12 个 method/path 中的写操作。带图、话题或测速记录不在 R7 内，
- * 这里显式拒绝而不是剥离富字段后继续提交；富内容接入要等对应页面迁移。
+ * 只覆盖 R7 的写操作。页面提交的话题、图片与测速记录按既有 DTO 形状原样透传，
+ * 不在客户端剥离或改写：Hub 目前只实现了话题字段，图片与测速记录由 Hub 判定
+ * 未知字段并拒绝本次提交，页面再按错误码如实反馈，不把拒绝伪装成成功。
  */
 
 interface SubmitInput {
@@ -25,8 +27,8 @@ interface SubmitInput {
   readonly title?: string
   readonly body?: string
   readonly imageIds?: readonly string[]
-  readonly topics?: readonly unknown[]
-  readonly scoreReport?: unknown
+  readonly topics?: readonly TopicChoice[]
+  readonly scoreReport?: ScoreReportAttachment
   readonly postId?: string
   readonly expectedRevision?: number
   readonly retryUnchanged?: boolean
@@ -73,15 +75,12 @@ function cloudError(failure: CommunityFailure): CloudFailureV1['error'] {
   }
 }
 
-function richContent(input: SubmitInput): string | undefined {
-  if (input.imageIds?.length) {
-    return '当前服务暂未开放带图发布。请移除图片后再试。'
-  }
-  if (input.topics?.length) {
-    return '当前服务暂未开放话题发布。请移除话题后再试。'
-  }
-  if (input.scoreReport || input.reuseConfirmedAttachment) {
-    return '当前服务暂未开放附加测速记录。请移除测速记录后再试。'
+/** 页面提交的附带内容按既有字段名透传；空话题与空图片集不发，缺省即“没有”。 */
+function attachments(input: SubmitInput) {
+  return {
+    ...(input.topics?.length ? { topics: input.topics } : {}),
+    ...(input.imageIds?.length ? { imageIds: input.imageIds } : {}),
+    ...(input.scoreReport ? { scoreReport: input.scoreReport } : {}),
   }
 }
 
@@ -131,6 +130,7 @@ function prepare(
           ...(submission.category ? { category: submission.category } : {}),
           ...(submission.title === undefined ? {} : { title: submission.title }),
           ...(submission.body === undefined ? {} : { body: submission.body }),
+          ...attachments(submission),
         }, action)
   }
   if (!submission.draftId || !submission.category || submission.title === undefined || submission.body === undefined) {
@@ -141,6 +141,7 @@ function prepare(
     category: submission.category,
     title: submission.title,
     body: submission.body,
+    ...attachments(submission),
   }, action)
 }
 
@@ -211,13 +212,7 @@ export function createHubCommunityWriter(
       }
       const op = source.op
       if ('prepare' in source) {
-        return { status: 'failed', message: '当前服务暂未开放该操作。', error: { code: 'UNAVAILABLE', retryable: true } }
-      }
-      if (op === 'community.submitPost') {
-        const rich = richContent(source.input as SubmitInput)
-        if (rich) {
-          return { status: 'failed', message: rich, error: { code: 'BAD_REQUEST', retryable: false } }
-        }
+        return { status: 'failed', message: '暂时无法完成该操作，请稍后重试。', error: { code: 'UNAVAILABLE', retryable: true } }
       }
       const turn = {}
       current = active = turn

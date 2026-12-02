@@ -162,7 +162,7 @@ function selectTopic(topicId?: string) {
       <button class="community-primary topic-picker__full" @tap="selectTopic()">
         创建 #{{ candidate }}
       </button>
-      <text class="topic-picker__hint">名称将保留在草稿中。话题投稿暂不可用。</text>
+      <text class="topic-picker__hint">名称将保留在草稿中。</text>
     </view>
   </ActionOverlay>
 </template>

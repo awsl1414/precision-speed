@@ -8,7 +8,7 @@ import type { IdentitySurface } from '../identity/contracts.ts'
 import type { createCommunityAuthorClient } from './client.ts'
 import type { DraftScoreAttachment } from './score-attachment.ts'
 import { validateTopicName } from '../../../shared/community/topic-name.ts'
-import { hasHubDraftTopics, toTopicSubmissions } from '../community-hashtags/draft-topics.ts'
+import { toTopicSubmissions } from '../community-hashtags/draft-topics.ts'
 import { validatePostDraft } from '../community/text-draft.ts'
 import { communityCommand, describePostScoreError, newCommunityId } from '../community/write.ts'
 import { describeAuthorReadError } from './client.ts'
@@ -231,9 +231,6 @@ export function restoreAuthorRevision(
 }
 
 export function prepareAuthorDraft(draft: AuthorDraft): { input: Input } | { error: string } {
-  if (hasHubDraftTopics(draft.topics)) {
-    return { error: '话题投稿暂不可用。草稿已保留。' }
-  }
   if (draft.revisionMessage) {
     return { error: draft.revisionMessage }
   }

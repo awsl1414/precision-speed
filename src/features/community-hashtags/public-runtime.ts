@@ -135,7 +135,8 @@ export function openCommunityTopic(topicId: string): Promise<void> {
   return openPage(topicPageTarget(topicId))
 }
 
-export const topicComposeUnavailable = '话题投稿暂不可用。'
+// 这里只表达“当前会话无法安全沿用预填”，不是话题投稿的产品开关。
+export const topicComposeUnavailable = '暂时无法打开发帖页。'
 
 function canPrefill(binding: typeof active) {
   return binding && binding === active && binding.canPrefillCompose?.() === true
