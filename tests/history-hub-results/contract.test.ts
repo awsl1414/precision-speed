@@ -24,6 +24,7 @@ import {
   jsonHeaders,
   NOW,
   privateResult,
+  PUBLICATION_ID,
   publicationPreview,
   publicationReceipt,
   publicItem,
@@ -121,7 +122,7 @@ test('429 需要正秒 Retry-After，响应状态与错误码必须成对', () =
 
 test('上榜预览：不可发布时公开字段为 null，可发布时必须给齐并保持固定截止', () => {
   const preview = readPublicationPreview(publicationPreview(), RESULT_ID, NOW)
-  assert.equal(preview?.publicItem?.nodeLabel, '合成节点')
+  assert.equal(preview?.publicItem?.publicationId, PUBLICATION_ID)
   assert.equal(readPublicationPreview(publicationPreview({ eligible: false, publicItem: null }), RESULT_ID, NOW)?.eligible, false)
   assert.equal(readPublicationPreview(publicationPreview({ eligible: true, publicItem: null }), RESULT_ID, NOW), undefined)
   assert.equal(readPublicationPreview(publicationPreview({ resultId: 'd0000000-0000-4000-8000-000000000007' }), RESULT_ID, NOW), undefined)

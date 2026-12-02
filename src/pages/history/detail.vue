@@ -17,7 +17,6 @@ type Sheet = 'publish' | 'withdraw' | 'delete-remote' | 'delete-local' | 'claim'
 type RemoteStatus = 'unavailable' | 'loading' | 'ready' | 'failed' | 'not-found' | 'deleted'
 
 export interface HistorySheetPreview {
-  readonly nodeLabel: string
   readonly completedAtMs: number
   readonly downloadBps: number
   readonly uploadBps: number
@@ -126,7 +125,6 @@ const sheetPreview = computed<HistorySheetPreview | null>(() => {
   if (sheet.value === 'delete-local') {
     return details.value && record.value
       ? {
-          nodeLabel: '',
           completedAtMs: record.value.completedAt,
           downloadBps: record.value.downloadMbps * 1_000_000,
           uploadBps: record.value.uploadMbps * 1_000_000,
@@ -143,7 +141,6 @@ const sheetPreview = computed<HistorySheetPreview | null>(() => {
     case 'publish-review': {
       const item = reviewed.publicItem
       return {
-        nodeLabel: item.nodeLabel,
         completedAtMs: item.completedAtMs,
         downloadBps: item.downloadBps,
         uploadBps: item.uploadBps,
@@ -155,7 +152,6 @@ const sheetPreview = computed<HistorySheetPreview | null>(() => {
     case 'withdraw-review':
       return current
         ? {
-            nodeLabel: '',
             completedAtMs: current.completedAtMs,
             downloadBps: current.summary.downloadBps,
             uploadBps: current.summary.uploadBps,
@@ -167,7 +163,6 @@ const sheetPreview = computed<HistorySheetPreview | null>(() => {
     case 'delete-review':
       return current
         ? {
-            nodeLabel: '',
             completedAtMs: current.completedAtMs,
             downloadBps: current.summary.downloadBps,
             uploadBps: current.summary.uploadBps,
@@ -178,7 +173,6 @@ const sheetPreview = computed<HistorySheetPreview | null>(() => {
         : null
     case 'claim-review':
       return {
-        nodeLabel: '',
         completedAtMs: reviewed.summary.completedAtMs,
         downloadBps: reviewed.summary.downloadBps,
         uploadBps: reviewed.summary.uploadBps,

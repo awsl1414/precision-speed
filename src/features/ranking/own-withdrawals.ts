@@ -12,7 +12,6 @@ export interface RankingOwnRow {
 }
 
 export interface RankingWithdrawalPreview {
-  readonly nodeLabel: string
   readonly completedAtMs: number
   readonly downloadBps: number
   readonly uploadBps: number

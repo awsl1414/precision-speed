@@ -111,7 +111,7 @@ function fixture(options: Fixture = {}) {
   return { withdrawals, log }
 }
 
-const preview = { nodeLabel: '上海 · 沪上节点', completedAtMs: COMPLETED_AT, downloadBps: 10_000_000, uploadBps: 4_000_000, latencyMs: 28 }
+const preview = { completedAtMs: COMPLETED_AT, downloadBps: 10_000_000, uploadBps: 4_000_000, latencyMs: 28 }
 
 test('本人行只由 Hub 公开标识匹配：未公开、已撤回或缺标识的记录都不算本人', async () => {
   const { withdrawals } = fixture({

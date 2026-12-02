@@ -18,8 +18,6 @@ const headers = [
 function publicItem(id = '1', completedAtMs = NOW - 1000) {
   return {
     publicationId: `d0000000-0000-4000-8000-00000000000${id}`,
-    nodeId: 'fixture-site-a',
-    nodeLabel: '合成站 A',
     methodId: 'fixture-method-a',
     completedAtMs,
     downloadBps: 10_000_000,
@@ -199,7 +197,7 @@ it('S04/S07 — 拒绝私有字段、错误类别、重复成员及超限体', a
       JSON.stringify({ ...page, items: [{ ...first, [key]: false }] })),
     ...[{ owner: null }, { additional: { ip: 'ignored?' } }, { arbitrary: 'a'.repeat(257) }, { __proto__: null, constructor: false }, { $invalid: true }]
       .map(ext => JSON.stringify({ ...page, ...ext })),
-    ...[{ source: 'userShared' }, { publicationId: first.publicationId.toUpperCase() }, { downloadBps: 0 }, { latencyMs: -1 }, { expiresAtMs: NOW }, { expiresAtMs: first.expiresAtMs + 1 }, { publishedAtMs: NOW + 1 }, { nodeLabel: '\u202E' }, { methodId: 'not a token' }]
+    ...[{ source: 'userShared' }, { publicationId: first.publicationId.toUpperCase() }, { downloadBps: 0 }, { latencyMs: -1 }, { expiresAtMs: NOW }, { expiresAtMs: first.expiresAtMs + 1 }, { publishedAtMs: NOW + 1 }, { methodId: 'not a token' }]
       .map(ext => JSON.stringify({ ...page, items: [{ ...first, ...ext }] })),
     JSON.stringify({ ...page, items: [first, first, first] }),
     JSON.stringify({ ...page, nextCursor: 'x'.repeat(1025) }),
