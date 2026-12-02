@@ -234,7 +234,7 @@ async function back() {
         <view v-if="readFailed" class="history__status--error">
           <HistoryStatus
             kind="error"
-            title="暂未读取测速历史"
+            title="暂未读取本机测速历史"
             description="请重试读取本机记录。"
             action="重试"
             @action="refresh"

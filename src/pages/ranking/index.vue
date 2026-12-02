@@ -7,6 +7,9 @@ import { getAdvertisingPlacement } from '../../features/advertising/index'
 import { withInlineAdAnchor } from '../../features/advertising/ui/inline-ad-list'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
+// 免责句与帖子详情、发帖预览共用同一份（T29 C6）：榜单只标「用户分享」容易被读成
+// 平台已验证，这句必须与详情页逐字一致，因此从社区成绩文案模块取。
+import { scoreAttachmentReadingsNote } from '../../features/community/score-attachment.ts'
 import { localSpeedHistory } from '../../features/history/local-runtime.ts'
 import { historyPublication, hubHistoryResults } from '../../features/history/runtime.ts'
 import { speedUnitPreference } from '../../features/history/speed-unit-preference.ts'
@@ -223,8 +226,8 @@ async function navigate(destination: 'speed' | 'history') {
 
           <text v-if="copy.refreshNotice" class="ranking-notice" role="status">{{ copy.refreshNotice }}</text>
           <text v-if="withdrawalNotice" class="ranking-notice ranking-notice--alert" role="alert">{{ withdrawalNotice }}</text>
-          <!-- 行内仍保留「用户分享」标记；有记录时再补一句非独立验证的说明（规格要求）。 -->
-          <text v-if="rows.length" class="ranking-notice ranking-disclosure">用户分享的设备读数，未经测速服务独立验证。</text>
+          <!-- 行内仍保留「用户分享」标记；有记录时再补一句非独立验证的说明（规格要求，T29 C6）。 -->
+          <text v-if="rows.length" class="ranking-notice ranking-disclosure">{{ scoreAttachmentReadingsNote }}</text>
 
           <template v-for="{ key, item: row } in entries" :key="key">
             <view v-if="row" class="ranking-row">

@@ -118,7 +118,7 @@ test('对比各状态给出 Figma 的强调行、说明与动作', () => {
   assert.equal(failed.requestLabel, '重试对比')
 
   assert.equal(comparison({ status: 'history' }).action, 'retry', '历史读取失败可重试对比')
-  assert.equal(comparison({ status: 'history' }).message, '无法读取本机测速历史')
+  assert.equal(comparison({ status: 'history' }).message, '暂未读取本机测速历史')
   assert.equal(comparison({ status: 'clock' }).action, 'none')
   assert.equal(comparison({ status: 'transport' }).message, '比较服务暂不可用，本机读数仍可查看。')
   assert.equal(comparison({ status: 'loading' }).message, '正在查询对比…')

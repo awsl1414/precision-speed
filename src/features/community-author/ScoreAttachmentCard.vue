@@ -1,30 +1,34 @@
 <script setup lang="ts">
 import type { ScoreAttachmentView } from './score-attachment'
+import { computed } from 'wevu'
 import SpeedMetrics from '../../components/SpeedMetrics.vue'
-import { scoreAttachmentReadingsNote } from '../community/score-attachment'
+import { formatScoreAttachmentByline, scoreAttachmentReadingsNote, scoreAttachmentSourceLabel } from '../community/score-attachment'
 
-defineProps<{
+const props = defineProps<{
   record: ScoreAttachmentView
   preview?: boolean
 }>()
+
+// 抽屉行与草稿摘要都先给「节点 · 网络」（T29 C4 采信 §60 的节点行）：用户要挑的是
+// 哪一次测速，节点与网络比时刻更有辨识度，只有时刻的同天记录长得完全一样。
+// 预览再加来源（T29 C5），与帖子详情的「来源 · 节点 · 网络」保持同一顺序。
+const byline = computed(() => formatScoreAttachmentByline({
+  ...(props.preview ? { source: scoreAttachmentSourceLabel } : {}),
+  nodeLabel: props.record.nodeLabel,
+  network: props.record.network,
+}))
 </script>
 
 <template>
   <view class="score-attachment">
-    <view class="score-attachment__title">
-      <text>{{ record.nodeLabel }}</text>
-      <text v-if="preview" class="score-attachment__source">用户分享</text>
-    </view>
+    <text class="score-attachment__byline">{{ byline }}</text>
     <text v-if="record.completedAt" class="score-attachment__detail">{{ record.completedAt }}</text>
     <SpeedMetrics
       :download="record.metrics.download"
       :upload="record.metrics.upload"
       :latency="record.metrics.latency"
     />
-    <view v-if="preview">
-      <text class="score-attachment__detail">网络类型 · {{ record.network }}</text>
-      <text class="score-attachment__detail score-attachment__note">{{ scoreAttachmentReadingsNote }}</text>
-    </view>
+    <text v-if="preview" class="score-attachment__detail score-attachment__note">{{ scoreAttachmentReadingsNote }}</text>
   </view>
 </template>
 
@@ -36,21 +40,12 @@ defineProps<{
   border-radius: 14px;
 }
 
-.score-attachment__title {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  justify-content: space-between;
+.score-attachment__byline {
+  display: block;
   font-size: 14px;
   font-weight: 600;
   line-height: 20px;
   overflow-wrap: anywhere;
-}
-
-.score-attachment__source {
-  flex: none;
-  font-size: 12px;
-  color: var(--ps-color-accent);
 }
 
 .score-attachment__detail {

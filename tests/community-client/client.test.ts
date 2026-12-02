@@ -5,7 +5,7 @@ import { createCommunityAuthorClient } from '../../src/features/community-author
 import { createCommunityTopicClient } from '../../src/features/community-hashtags/public-client.ts'
 import { openCommunityTopic } from '../../src/features/community-hashtags/public-runtime.ts'
 import { createCommunityClient, isMissingPost } from '../../src/features/community/index.ts'
-import { presentPublicScoreAttachment, scoreAttachmentReadingsNote } from '../../src/features/community/score-attachment.ts'
+import { formatScoreAttachmentByline, presentPublicScoreAttachment, scoreAttachmentReadingsNote } from '../../src/features/community/score-attachment.ts'
 import { createModerationClient } from '../../src/features/moderation/client.ts'
 import { createWechatCloudRuntime } from '../../src/platform/wechat/cloud-runtime.ts'
 import { goBack, openPage } from '../../src/platform/wechat/navigation.ts'
@@ -253,6 +253,7 @@ test('公开详情按查看者的单位呈现用户分享附件，并兼容无�
     assert.deepEqual(presentPublicScoreAttachment(attachment, 'MB/s'), {
       nodeLabel: readings.nodeLabel,
       source: '用户分享',
+      byline: `用户分享 · ${readings.nodeLabel} · ${network}`,
       network,
       metrics: {
         download: { value: '10 MB/s', ariaLabel: '下载 10 MB/s' },
@@ -264,7 +265,18 @@ test('公开详情按查看者的单位呈现用户分享附件，并兼容无�
     assert.equal(metrics.download.value, '80 Mbps')
     assert.equal(metrics.upload.value, '4 Mbps')
   }
-  assert.equal(scoreAttachmentReadingsNote, '延迟为请求延迟。设备读数未经测速服务独立验证。')
+  // T29 C5：帖内标识统一为「来源 · 节点 · 网络」；T29 C6：免责句只提来源与验证程度，
+  // 不暴露节点（D-06），排行页、帖子详情与发帖预览共用这一句。
+  assert.equal(scoreAttachmentReadingsNote, '延迟为请求延迟。用户分享的设备读数，未经测速服务独立验证。')
+  assert.equal(
+    formatScoreAttachmentByline({ source: '用户分享', nodeLabel: '华东测速节点', network: 'Wi-Fi' }),
+    '用户分享 · 华东测速节点 · Wi-Fi',
+  )
+  assert.equal(
+    formatScoreAttachmentByline({ nodeLabel: '华东测速节点', network: 'Wi-Fi' }),
+    '华东测速节点 · Wi-Fi',
+    '发帖抽屉不重复来源，但节点与网络都要在',
+  )
 
   response = { ...postDetail, attachment: { ...readings, source: 'verified', networkType: 'wifi' } }
   await assert.rejects(client.post(input), { reason: 'invalid-response' })
