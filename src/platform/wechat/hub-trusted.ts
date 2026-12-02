@@ -115,6 +115,14 @@ export interface HubTrustedReportingSources {
   readonly apiTarget: string
   /** `{origin}/api/v1/apps/{app}`。 */
   readonly resultsBase: string
+  /**
+   * 游客成绩出口：匿名签发传输 + 组合方「本轮没有成员会话」的显式决定。
+   * 游客凭证是上报专用的匿名归属桶，不改变会话内核的身份认定。
+   */
+  readonly guest?: {
+    readonly issue: { readonly requestOnce: (request: HubHttpRequest) => HubTask<HubHttpResponse> }
+    readonly confirmGuestRound?: () => boolean
+  }
 }
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -617,9 +625,13 @@ export function createHubTrustedAssembly(
   const random = dependencies.random ?? secureRandom
   const now = dependencies.now ?? Date.now
 
+  // 同一个宿主出口给会话内核与游客凭证签发：两者都是无正文、无账号头的匿名请求，
+  // 所以目标、缓存、跳转、超时与取消语义必须来自同一份实现。
+  const host = createSessionHost({ request, login })
+
   const client = createHubSessionClient(
     { origin, app },
-    createSessionHost({ request, login }),
+    host,
     now,
     // 部署标识与社区路径前缀一起固定；替换绑定即销毁旧实例。
     // 是否需要动作头也随绑定固定：图票签发是唯一不带动作头的写入口。
@@ -727,6 +739,17 @@ export function createHubTrustedAssembly(
           deployment: environment,
           apiTarget: origin,
           resultsBase: appBaseUrl,
+          guest: {
+            // 游客凭证签发与测速上报都是匿名场景：成绩路由的 `A/G` 档接受
+            // `Authorization: PrecisionGuest`，这里只交出匿名传输与“本轮按游客上报”的决定。
+            issue: { requestOnce: input => host.requestOnce(input) },
+            confirmGuestRound() {
+              // 组合方在这里给出「本轮没有成员会话」的显式本地决定；内核仍会自己拒绝
+              // 登录待确认、有在途任务或非法快照的请求，因此这里不是无条件降级为游客。
+              const community = client.community
+              return community ? client.confirmGuest(community.current()) : false
+            },
+          },
         }
       : undefined,
   }

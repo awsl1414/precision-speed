@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器，无需额外依赖。 */
 import type { HubHttpResponse } from '../../src/platform/hub/transport.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -276,4 +275,65 @@ test('写路由精确匹配：删除带版本头、发布带 JSON 正文、认�
   for (const request of rejected) {
     assert.equal(scopedResultsRequest(BASE, '/precision-speed', binding, 'member', request), undefined, `应拒绝 ${request.method} ${request.path}`)
   }
+})
+
+test('游客档位只在 guest 快照下出站，按合同绑定 PrecisionGuest 且不放行发布与认领', async () => {
+  const f = fixture()
+  const results = f.client.results!
+  const guestToken = 'g'.repeat(43)
+
+  // 未登录/成员态都不能借游客档位出站。
+  await assert.rejects(results.requestAsGuest!(guestToken, {
+    method: 'GET',
+    path: `${RESULTS}/receipts/save/${APP_ID}`,
+    headers: { 'Cache-Control': 'no-store' },
+  }).result)
+  assert.equal(f.calls.length, 0)
+
+  assert.equal(f.client.confirmGuest(results.current()), true)
+  assert.equal(results.current().kind, 'guest')
+
+  // 保存：路径上的轮次 id 是幂等键，头里只多出游客认证。
+  const save = results.requestAsGuest!(guestToken, {
+    method: 'PUT',
+    path: `${RESULTS}/${APP_ID}`,
+    headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' },
+    body: { summary: { nodeId: 'site-a', methodId: 'speedtest-cn-v2', completedAtMs: 1, downloadBps: 1, uploadBps: 1, latencyMs: 1 }, intent: 'auto' },
+  })
+  const call = f.calls.at(-1)!
+  assert.equal(call.auth, `PrecisionGuest ${guestToken}`)
+  assert.equal((call.request as { url: string }).url, `${RESULTS}/${APP_ID}`)
+  call.response.resolve(response(201, { action: 'save', key: APP_ID, outcome: 'applied' }))
+
+  // 401 不关闭会话、不改快照：游客令牌失效不是会话失效，由上报端口重签一次。
+  const expired = results.requestAsGuest!(guestToken, {
+    method: 'GET',
+    path: `${RESULTS}/receipts/save/${APP_ID}`,
+    headers: { 'Cache-Control': 'no-store' },
+  })
+  f.calls.at(-1)!.response.resolve(response(401, { code: 'unauthorized', message: 'x', details: null }))
+  const expiredResponse = await expired.result
+  assert.equal(expiredResponse.status, 401)
+  assert.equal(results.current().kind, 'guest')
+
+  assert.equal((await save.result).status, 201)
+
+  // 发布与认领只对成员开放：游客档位必须拒绝且不发请求。
+  const before = f.calls.length
+  const refused = [
+    { method: 'PUT' as const, path: `${RESULTS}/${APP_ID}/publication`, headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'Idempotency-Key': 'ab'.repeat(16) }, body: { expectedPublicationRevision: 'r' } },
+    { method: 'POST' as const, path: `${RESULTS}/${APP_ID}/claim-previews`, headers: { 'Cache-Control': 'no-store' } },
+  ]
+  for (const request of refused) {
+    await assert.rejects(results.requestAsGuest!(guestToken, request).result)
+  }
+  assert.equal(f.calls.length, before)
+
+  // 令牌形状不合规（空白/控制符）也不出站，避免头注入。
+  await assert.rejects(results.requestAsGuest!('bad token', {
+    method: 'GET',
+    path: `${RESULTS}/receipts/save/${APP_ID}`,
+    headers: { 'Cache-Control': 'no-store' },
+  }).result)
+  assert.equal(f.calls.length, before)
 })

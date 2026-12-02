@@ -36,6 +36,8 @@ export interface HubSessionClient {
   readonly confirmGuest: (expected: HubSessionSnapshot) => boolean
 }
 
+/** 游客令牌只允许无结构的不透明串：无空白、无控制符、无头注入字符。 */
+const GUEST_TOKEN = /^[\w-]{1,1024}$/
 const submittedCodes = new Set<string>()
 const MAX_SUBMITTED_CODES = 4096
 let lastGeneration = 0
@@ -400,6 +402,35 @@ export function createHubSessionClient(
           result: operation.result.then((result) => {
             // 业务层已把失败映射成自己的错误码；这里只负责把内核拒绝转成任务拒绝。
             if (!result.ok) { throw new Error('Hub results request unavailable') }
+            return result.value
+          }),
+          cancel: operation.cancel,
+        }
+      },
+      // 游客档位不读会话凭据：当前快照必须是 guest，令牌由调用方（上报端口）持有并在最终出站绑定。
+      // 401 原样交回调用方重签，不切快照也不改成员凭据——游客令牌失效不等于会话失效。
+      requestAsGuest(token, request) {
+        const captured = snapshotNow()
+        const operation = run<HubHttpResponse>(async ({ borrow, isActive }) => {
+          if (!available || transitioning || !send || captured.kind !== 'guest' || !GUEST_TOKEN.test(token)) {
+            return fail('unavailable')
+          }
+          const outgoing = scopedResultsRequest(base, resultsPrefix, scopedBinding, 'guest', request)
+          if (!outgoing || captured !== snapshotNow() || !isActive()) {
+            return fail('unavailable')
+          }
+          const headers = { ...outgoing.headers, Authorization: `PrecisionGuest ${token}` }
+          const response = await borrow(() => send.call(host, { ...outgoing, headers }))
+          if (captured !== snapshotNow() || !isActive()) {
+            return fail('cancelled')
+          }
+          return response.status >= 300 && response.status < 400 ? fail('protocol') : ok(response)
+        })
+        return {
+          result: operation.result.then((result) => {
+            if (!result.ok) {
+              throw new Error('Hub guest results request unavailable')
+            }
             return result.value
           }),
           cancel: operation.cancel,
