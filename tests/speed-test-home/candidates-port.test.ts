@@ -9,7 +9,8 @@ const MAX = 4096
 
 interface Call {
   url: string
-  redirect: string
+  redirect: 'manual' | undefined
+  redirectOptionPresent: boolean
   enableCache: boolean
   enableProfile: boolean
   header: Record<string, string>
@@ -24,6 +25,7 @@ function fakeRequest() {
     calls.push({
       url: options.url,
       redirect: options.redirect,
+      redirectOptionPresent: 'redirect' in options,
       enableCache: options.enableCache,
       enableProfile: options.enableProfile,
       header: options.header,
@@ -88,6 +90,27 @@ test('开发者工具追加的 _wx_redirect 被移除而不是改写目标', asy
   assert.equal(fake2.calls[0]!.url, URL_BASE)
   second.cancel()
   await assert.rejects(second.result)
+})
+
+test('候选人端口在开发者工具下不发 redirect: manual，真机保留并剥离 _wx_redirect', async () => {
+  const devtools = fakeRequest()
+  const port = createWechatCandidatePort({ clock, request: devtools.request, readPlatform: () => 'devtools' })
+  const onDevtools = port.get({ url: `${URL_BASE}?use_ip_hint=false&_wx_redirect=manual`, maxResponseBytes: MAX, deadlineMs: 1000 })
+  const devtoolsCall = devtools.calls[0]!
+  assert.equal(devtoolsCall.redirectOptionPresent, false)
+  assert.equal(devtoolsCall.url, `${URL_BASE}?use_ip_hint=false`)
+  onDevtools.cancel()
+  await assert.rejects(onDevtools.result)
+
+  const device = fakeRequest()
+  const devicePort = createWechatCandidatePort({ clock, request: device.request, readPlatform: () => 'android' })
+  const onDevice = devicePort.get({ url: `${URL_BASE}?_wx_redirect=manual`, maxResponseBytes: MAX, deadlineMs: 1000 })
+  const deviceCall = device.calls[0]!
+  assert.equal(deviceCall.redirect, 'manual')
+  assert.equal(deviceCall.redirectOptionPresent, true)
+  assert.equal(deviceCall.url, URL_BASE)
+  onDevice.cancel()
+  await assert.rejects(onDevice.result)
 })
 
 test('超出限体的响应被拒绝', async () => {

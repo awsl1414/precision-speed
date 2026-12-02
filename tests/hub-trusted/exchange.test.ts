@@ -8,6 +8,7 @@ import {
   exchangeWechat,
   parseJsonStrict,
 } from '../../src/platform/wechat/hub-exchange.ts'
+import { readHostPlatform, redirectOptionForHost } from '../../src/platform/wechat/request.ts'
 
 const URL_BASE = 'https://hub.example.invalid/api/v1/apps/ps-a/sessions'
 
@@ -16,7 +17,8 @@ interface Call {
   method: string
   header: Record<string, string>
   data: ArrayBuffer | undefined
-  redirect: string
+  redirect: 'manual' | undefined
+  redirectOptionPresent: boolean
   enableCache: boolean
   enableProfile: boolean
   timeout: number
@@ -34,6 +36,7 @@ function fakeRequest() {
       header: options.header,
       data: options.data,
       redirect: options.redirect,
+      redirectOptionPresent: 'redirect' in options,
       enableCache: options.enableCache,
       enableProfile: options.enableProfile,
       timeout: options.timeout,
@@ -138,6 +141,68 @@ test('超时到点主动中止', async () => {
   const failure = assert.rejects(exchange.result, /timed out/)
   await failure
   assert.equal(fake.aborted, 1)
+})
+
+test('开发者工具省略 redirect: manual，真机仍禁跳转并剥离 _wx_redirect', async () => {
+  const devtools = fakeRequest()
+  const onDevtools = exchangeWechat({
+    url: `${URL_BASE}?limit=20&_wx_redirect=manual`,
+    method: 'GET',
+    header: { 'Cache-Control': 'no-store' },
+    maxResponseBytes: 1024,
+  }, { request: devtools.request, readPlatform: () => 'devtools' })
+  const devtoolsCall = devtools.calls[0]!
+  assert.equal(devtoolsCall.redirectOptionPresent, false)
+  assert.equal(devtoolsCall.url, `${URL_BASE}?limit=20`)
+  onDevtools.cancel()
+  await assert.rejects(onDevtools.result)
+
+  for (const platform of ['ios', 'android', 'windows', 'mac']) {
+    const device = fakeRequest()
+    const onDevice = exchangeWechat({
+      url: `${URL_BASE}?limit=20&_wx_redirect=manual`,
+      method: 'GET',
+      header: { 'Cache-Control': 'no-store' },
+      maxResponseBytes: 1024,
+    }, { request: device.request, readPlatform: () => platform })
+    const deviceCall = device.calls[0]!
+    assert.equal(deviceCall.redirect, 'manual')
+    assert.equal(deviceCall.redirectOptionPresent, true)
+    assert.equal(deviceCall.url, `${URL_BASE}?limit=20`)
+    onDevice.cancel()
+    await assert.rejects(onDevice.result)
+  }
+})
+
+test('宿主平台探测只在开发者工具下省略 redirect', () => {
+  const scope = globalThis as { wx?: unknown }
+  const wx = scope.wx
+  try {
+    scope.wx = { getDeviceInfo: () => ({ platform: 'devtools' }) }
+    assert.equal(readHostPlatform(), 'devtools')
+    assert.deepEqual(redirectOptionForHost(readHostPlatform()), {})
+
+    scope.wx = { getDeviceInfo: () => ({ platform: 'ios' }) }
+    assert.equal(readHostPlatform(), 'ios')
+    assert.deepEqual(redirectOptionForHost(readHostPlatform()), { redirect: 'manual' })
+
+    // 宿主缺少 getDeviceInfo 时按真机处理：宁可禁跳转，也不放开目标。
+    scope.wx = {}
+    assert.equal(readHostPlatform(), undefined)
+    assert.deepEqual(redirectOptionForHost(readHostPlatform()), { redirect: 'manual' })
+
+    // 非小程序宿主（离线测试、Web 预览）没有 wx。
+    delete scope.wx
+    assert.equal(readHostPlatform(), undefined)
+  }
+  finally {
+    if (wx === undefined) {
+      delete scope.wx
+    }
+    else {
+      scope.wx = wx
+    }
+  }
 })
 
 test('严格 UTF-8 解码拒绝坏序列，严格 JSON 拒绝重复键', () => {

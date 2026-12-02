@@ -160,7 +160,8 @@ function createBoardTransport(request: WechatRequest): PublicBoardTransport {
         headers: headerPairs(response.headers),
         bodyText: decodeUtf8(new Uint8Array(response.body)),
         // 宿主不回报最终响应 URL；控制器要求精确相等，因此固定为请求 URL，
-        // 并依赖 `redirect: 'manual'`、3xx 判失败和剥离 `_wx_redirect` 守住目标。
+        // 真机靠 `redirect: 'manual'`、DevTools 靠 3xx 判失败守住目标（DevTools 不发该选项，
+        // 否则会被追加 `_wx_redirect=manual` 而遭 Hub 拒收）。
         source: { request: input, finalUrl: input.url },
       })),
     }

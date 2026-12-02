@@ -6,7 +6,7 @@
 
 | 组成 | 位置 | 行为 |
 | --- | --- | --- |
-| 原生交换 | `src/platform/wechat/hub-exchange.ts` | 统一 `wx.request`：精确目标、`redirect: 'manual'`、`enableCache/enableProfile: false`、无凭据、限体、有界取消、剥离开发者工具追加的 `_wx_redirect`；严格 UTF-8 与拒绝重复键的 JSON 解码。 |
+| 原生交换 | `src/platform/wechat/hub-exchange.ts` | 统一 `wx.request`：精确目标、`enableCache/enableProfile: false`、无凭据、限体、有界取消、剥离 URL 自带的 `_wx_redirect`；严格 UTF-8 与拒绝重复键的 JSON 解码。开发者工具在 `redirect: 'manual'` 时于发送时追加 `_wx_redirect=manual`，Hub 按设计拒绝未声明的查询键，发送前剥离挡不住，因此 T31 起按 D-09 在 DevTools 宿主下不发送该选项，真机仍禁跳转。 |
 | 会话宿主 | `src/platform/wechat/hub-trusted.ts` | 把内核 `HubHttpRequest` 解码后交给 `HubSessionHost`；`wx.login` 取码（`timeout` 有界、无法中止时只放弃等待）；`wx.getRandomValues` 供安全随机动作键。 |
 | 成绩出口 | `src/platform/hub/results-port.ts` | 独立路径绑定：只接受 `/precision-speed/me/results` 合同路由、`limit/cursor` 查询、`Issue` 头与写动作键；非成员一律拒绝。 |
 | 排行端口 | `src/platform/wechat/hub-trusted.ts` | 匿名榜单 GET 与比较 POST，复用同一精确目标与取消语义；`readEvidence` 返回 `undefined`，不伪造比较资格。 |

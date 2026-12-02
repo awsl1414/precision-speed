@@ -2,15 +2,16 @@ import type { SpeedTestClock } from '../../features/speed-test/index.ts'
 import type { CandidateResponse } from '../speed-test/candidate-source-v1.ts'
 import type { AnonymousCandidatePort } from '../speed-test/home-v1.ts'
 import type { WechatRequest } from './request.ts'
-import { requestWechat } from './request.ts'
+import { readHostPlatform, redirectOptionForHost, requestWechat } from './request.ts'
 
 // 候选端口在宿主层兑现 composeV1SpeedTest 的可信要求：精确 TLS 目标、禁跳转、无凭据、
 // 解码前限体、有界取消。这里只做候选 GET，不复用到测速流量或私存。
 const ACCEPT = 'application/json'
 const RESPONSE_HEADERS = ['content-type', 'cache-control', 'x-request-id', 'retry-after']
 
-// 微信开发者工具在 redirect: 'manual' 时会追加 _wx_redirect=manual，Hub 一律拒收未知查询键。
-// 这里主动去掉该键，而不是切到 follow：跟随跳转会让目标脱离精确 origin。
+// 开发者工具会在发送后为 redirect: 'manual' 自动追加 _wx_redirect=manual，发送前剥离拦不住，
+// Hub 又一律拒收未声明的查询键，所以 DevTools 下直接用宿主默认的 follow（见 redirectOptionForHost）；
+// 真机没有追加行为，仍禁跳转，不让目标脱离精确 origin。
 const TOOL_REDIRECT_KEY = /[?&]_wx_redirect=manual(?=&|$)/
 
 function stripToolParam(url: string): string {
@@ -41,12 +42,14 @@ export interface WechatCandidatePortOptions {
   readonly clock: Pick<SpeedTestClock, 'now'>
   /** 注入点便于离线测试；生产装配使用 requestWechat。 */
   readonly request?: WechatRequest
+  /** 注入点便于离线测试；生产按宿主是否 DevTools 决定 redirect。 */
+  readonly readPlatform?: () => string | undefined
 }
 
 export function createWechatCandidatePort(
   options: WechatCandidatePortOptions,
 ): AnonymousCandidatePort {
-  const { clock, request = requestWechat } = options
+  const { clock, request = requestWechat, readPlatform = readHostPlatform } = options
 
   return {
     get({ url, maxResponseBytes, deadlineMs }) {
@@ -75,8 +78,8 @@ export function createWechatCandidatePort(
           method: 'GET',
           header: { 'accept': ACCEPT, 'accept-encoding': 'identity', 'cache-control': 'no-cache, no-store, max-age=0' },
           timeout: deadlineMs,
-          // 宿主和工具均不得改写目标：不自动跳转，也不复用缓存与 Profile。
-          redirect: 'manual',
+          ...redirectOptionForHost(readPlatform()),
+          // 缓存与 Profile 一律不复用；禁跳转只能落在真机上，见 redirectOptionForHost。
           enableCache: false,
           enableProfile: false,
           dataType: 'other',

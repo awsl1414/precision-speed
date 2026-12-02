@@ -1,9 +1,10 @@
 import type { WechatRequest } from './request.ts'
-import { requestWechat } from './request.ts'
+import { readHostPlatform, redirectOptionForHost, requestWechat } from './request.ts'
 
 // Hub 的所有原生传输都在这里收口：精确目标、禁跳转、无凭据、限体、有界取消。
-// 微信开发者工具在 redirect: 'manual' 时会追加 _wx_redirect=manual，Hub 拒收未知查询键，
-// 因此发送前剥离该键；不能改成 follow，否则目标会脱离精确 origin。
+// 开发者工具在 redirect: 'manual' 时于发送后才追加 _wx_redirect=manual，发送前剥离挡不住；
+// Hub 拒绝未声明的查询键且不开特例，所以 DevTools 下不发该选项（见 redirectOptionForHost）。
+// 不能把真机也改成 follow，否则目标会脱离精确 origin。
 const TOOL_REDIRECT_KEY = /[?&]_wx_redirect=manual(?=&|$)/
 const DEFAULT_TIMEOUT_MS = 8_000
 
@@ -43,6 +44,8 @@ export interface HubExchange {
 export interface HubExchangeDependencies {
   /** 注入点便于离线测试；生产使用 requestWechat。 */
   readonly request?: WechatRequest
+  /** 注入点便于离线测试；生产按宿主是否 DevTools 决定 redirect。 */
+  readonly readPlatform?: () => string | undefined
 }
 
 function readResponseHeaders(raw: unknown): Record<string, string> | undefined {
@@ -59,7 +62,7 @@ function readResponseHeaders(raw: unknown): Record<string, string> | undefined {
 }
 
 export function exchangeWechat(input: HubExchangeInput, dependencies: HubExchangeDependencies = {}): HubExchange {
-  const { request = requestWechat } = dependencies
+  const { request = requestWechat, readPlatform = readHostPlatform } = dependencies
   const url = stripToolParam(input.url)
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS
   let task: ReturnType<WechatRequest> | undefined
@@ -91,7 +94,7 @@ export function exchangeWechat(input: HubExchangeInput, dependencies: HubExchang
       header: input.header,
       ...(input.body ? { data: input.body } : {}),
       timeout: timeoutMs,
-      redirect: 'manual',
+      ...redirectOptionForHost(readPlatform()),
       enableCache: false,
       enableProfile: false,
       dataType: 'other',
