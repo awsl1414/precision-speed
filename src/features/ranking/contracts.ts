@@ -1,5 +1,5 @@
 import type { RankCompareData, RankListData, RankStatusData, ScoreReportV1 } from '../../../server/modules/ranking/model.ts'
-import type { CloudFailureV1, CloudMutationV1, CloudRequestV1, CloudResponseV1, CloudSuccessV1 } from '../../../shared/cloud/index.ts'
+import type { CloudFailureV1, CloudMutationV1, CloudRequestV1, CloudSuccessV1 } from '../../../shared/cloud/index.ts'
 
 export interface RankListInput {
   cursor?: string
@@ -51,17 +51,3 @@ export interface RankingClientFailure {
 
 export type RankingClientResult<Operation extends RankingOperation>
   = CloudSuccessV1<RankingDataByOperation[Operation]> | RankingClientFailure
-
-/**
- * 单次响应的数据校验器：只有通过校验的数据才进入业务层。
- */
-export type CloudResponseValidator<Data> = (value: unknown) => value is Data
-
-/**
- * 排行客户端所需的云调用面。按 `shared/cloud` 的请求／响应契约声明，不引用具体
- * 传输实现：任何满足同一契约的端口都能注入，特征层也不反向依赖
- * `platform/wechat/cloud.ts` 的旧云装配。
- */
-export interface RankingCloudPort {
-  call: <Data>(request: CloudRequestV1, validate: CloudResponseValidator<Data>) => Promise<CloudResponseV1<Data>>
-}

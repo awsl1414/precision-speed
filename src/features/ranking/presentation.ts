@@ -1,6 +1,4 @@
-import type { SpeedTestComparisonFeedback } from '../speed-test/ui/result-feedback.ts'
 import type { SpeedUnit } from '../speed-units/index.ts'
-import type { RankingComparisonState } from './index.ts'
 import { formatHistoryTime } from '../history/format.ts'
 import { formatLatency, formatSpeed } from '../speed-units/index.ts'
 
@@ -38,32 +36,5 @@ export function formatRankingMetrics(item: { downloadBps: number, uploadBps: num
     download: { value: download, ariaLabel: `下载 ${download}` },
     upload: { value: upload, ariaLabel: `上传 ${upload}` },
     latency: { value: latency, ariaLabel: `延迟 ${latency}` },
-  }
-}
-
-export function toResultComparison(state: RankingComparisonState, roundId: string): SpeedTestComparisonFeedback | undefined {
-  if (!('record' in state) || state.record.id !== roundId) {
-    return undefined
-  }
-  switch (state.status) {
-    case 'loading':
-      return { status: 'loading' }
-    case 'failed':
-      return { status: 'failed', canRetry: true }
-    case 'insufficient':
-      return { status: 'insufficient', sampleCount: state.data.sampleCount, queriedAt: state.data.asOfMs }
-    case 'ready': {
-      const { downloadPercentile, uploadPercentile } = state.data
-      if (downloadPercentile === null || uploadPercentile === null) {
-        return undefined
-      }
-      return {
-        status: 'ready',
-        downloadPercentile,
-        uploadPercentile,
-        sampleCount: state.data.sampleCount,
-        queriedAt: state.data.asOfMs,
-      }
-    }
   }
 }
