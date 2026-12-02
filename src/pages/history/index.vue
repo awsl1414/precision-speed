@@ -29,14 +29,14 @@ const remoteFeedback = ref('')
 
 const rows = computed(() => records.value.map(record => ({
   id: record.id,
-  completedAt: formatHistoryTime(record.completedAt, ' · '),
+  completedAt: formatHistoryTime(record.completedAt),
   network: historyNetworkLabels[record.networkType],
   metrics: formatHistoryMetrics(record, unit.value),
 })))
 
 const remoteRows = computed(() => remoteItems.value.map(item => ({
   resultId: item.resultId,
-  completedAt: formatHistoryTime(item.completedAtMs, ' · '),
+  completedAt: formatHistoryTime(item.completedAtMs),
   publication: publicationStateLabels[item.publication.state],
   metrics: formatOwnResultMetrics(item.summary, unit.value),
 })))

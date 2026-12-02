@@ -31,16 +31,17 @@ export interface BoardCopy {
 
 type BoardStatus = PublicBoardSnapshot['status']
 
+// 空态卡的说明句在两种本机状态下一句到底（T29 R2：三版并成 §11 44:251 的最短句）。
+// 只有本机有可公开成绩时才给历史入口（Figma 12:6208），结构仍按 12:6208 的居中图标卡。
 const EMPTY_LOCAL: EmptyCard = {
   title: '暂无公开成绩',
-  // 本机有可公开成绩时才给历史入口（Figma 12:6208）；没有成绩时只说明会显示什么（12:15210）。
-  detail: '你可以从测速历史中选择一条成绩公开。',
+  detail: '用户主动公开的成绩会显示在这里。',
   history: true,
 }
 
 const EMPTY_NO_LOCAL: EmptyCard = {
   title: '暂无公开成绩',
-  detail: '近 7 天内完成并主动公开的成绩会显示在这里。',
+  detail: '用户主动公开的成绩会显示在这里。',
   history: false,
 }
 

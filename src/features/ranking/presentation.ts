@@ -37,7 +37,7 @@ export function formatRankingMetrics(item: { downloadBps: number, uploadBps: num
   return {
     download: { value: download, ariaLabel: `下载 ${download}` },
     upload: { value: upload, ariaLabel: `上传 ${upload}` },
-    latency: { value: latency, ariaLabel: `请求延迟 ${latency}` },
+    latency: { value: latency, ariaLabel: `延迟 ${latency}` },
   }
 }
 

@@ -33,14 +33,16 @@ const percentiles = computed(() => {
   if (!result || result.downloadPercentile === null || result.uploadPercentile === null) {
     return null
   }
+  // 百分位自带「下载/上传」前缀：屏读不再依赖视觉列位置，并与测速结果页（SpeedTestCard）同构。
   return [
-    { key: 'download', name: '下载', text: `超过 ${result.downloadPercentile}%` },
-    { key: 'upload', name: '上传', text: `超过 ${result.uploadPercentile}%` },
+    { key: 'download', text: `下载超过 ${result.downloadPercentile}%` },
+    { key: 'upload', text: `上传超过 ${result.uploadPercentile}%` },
   ]
 })
+// 样本行与 SpeedTestCard 的对比说明共用一套措辞（T29 R3 V2）：周期 + 口径 + 对比于。
 const detail = computed(() => {
   const { result } = props.state
-  return result ? `同节点同口径 · ${result.sampleCount} 条 · 对比于 ${formatRankingQueryTime(result.asOfMs)}` : ''
+  return result ? `近 7 天 · ${result.sampleCount} 条可比公开成绩 · 对比于 ${formatRankingQueryTime(result.asOfMs)}` : ''
 })
 const downloadTarget = computed(() => {
   const percentile = props.state.result?.downloadPercentile
@@ -74,7 +76,7 @@ const downloadTarget = computed(() => {
     <view v-if="percentiles" class="ranking-comparison__readings ranking-comparison__readings--percentile">
       <text
         v-for="item in percentiles" :key="item.key" class="ranking-comparison__percentile"
-        :aria-label="`${item.name}${item.text}的公开成绩`"
+        :aria-label="`${item.text} 的公开成绩`"
       >
         {{ item.text }}
       </text>

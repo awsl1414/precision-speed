@@ -16,11 +16,13 @@ function twoDigits(value: number): string {
   return value < 10 ? `0${value}` : String(value)
 }
 
-export function formatHistoryTime(timestamp: number, separator = ' '): string {
+// 日期与时间是同一个字段，内部不用分隔符；只在后面接网络、附加字段时才用「 · 」
+// （T29 T1：统一为「11 月 28 日 17:56 · Wi-Fi」）。
+export function formatHistoryTime(timestamp: number): string {
   const date = new Date(timestamp)
   const year = date.getFullYear()
   const datePrefix = year === new Date().getFullYear() ? '' : `${year} 年 `
-  return `${datePrefix}${date.getMonth() + 1} 月 ${date.getDate()} 日${separator}${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}`
+  return `${datePrefix}${date.getMonth() + 1} 月 ${date.getDate()} 日 ${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}`
 }
 
 // 上榜状态只用于展示；资格、动作与截止判断都在成绩行权模块，不从这里推断。
@@ -39,7 +41,7 @@ export function formatOwnResultMetrics(summary: { readonly downloadBps: number, 
   return {
     download: { value: download, ariaLabel: `下载 ${download}` },
     upload: { value: upload, ariaLabel: `上传 ${upload}` },
-    latency: { value: latency, ariaLabel: `请求延迟 ${latency}` },
+    latency: { value: latency, ariaLabel: `延迟 ${latency}` },
   }
 }
 
@@ -50,6 +52,6 @@ export function formatHistoryMetrics(record: SpeedHistoryRecord, unit: SpeedUnit
   return {
     download: { value: download, ariaLabel: `下载 ${download}` },
     upload: { value: upload, ariaLabel: `上传 ${upload}` },
-    latency: { value: latency, ariaLabel: `请求延迟 ${latency}` },
+    latency: { value: latency, ariaLabel: `延迟 ${latency}` },
   }
 }

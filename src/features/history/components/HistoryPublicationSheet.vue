@@ -36,13 +36,15 @@ const copy = computed(() => {
     case 'publish':
       return {
         title: '确认公开这条成绩',
-        description: '公开后，这条成绩出现在近期记录，并计入同节点同口径的比较样本。',
+        // 用 §04 说明页的「可比公开成绩」，不再用实现侧自造的「同节点同口径」（T29 R3）。
+        description: '公开后，这条成绩出现在近期记录，并计入可比公开成绩的比较样本。',
         confirm: props.busy ? '公开中…' : '确认公开',
       }
     case 'withdraw':
       return {
         title: '撤回公开成绩',
-        description: '撤回后，这条成绩从近期记录和后续比较样本中移除，个人历史仍可查看。',
+        // 与排行页行内撤回（state-copy.ts 的 withdrawalCopy.confirm）同句，避免同一动作两套正文。
+        description: '这条成绩将从近期记录和后续对比样本中移除。本机历史仍可查看。',
         confirm: props.busy ? '撤回中…' : '确认撤回',
       }
     case 'delete-remote':

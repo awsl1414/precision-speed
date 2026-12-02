@@ -77,10 +77,10 @@ export function communityCommand<Op extends Operation>(op: Op, input: WriteInput
 export function describePostScoreError(error: WriteFailure): string {
   const issues = error.issues?.filter(({ field }) => field === 'scoreReport' || field.startsWith('scoreReport.'))
   if (error.code === 'BAD_REQUEST' && issues?.some(({ reason }) => reason === 'unsupported')) {
-    return '当前服务暂未开放测速附件。草稿已保留，可稍后重试或移除附件后重新确认。'
+    return '当前服务暂未开放附加测速记录。草稿已保留，可稍后重试或移除测速记录后重新确认。'
   }
   if (error.code === 'INVALID_SCORE' || error.code === 'SCORE_EXPIRED' || (error.code === 'BAD_REQUEST' && issues?.length)) {
-    return '这条测速附件无法使用。请更换或移除附件后重新确认。'
+    return '这条测速记录无法使用。请更换或移除测速记录后重新确认。'
   }
   return ''
 }

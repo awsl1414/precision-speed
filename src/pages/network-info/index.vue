@@ -194,9 +194,9 @@ async function viewSignalHelp() {
             {{ address.text }}
           </text>
         </view>
-        <text class="network-info__ip-help">点按查询后，Precision Speed 的 Hub 服务将看到本次连接的公网出口地址。返回的地址仅在本页显示，可手动复制。</text>
+        <text class="network-info__ip-help">点按查询后，Precision Speed 的 Hub 服务将看到本次连接的公网出口 IP。返回的公网出口 IP 仅在本页显示，可手动复制。</text>
         <text v-if="details.publicIp.status === 'unavailable'" class="network-info__ip-failure" aria-live="polite">
-          本次未取得公网地址，请稍后重试。
+          本次未取得公网出口 IP，请稍后重试。
         </text>
         <button
           class="network-info__button network-info__query"

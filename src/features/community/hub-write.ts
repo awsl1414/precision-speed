@@ -15,7 +15,7 @@ import { describeWriteError } from './write.ts'
  * 生成 R7 spec 并交给 `client.confirm`。页面不感知动作键、版本和回执形状，
  * 也不会绕过 R7 的一次性确认语义。
  *
- * 只覆盖 R7 首发 12 个 method/path 中的写操作。带图、话题或测速附件不在 R7 内，
+ * 只覆盖 R7 首发 12 个 method/path 中的写操作。带图、话题或测速记录不在 R7 内，
  * 这里显式拒绝而不是剥离富字段后继续提交；富内容接入要等对应页面迁移。
  */
 
@@ -81,7 +81,7 @@ function richContent(input: SubmitInput): string | undefined {
     return '当前服务暂未开放话题发布。请移除话题后再试。'
   }
   if (input.scoreReport || input.reuseConfirmedAttachment) {
-    return '当前服务暂未开放测速附件。请移除附件后再试。'
+    return '当前服务暂未开放附加测速记录。请移除测速记录后再试。'
   }
 }
 

@@ -164,8 +164,9 @@ test('只列可接收的本机成功记录，按历史顺序保留过排行期�
   assert.equal(rendered.nodeLabel, scoreAttachment.nodeLabel)
   assert.equal(rendered.network, 'Wi-Fi')
   assert.equal(rendered.metrics.download.value, '10 MB/s')
-  assert.equal(rendered.metrics.latency.ariaLabel, '请求延迟 22 ms')
-  assert.match(rendered.completedAt, /月.*日 · \d{2}:\d{2}$/)
+  assert.equal(rendered.metrics.latency.ariaLabel, '延迟 22 ms')
+  // T29 T1：日期与时间之间用空格，`·` 只用于分隔后面的附加字段。
+  assert.match(rendered.completedAt, /月.*日 \d{2}:\d{2}$/)
   assert.deepEqual(listScoreAttachments({ list: () => ({ status: 'read-failed' }) }, registration, NOW), { status: 'read-failed' })
 })
 
@@ -187,12 +188,12 @@ test('切到测速后可从发帖恢复同一份草稿，并保护由其他账�
   assert.equal(drafts.takeSpeedDraft(undefined), undefined)
 })
 
-test('现有云业务明确拒绝附件并保留草稿，只有手动移除和再次确认才按文字发布', async () => {
+test('现有云业务明确拒绝测速记录并保留草稿，只有手动移除和再次确认才按文字发布', async () => {
   const f = fixture()
   f.draft.scoreAttachment = scoreAttachment
   await f.switchAccount(accountA)
-  assert.match(await f.submit(), /暂未开放测速附件/)
-  assert.match(f.draft.scoreIssue!, /移除附件/)
+  assert.match(await f.submit(), /暂未开放附加测速记录/)
+  assert.match(f.draft.scoreIssue!, /移除测速记录/)
   assert.equal(f.draft.scoreAttachment, scoreAttachment)
   assert.equal(f.draft.post, undefined)
   assert.equal(f.draft.attempt, undefined)
@@ -239,7 +240,7 @@ test('云端标明无效字段或轮次冲突时将错误定位到附件，允�
     } }
   })
   for (let i = 0; i < 2; i++) {
-    assert.match(await f.submit(), /这条测速附件无法使用/)
+    assert.match(await f.submit(), /这条测速记录无法使用/)
     assert.match(f.draft.scoreIssue!, /更换或移除/)
     assert.equal(f.draft.attempt, undefined)
     assert.equal(f.draft.scoreAttachment, scoreAttachment)

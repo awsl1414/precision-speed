@@ -126,7 +126,7 @@ const metrics = computed(() => {
   return {
     download: metric('下载', status('download', formatSpeed(values?.downloadMbps, props.unit)), props.unit),
     upload: metric('上传', status('upload', formatSpeed(values?.uploadMbps, props.unit)), props.unit),
-    latency: metric('请求延迟', status('latency', formatLatency(values?.latencyMs)), 'ms'),
+    latency: metric('延迟', status('latency', formatLatency(values?.latencyMs)), 'ms'),
   }
 })
 
@@ -151,8 +151,8 @@ const comparisonDetails = computed(() => {
     return ''
   }
 
-  const verb = value.status === 'ready' ? '对比于' : '查询于'
-  return `近 7 天 · ${value.sampleCount} 条可比公开成绩 · ${verb} ${formatClock(new Date(value.queriedAt))}`
+  // 「对比于」不分本次成功或样本不足：样本不足也是与同一批公开成绩比较（T29 R3 把「查询于」并入）。
+  return `近 7 天 · ${value.sampleCount} 条可比公开成绩 · 对比于 ${formatClock(new Date(value.queriedAt))}`
 })
 
 function startOrRetest() {

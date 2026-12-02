@@ -39,7 +39,7 @@ export function presentScoreAttachment({ report, nodeLabel }: DraftScoreAttachme
   return {
     id: report.roundId,
     nodeLabel,
-    completedAt: formatHistoryTime(report.finishedAtMs, ' · '),
+    completedAt: formatHistoryTime(report.finishedAtMs),
     ...formatScoreAttachmentReadings(report, unit),
   }
 }

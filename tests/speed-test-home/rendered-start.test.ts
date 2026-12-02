@@ -345,7 +345,7 @@ test('实际编译详情页保留告知和手动入口，旧供应商配置不�
   })
   const directory = await buildHome(t, true, false, legacyDetails)
   const markup = readFileSync(join(directory, `${detailsPath}.wxml`), 'utf8')
-  assert.match(markup, /点按查询后，Precision Speed 的 Hub 服务将看到本次连接的公网出口地址/)
+  assert.match(markup, /点按查询后，Precision Speed 的 Hub 服务将看到本次连接的公网出口 IP/)
   const query = markup.match(/<button[^>]*class="network-info__button network-info__query\b[^"]*"[^>]*>/)?.[0]
   assert.ok(query)
   const action = query.match(/disabled="\{\{(\w+)\.disabled\}\}"/)?.[1]

@@ -257,7 +257,7 @@ test('公开详情按查看者的单位呈现用户分享附件，并兼容无�
       metrics: {
         download: { value: '10 MB/s', ariaLabel: '下载 10 MB/s' },
         upload: { value: '0.5 MB/s', ariaLabel: '上传 0.5 MB/s' },
-        latency: { value: '0 ms', ariaLabel: '请求延迟 0 ms' },
+        latency: { value: '0 ms', ariaLabel: '延迟 0 ms' },
       },
     })
     const { metrics } = presentPublicScoreAttachment(attachment, 'Mbps')

@@ -45,11 +45,11 @@ test('空成功按本机是否有可公开成绩给出不同空态卡', () => {
   const local = copy({ status: 'empty', activity: null, failure: null }, { hasLocalRecord: true })
   assert.deepEqual(local.empty, {
     title: '暂无公开成绩',
-    detail: '你可以从测速历史中选择一条成绩公开。',
+    detail: '用户主动公开的成绩会显示在这里。',
     history: true,
   })
   const bare = copy({ status: 'empty', activity: null, failure: null })
-  assert.equal(bare.empty?.detail, '近 7 天内完成并主动公开的成绩会显示在这里。')
+  assert.equal(bare.empty?.detail, '用户主动公开的成绩会显示在这里。')
   assert.equal(bare.empty?.history, false, '本机没有成绩时不给历史入口')
   assert.equal(copy({ status: 'empty', activity: 'refresh', failure: null }).empty, null, '空榜刷新时不重复空态')
 })

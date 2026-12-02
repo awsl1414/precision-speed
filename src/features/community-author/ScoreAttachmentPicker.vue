@@ -28,7 +28,7 @@ const noRecords = computed(() => !props.readFailed && props.records.length === 0
     kind="sheet"
     long-content
     :title="noRecords ? '选择测速记录 · 暂无记录' : '选择测速记录'"
-    :description="records.length ? '附上一次自己的成功测速。延迟为请求延迟。' : ''"
+    :description="records.length ? '选择一条自己的成功测速记录。延迟为请求延迟。' : ''"
     :bottom-inset="bottomInset"
     :top-inset="topInset"
     :close-label="readFailed ? '返回草稿' : undefined"

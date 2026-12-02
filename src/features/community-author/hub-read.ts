@@ -6,7 +6,7 @@ import { toReadError } from '../community/hub-read.ts'
 import { CommunityReadError } from '../community/index.ts'
 
 /**
- * R7 的作者投影没有图片、话题和测速附件。为了让迁移页面继续复用原有展示与
+ * R7 的作者投影没有图片、话题和测速记录。为了让迁移页面继续复用原有展示与
  * 草稿逻辑，这里把它们投影为空集合；Hub 交付这些字段前不得在页面里补造。
  * 特别注意 `imageCount` 必须与 `imageIds.length` 一致，否则旧组件会把空图片
  * 当成“有 N 张图但加载失败”。

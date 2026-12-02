@@ -21,7 +21,7 @@ export interface CommunityAuthorSource {
  * 社区页面的数据来源选择。门控开启时走 Hub R7，关闭时保持原 cloudRuntime，
  * 不存在“写到一半”的混合装配。
  *
- * 话题、媒体、附件、举报、维护不在 R7 内；依赖它们的页面/组件仍直接使用
+ * 话题、媒体、测速记录、举报、维护不在 R7 内；依赖它们的页面/组件仍直接使用
  * `cloudRuntime`，不从这里取材，也不应据此认为它们已迁移。
  */
 export interface CommunitySources {
@@ -29,7 +29,7 @@ export interface CommunitySources {
   readonly reads: CommunityClient
   readonly author: CommunityAuthorSource
   readonly confirmations: CommunityConfirmationFactory
-  /** 为 true 时页面必须隐藏只属于旧云的富内容入口（举报、图片、话题、附件）。 */
+  /** 为 true 时页面必须隐藏只属于旧云的富内容入口（举报、图片、话题、测速记录）。 */
   readonly hub: boolean
 }
 

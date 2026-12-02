@@ -351,7 +351,7 @@ function createCommunityAgent(config: {
 }
 
 /**
- * 社区 R7 覆盖文字、作者与本人读写 12 个 method/path。话题、媒体、附件、举报和维护
+ * 社区 R7 覆盖文字、作者与本人读写 12 个 method/path。话题、媒体、测速记录、举报和维护
  * 不在 R7 内，这里不得为它们开放路径；扩展前先补 Hub 合同与对应的页面迁移。
  */
 function createCommunityAccess(): HubCommunityBinding['access'] {

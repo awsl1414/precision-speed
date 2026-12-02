@@ -873,7 +873,7 @@ async function back() {
         <view class="compose-result">
           <text class="community-author-state" data-state="reviewUnavailable">审核暂不可用</text>
           <text class="compose-result__title">图片暂无法审核</text>
-          <text class="compose-result__hint">原有文字、配图顺序和已确认的测速附件会随同一篇帖子重提。</text>
+          <text class="compose-result__hint">原有文字、配图顺序和已确认的测速记录会随同一篇帖子重提。</text>
         </view>
         <text v-if="error && !confirmationOpen" class="compose-form__error" role="alert">{{ error }}</text>
       </view>
@@ -981,7 +981,7 @@ async function back() {
         </view>
         <view v-if="!communitySources.hub" id="compose-score-section" class="compose-score">
           <button v-if="!hasConfirmedAttachment" class="compose-score__entry" :disabled="formLocked" @tap="openScoreAttachment">
-            <text>{{ selectedScore ? '测速附件' : '添加测速记录' }}</text>
+            <text>{{ selectedScore ? '测速记录' : '添加测速记录' }}</text>
             <text class="compose-score__entry-hint">{{ selectedScore ? '查看' : '选填' }} ›</text>
           </button>
           <ScoreAttachmentCard v-if="selectedScore" :record="selectedScore" />
@@ -1033,7 +1033,7 @@ async function back() {
     <ActionOverlay
       :open="scoreOverlay === 'preview'"
       kind="sheet"
-      title="测速附件"
+      title="测速记录"
       :bottom-inset="layout.bottomInset"
       :top-inset="sheetTopInset"
       close-label="返回草稿"
@@ -1043,7 +1043,7 @@ async function back() {
     >
       <ScoreAttachmentCard v-if="selectedScore" :record="selectedScore" preview />
       <button class="community-more compose-score__remove" @tap="removeScore">
-        移除附件
+        移除测速记录
       </button>
     </ActionOverlay>
     <ComposeTopicPicker
@@ -1135,7 +1135,7 @@ async function back() {
       :open="confirmationOpen && !readOnly"
       kind="sheet"
       :title="recovering ? '确认提交状态' : retryingReview ? '原样重提审核？' : '确认发布'"
-      :description="recovering ? '先查询原草稿的提交结果，必要时重传原请求。' : retryingReview ? '沿用原帖、已绑定图片及附件。' : undefined"
+      :description="recovering ? '先查询原草稿的提交结果，必要时重传原请求。' : retryingReview ? '沿用原帖、已绑定图片及测速记录。' : undefined"
       :busy="busy"
       :covered="!!prompt"
       :bottom-inset="layout.bottomInset"

@@ -6,7 +6,7 @@ import type { CommunityFailure } from './hub-r7-response.ts'
 import { CommunityReadError } from './index.ts'
 
 /**
- * R7 只交付文字字段，不含话题、图片、附件。这里把它们投影为空集合，
+ * R7 只交付文字字段，不含话题、图片、测速记录。这里把它们投影为空集合，
  * 是为了让迁移页面复用原有展示组件而不伪造数据；Hub 一旦交付这些字段，
  * 应在 R7 合同与这里同步补上，而不是在页面里自行猜测。
  */
