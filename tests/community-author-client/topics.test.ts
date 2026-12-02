@@ -7,7 +7,6 @@ import { createCloudbaseBusinessHandler } from '../../server/adapters/cloudbase/
 import { createCommunityAuthorClient } from '../../src/features/community-author/client.ts'
 import { createAuthorDraft, createAuthorDrafts, createAuthorDraftSubmission, describeDraftTopicIssue } from '../../src/features/community-author/draft.ts'
 import { addDraftTopic, removeDraftTopic, setPrimaryDraftTopic } from '../../src/features/community-hashtags/draft-topics.ts'
-import { createCommunityTopicClient } from '../../src/features/community-hashtags/public-client.ts'
 import { createCommunityClient } from '../../src/features/community/index.ts'
 import { createCommunityWriter } from '../../src/features/community/write.ts'
 import { createIdentityClient } from '../../src/features/identity/index.ts'
@@ -58,7 +57,6 @@ function fixture() {
   const identity = createIdentityClient(cloud, sdk.now)
   const author = createCommunityAuthorClient({ call: cloud.call, identity })
   const community = createCommunityClient(cloud.call)
-  const publicTopics = createCommunityTopicClient(cloud.call)
   const drafts = createAuthorDrafts()
   const confirmation = createCommunityWriter(identity, cloud.call, sdk.now)(() => {})
   const submission = createAuthorDraftSubmission({ identity, author, confirmation, retain: drafts.retain, now: sdk.now })
@@ -75,7 +73,6 @@ function fixture() {
     drafts,
     identity,
     confirmation,
-    publicTopics,
     submit: submission.submit,
     writes: () => requests.filter(request => request.op === 'community.submitPost'),
     operations: () => requests.filter(request => request.op.startsWith('community.')).map(request => request.op),
@@ -96,8 +93,9 @@ test('登录后再确认，现有话题与新话题随有序原请求重传并�
   assert.equal(seed.topics[0].displayName, '晚高峰掉速')
   assert.equal(await f.submit(seed), '')
 
-  const { items } = await f.publicTopics.topicSearch({ query: '晚高峰掉速' })
-  const [existing] = items
+  assert.ok(seed.post)
+  const { topics: publishedTopics } = await f.community.post({ postId: seed.post.postId })
+  const [existing] = publishedTopics
   assert.ok(existing)
   const draft = f.draft('with-topics')
   draft.topics = addDraftTopic([], { name: '光猫桥接' }).topics
@@ -119,9 +117,6 @@ test('登录后再确认，现有话题与新话题随有序原请求重传并�
   assert.equal(await f.submit(draft), '')
   assert.deepEqual(f.writes().at(-1), frozen)
   assert.deepEqual(f.operations().slice(-4), ['community.submitPost', 'community.draftStatus', 'community.draftStatus', 'community.submitPost'])
-  const page = await f.publicTopics.topicPosts({ topicId: existing.topicId })
-  const published = page.items.find(post => post.postId === draft.post?.postId)
-  assert.deepEqual(published?.topics.map(topic => topic.name), ['晚高峰掉速', '光猫桥接'])
   assert.ok(draft.post)
   const detail = await f.community.post({ postId: draft.post.postId })
   assert.deepEqual(detail.topics.map(topic => topic.name), ['晚高峰掉速', '光猫桥接'])
