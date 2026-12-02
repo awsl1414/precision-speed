@@ -10,7 +10,7 @@ import { ModerationError } from '../../features/moderation/client.ts'
 import ModerationGate from '../../features/moderation/ModerationGate.vue'
 import ModerationStatus from '../../features/moderation/ModerationStatus.vue'
 import { describeModerationError, reportReasonLabel, reportStatusLabel } from '../../features/moderation/presentation.ts'
-import { moderation } from '../../features/moderation/runtime.ts'
+import { moderationSources } from '../../features/moderation/sources.ts'
 import { useModerationAccess } from '../../features/moderation/use-moderation-access.ts'
 import { goBack, openPage, selectTab } from '../../platform/wechat/navigation.ts'
 import { readWindowLayout } from '../../platform/wechat/window-layout.ts'
@@ -18,6 +18,7 @@ import { readWindowLayout } from '../../platform/wechat/window-layout.ts'
 definePageJson({ navigationBarTitleText: '举报处理', disableScroll: true })
 
 const layout = ref(readWindowLayout())
+const { client: moderation } = moderationSources
 const { state: access, login, run, isChecking, confirmLogin, cancelLogin } = useModerationAccess()
 const page = ref<CommunityPageState<ReportItem>>({ items: [], status: 'loading', hasMore: false })
 const pageError = ref('')

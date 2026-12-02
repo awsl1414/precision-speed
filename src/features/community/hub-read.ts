@@ -41,7 +41,8 @@ function toReply(reply: HubReply): ReplyItem {
   }
 }
 
-const errorCodes: Record<CommunityFailure['code'], CloudErrorCode> = {
+/** Hub 失败码到页面错误码的唯一映射；举报等其它 Hub 端口复用同一张表。 */
+export const hubErrorCodes: Record<CommunityFailure['code'], CloudErrorCode> = {
   UNAVAILABLE: 'UNAVAILABLE',
   AUTH_REQUIRED: 'AUTH_REQUIRED',
   SESSION_CHANGED: 'AUTH_REQUIRED',
@@ -60,7 +61,7 @@ const errorCodes: Record<CommunityFailure['code'], CloudErrorCode> = {
 }
 
 export function toReadError(failure: CommunityFailure): CommunityReadError {
-  return new CommunityReadError(errorCodes[failure.code])
+  return new CommunityReadError(hubErrorCodes[failure.code])
 }
 
 /** 页面分页控件只认识字符串游标；R7 游标是不透明句柄，这里做一层有界映射。 */

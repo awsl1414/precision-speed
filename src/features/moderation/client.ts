@@ -69,7 +69,18 @@ function isReportDetail(value: unknown): value is ReportDetail {
     && (imageIds.length === 0 || (value.targetType === 'post' && isCommunityImageId(postId) && isCommunityImageId(value.reportId)))
 }
 
-export function createModerationClient(call: ReturnType<typeof createWechatCloud>['call']) {
+/**
+ * 举报与维护页消费的端口。旧云 `createModerationClient` 与 Hub
+ * `createHubModerationClient` 都实现它，页面只认这一个形状。
+ */
+export interface ModerationPort {
+  readonly submit: (input: ModerationInputByOperation['community.report'], sessionToken: string, mutation: CloudMutationV1) => Promise<ModerationDataByOperation['community.report']>
+  readonly list: (input: ModerationInputByOperation['moderation.reports'], sessionToken: string) => Promise<CloudPageV1<ReportItem>>
+  readonly detail: (reportId: string, sessionToken: string) => Promise<ReportDetail>
+  readonly takeDown: (input: ModerationInputByOperation['moderation.takeDown'], sessionToken: string, mutation: CloudMutationV1) => Promise<ModerationDataByOperation['moderation.takeDown']>
+}
+
+export function createModerationClient(call: ReturnType<typeof createWechatCloud>['call']): ModerationPort {
   async function request<Data>(input: ModerationRequestV1, validate: (value: unknown) => value is Data): Promise<Data> {
     const result = await call(input, validate)
     if (!result.ok) {
@@ -108,4 +119,4 @@ export function createModerationClient(call: ReturnType<typeof createWechatCloud
   }
 }
 
-export type ModerationClient = ReturnType<typeof createModerationClient>
+export type ModerationClient = ModerationPort

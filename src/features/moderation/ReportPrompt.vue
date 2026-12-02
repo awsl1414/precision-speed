@@ -4,13 +4,11 @@ import type { IdentityPrompt } from '../identity/contracts.ts'
 import type { ReportPromptState } from './report-prompt.ts'
 import { computed, onUnmounted, ref, watch } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
 import { openPage } from '../../platform/wechat/navigation.ts'
 import IdentityLogin from '../identity/IdentityLogin.vue'
-import { createModerationMutation } from './mutation.ts'
 import { reportReasons } from './presentation.ts'
 import { createReportPrompt } from './report-prompt.ts'
-import { moderation } from './runtime.ts'
+import { moderationSources } from './sources.ts'
 
 const props = withDefaults(defineProps<{
   target: ReportTarget | null
@@ -21,14 +19,14 @@ const props = withDefaults(defineProps<{
   topInset: 0,
 })
 const emit = defineEmits<{ close: [] }>()
-const { identity } = cloudRuntime
+const { identity, client: moderation } = moderationSources
 const state = ref<ReportPromptState>({ phase: 'editing', reasonLocked: false })
 const login = ref<IdentityPrompt | null>(null)
 const navigating = ref(false)
 const prompt = createReportPrompt({
   identity,
   submit: moderation.submit,
-  newMutation: createModerationMutation,
+  newMutation: moderationSources.newMutation,
   publish: value => state.value = value,
 })
 

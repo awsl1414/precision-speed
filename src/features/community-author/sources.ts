@@ -22,8 +22,9 @@ export interface CommunityAuthorSource {
  * 社区页面的数据来源选择。门控开启时走 Hub R7，关闭时保持原 cloudRuntime，
  * 不存在“写到一半”的混合装配。
  *
- * 话题、媒体、测速记录、举报、维护不在 R7 内；依赖它们的页面/组件仍直接使用
- * `cloudRuntime`，不从这里取材，也不应据此认为它们已迁移。
+ * 话题、媒体、测速记录不在 R7 内；依赖它们的页面/组件仍直接使用 `cloudRuntime`，
+ * 不从这里取材，也不应据此认为它们已迁移。举报与维护已迁至 Hub，但走独立的
+ * `features/moderation/sources.ts`，同样不从本来源取材。
  */
 export interface CommunitySources {
   readonly identity: IdentitySurface

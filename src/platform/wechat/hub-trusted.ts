@@ -14,6 +14,7 @@ import type { WechatRequest } from './request.ts'
 import { bindCommunityTopics } from '../../features/community-hashtags/public-runtime.ts'
 import { createHubR7Community } from '../../features/community/hub-r7-client.ts'
 import { bindHubHistoryResults } from '../../features/history/hub-results-runtime.ts'
+import { createHubModerationClient } from '../../features/moderation/hub-client.ts'
 import { createHubSessionClient } from '../hub/index.ts'
 import { appBase } from '../hub/transport.ts'
 import { decodeUtf8, encodeUtf8, exchangeWechat, parseJsonStrict, toArrayBuffer } from './hub-exchange.ts'
@@ -50,6 +51,8 @@ export interface RankingTrustedPorts {
 export interface HubCommunityAssembly {
   /** 只消费 B6 同代出口的 R7 客户端；无会话时各操作自行返回不可用。 */
   readonly client: ReturnType<typeof createHubR7Community>
+  /** 举报与维护出口：与社区读写共用同一会话内核，无端口时全部操作不可用。 */
+  readonly moderation: ReturnType<typeof createHubModerationClient>
   /** 写动作键来自宿主安全随机源；池空时返回 undefined，业务层据此拒绝写入。 */
   readonly createActionKey: () => string | undefined
   /** 登录只经这里显式发起，页面不持有凭据。 */
@@ -348,12 +351,19 @@ function createCommunityAgent(config: {
     ...(port ? { session: port } : {}),
     capabilities: () => (port ? { read: true, write: true } : { read: false, write: false }),
   })
-  return { client, createActionKey: config.createActionKey, login: config.client }
+  return {
+    client,
+    // 举报与维护走独立端口，但共用这一个 HubCommunityPort：同一会话、同一 Bearer。
+    moderation: createHubModerationClient(port),
+    createActionKey: config.createActionKey,
+    login: config.client,
+  }
 }
 
 /**
- * 社区 R7 覆盖文字、作者与本人读写 12 个 method/path。话题、媒体、测速记录、举报和维护
- * 不在 R7 内，这里不得为它们开放路径；扩展前先补 Hub 合同与对应的页面迁移。
+ * 社区 R7 覆盖文字、作者与本人读写 12 个 method/path；举报与维护另走
+ * `features/moderation/hub-client.ts`，路径在这里一并放行但仍是同一条会话出口。
+ * 话题、媒体、测速记录不在 R7 内，这里不得为它们开放路径；扩展前先补 Hub 合同与页面迁移。
  */
 function createCommunityAccess(): HubCommunityBinding['access'] {
   const page = (query: string, keys: readonly string[]) => {
@@ -378,6 +388,11 @@ function createCommunityAccess(): HubCommunityBinding['access'] {
         || (/^\/me\/(?:posts\/[^/]+|drafts\/[^/]+\/submission|context)$/.test(path) && !query)) {
         return 'member'
       }
+      // 举报队列与详情只对成员开放；是否具备维护权限由 Hub 查角色表并回 403。
+      if ((path === '/reports' && page(query, ['state', 'limit', 'cursor']))
+        || (/^\/reports\/[^/]+$/.test(path) && !query)) {
+        return 'member'
+      }
       return
     }
     if (method === 'POST' && !query) {
@@ -385,7 +400,10 @@ function createCommunityAccess(): HubCommunityBinding['access'] {
       // 由服务端判定未知字段并拒绝，客户端不做预剥离。
       if ((path === '/posts' && body(payload, ['draftId', 'category', 'title', 'body', 'topics', 'imageIds', 'scoreReport']))
         || (/^\/posts\/[^/]+\/submissions$/.test(path) && body(payload, ['mode', 'expectedRevision', 'category', 'title', 'body', 'topics', 'imageIds', 'scoreReport']))
-        || (/^\/posts\/[^/]+\/replies$/.test(path) && body(payload, ['body']))) {
+        || (/^\/posts\/[^/]+\/replies$/.test(path) && body(payload, ['body']))
+        // 举报按 Hub 的 CreateReport 字段放行；理由与目标由服务端再校验。
+        || (path === '/reports' && body(payload, ['targetType', 'targetId', 'reason']))
+        || (/^\/reports\/[^/]+\/resolution$/.test(path) && body(payload, ['expectedTargetRevision']))) {
         return 'member'
       }
       return

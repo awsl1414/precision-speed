@@ -21,13 +21,28 @@ export const hubTrustedRankingPorts: RankingTrustedPorts | undefined = assembly?
 export const hubSession = assembly?.session
 
 /**
- * 社区文字与作者的 Hub 消费层。身份投影与 R7 客户端都只在门控装配成功时创建，
+ * 社区文字、作者与举报的 Hub 消费层。身份投影、R7 客户端与举报端口共用
+ * 一个受信装配和同一个身份实例：页面切换上下文时只有一份会话提示。
  * 关闭时为 undefined，页面据此保留原 cloudRuntime 行为，不会出现半迁移。
  */
-export const hubCommunityRuntime = assembly
+// 先建唯一身份实例再派生两个来源，避免举报页与社区页各自维护一份登录提示。
+const communityIdentity = assembly ? createHubCommunityIdentity(assembly.community) : undefined
+
+export const hubCommunityRuntime = assembly && communityIdentity
   ? {
       community: assembly.community.client,
-      identity: createHubCommunityIdentity(assembly.community),
+      identity: communityIdentity,
+      createActionKey: assembly.community.createActionKey,
+    }
+  : undefined
+
+/**
+ * 举报与维护的 Hub 消费层：页面用同一身份实例取得会话句柄，真实 Bearer 只在 B6 内核。
+ */
+export const hubModerationRuntime = assembly && communityIdentity
+  ? {
+      client: assembly.community.moderation,
+      identity: communityIdentity,
       createActionKey: assembly.community.createActionKey,
     }
   : undefined
