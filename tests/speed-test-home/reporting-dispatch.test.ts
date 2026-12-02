@@ -1,0 +1,350 @@
+import type { ReportingAuthorization, SaveBody, SaveOperation, ScopedResponse } from '../../src/features/result-reporting/contracts.ts'
+import type { SpeedTestDependencies } from '../../src/features/speed-test/contracts.ts'
+import type { V1MeasurementAdapter } from '../../src/features/speed-test/home/v1-round.ts'
+import type { CandidateResponse } from '../../src/platform/speed-test/candidate-source-v1.ts'
+import type { TrustedReporting } from '../../src/platform/speed-test/reporting.ts'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import { composeV1SpeedTest } from '../../src/platform/speed-test/home-v1.ts'
+import { REPORTING_READING_LIMITS } from '../../src/platform/speed-test/reporting.ts'
+
+// 这组用例走真实组合层（首页 -> 轮次 -> 上报工厂），只把宿主传输与身份换成合成端口。
+// 不使用冻结候选夹具：节点、时钟和读数全部固定在本文件，验证「测速成功后会真的上报」这条链路。
+const ORIGIN = 'https://hub.example.invalid'
+const APP_KEY = 'ps-a'
+const APP_ID = '00000000-0000-4000-8000-000000000001'
+const DEPLOYMENT = 'fixture-deploy'
+const CLOCK_BASE = 1_795_000_000_000
+const ROUND_ID = 'd0000000-0000-4000-8000-000000000001'
+const METHOD_ID = 'speedtest-cn-v2'
+const NODE_ID = 'site-a'
+const FINGERPRINT = 'fixture-endpoint-fingerprint'
+const SNAPSHOT = 'fixture-snapshot-1'
+const COMPLETED_LATENCY_MS = 28
+
+const candidateBody = {
+  version: 1,
+  snapshotVersion: SNAPSHOT,
+  asOfMs: CLOCK_BASE,
+  expiresAtMs: CLOCK_BASE + 60_000,
+  candidates: [{
+    id: NODE_ID,
+    label: '测试节点 A',
+    operator: 'fixture-op',
+    province: '广东',
+    city: '深圳',
+    adapterId: METHOD_ID,
+    socketUrl: 'wss://speed.fixture.invalid/ws',
+    downloadUrl: 'https://speed.fixture.invalid/download',
+    uploadUrl: 'https://speed.fixture.invalid/upload',
+    control: { kind: 'socket' },
+    budget: {
+      selectionMaxMs: 1_200,
+      selectionMaxRequests: 1,
+      downloadMaxMs: 10_000,
+      uploadMaxMs: 10_000,
+      downloadMaxBytes: 10_000_000_000,
+      uploadMaxBytes: 1_000_000_000,
+      totalMaxBytes: 11_000_000_000,
+    },
+    expiresAtMs: CLOCK_BASE + 60_000,
+  }],
+}
+
+const appliedReceipt = {
+  action: 'save',
+  key: ROUND_ID,
+  outcome: 'applied',
+  appliedAtMs: CLOCK_BASE + 2_000,
+  result: {
+    resultId: 'd0000000-0000-4000-8000-000000000003',
+    resultRevision: 'fixture-result-1',
+    retainedUntilMs: CLOCK_BASE + 86_400_000,
+    comparisonKey: 'fixture-comparison-key',
+  },
+}
+
+type Connection = Awaited<ReturnType<SpeedTestDependencies['readConnection']>>
+
+function json(value: unknown): CandidateResponse {
+  return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(value)).buffer as ArrayBuffer }
+}
+
+function pending<T>() {
+  let done!: (value: T) => void
+  const result = new Promise<T>(resolve => done = resolve)
+  return { result, done }
+}
+
+/** 合成上报端口：只记录组合层交给它的调用了什么，不接触 Hub。 */
+function reportRig(kind: 'guest' | 'member' = 'member') {
+  const scope = {
+    deployment: DEPLOYMENT,
+    apiTarget: ORIGIN,
+    appId: APP_ID,
+    subjectKind: kind,
+    subjectId: 'subject-a',
+    credentialInstance: {},
+    continuity: {},
+  }
+  const original: ReportingAuthorization = {
+    scope,
+    credentialExpiresAtMs: CLOCK_BASE + 86_400_000,
+    policy: { expiresAtMs: CLOCK_BASE + 86_400_000, maxSubmitAgeMs: 3_600_000, receiptWindowMs: 604_800_000 },
+  }
+  const writes: { operation: SaveOperation, body: SaveBody }[] = []
+  const reads: string[] = []
+  const reply = pending<ScopedResponse>()
+  const listeners = new Set<() => void>()
+  let auth: ReportingAuthorization | undefined = original
+  const accept = (operation: SaveOperation) => {
+    assert.ok(auth)
+    assert.equal(operation.authorizeSend(auth.scope), true)
+    // 同一动作只能经授权一次：重复调用必须被拒。
+    assert.equal(operation.authorizeSend(auth.scope), false)
+  }
+  return {
+    original,
+    writes,
+    reads,
+    reply,
+    setAuth: (next?: ReportingAuthorization) => auth = next,
+    invalidate() {
+      for (const listener of listeners) {
+        listener()
+      }
+    },
+    listenerCount: () => listeners.size,
+    port(now: () => number): TrustedReporting {
+      return {
+        appId: APP_ID,
+        deployment: DEPLOYMENT,
+        now,
+        readAuthorization: () => auth,
+        createSecureUuidV4: () => ROUND_ID,
+        readSaveRegistration: (_, nodeId, methodId) => nodeId === NODE_ID && methodId === METHOD_ID ? REPORTING_READING_LIMITS : undefined,
+        resolveApprovedMethod(scopeValue, fact) {
+          assert.equal(scopeValue.subjectId, original.scope.subjectId)
+          assert.equal(fact.nodeId, NODE_ID)
+          assert.equal(fact.endpointFingerprint, FINGERPRINT)
+          assert.equal(fact.measurementRound, 'hub-local-1')
+          return METHOD_ID
+        },
+        subscribeInvalidation(invalidate) {
+          listeners.add(invalidate)
+          return () => {
+            listeners.delete(invalidate)
+          }
+        },
+        async save(operation, body) {
+          accept(operation)
+          writes.push({ operation, body })
+          return reply.result
+        },
+        async readSaveReceipt(operation) {
+          accept(operation)
+          reads.push(operation.roundId)
+          return { scope: operation.scope, status: 200, body: appliedReceipt }
+        },
+      }
+    },
+  }
+}
+
+type Report = ReturnType<typeof reportRig>
+
+function rig(report: Report) {
+  let now = 0
+  const timers = new Map<symbol, { at: number, fire: () => void }>()
+  const clock = {
+    now: () => now,
+    calendarNow: () => CLOCK_BASE + Math.floor(now),
+    schedule(delay: number, fire: () => void) {
+      const key = Symbol('timer')
+      timers.set(key, { at: now + delay, fire })
+      return () => {
+        timers.delete(key)
+      }
+    },
+  }
+  function advance(ms: number) {
+    now += ms
+    for (const [key, timer] of timers) {
+      if (timer.at <= now) {
+        timers.delete(key)
+        timer.fire()
+      }
+    }
+  }
+  const connections: ReturnType<typeof pending<Connection>>[] = []
+  const requests: ReturnType<typeof pending<CandidateResponse>>[] = []
+  const calls: { phase: string, identity: Parameters<V1MeasurementAdapter['open']>[1], task: ReturnType<typeof pending<any>> }[] = []
+  const adapter: V1MeasurementAdapter = {
+    authorize: candidate => candidate.id === NODE_ID && candidate.adapterId === METHOD_ID ? FINGERPRINT : undefined,
+    control({ identity, purpose }) {
+      const task = pending<any>()
+      calls.push({ phase: purpose, identity, task })
+      return task
+    },
+    open(candidate, identity) {
+      assert.equal(candidate.id, NODE_ID)
+      const phase = (direction: string) => {
+        const task = pending<unknown>()
+        calls.push({ phase: direction, identity, task })
+        return task
+      }
+      return {
+        download: () => phase('download'),
+        upload: () => phase('upload'),
+        close() {},
+      }
+    },
+  }
+  const composed = composeV1SpeedTest({
+    origin: `${ORIGIN}/`,
+    appKey: APP_KEY,
+    idleClock: clock,
+    reporting: report.port(clock.calendarNow),
+    readIpHintConsent: () => false,
+    connection: {
+      subscribeConnection: () => () => {},
+      readConnection() {
+        const task = pending<Connection>()
+        connections.push(task)
+        return task.result
+      },
+    },
+    trusted: {
+      clock,
+      adapterFor: id => id === METHOD_ID ? adapter : undefined,
+      candidates: {
+        get() {
+          const task = pending<CandidateResponse>()
+          requests.push(task)
+          return task
+        },
+      },
+    },
+  })
+  return { ...composed, requests, connections, calls, advance }
+}
+
+type Rig = ReturnType<typeof rig>
+
+async function control(r: Rig, index: number, elapsedMs: number) {
+  const call = r.calls[index]
+  assert.ok(call)
+  r.advance(elapsedMs)
+  call.task.done({ ...call.identity, elapsedMs, validEnd: true })
+  await setImmediate()
+}
+
+/** 跑完一轮完整测速：连接、候选、选点、三次时延、下载、上传。 */
+async function runRound(r: Rig) {
+  const result = r.home.start()
+  await setImmediate()
+  const connection = r.connections.at(-1)
+  assert.ok(connection)
+  connection.done('wifi')
+  await setImmediate()
+  const request = r.requests.at(-1)
+  assert.ok(request)
+  request.done(json(candidateBody))
+  await setImmediate()
+  for (const [index, elapsed] of [11, COMPLETED_LATENCY_MS, 34, 19].entries()) {
+    await control(r, index, elapsed)
+  }
+  const download = r.calls.at(-1)
+  assert.ok(download)
+  assert.equal(download.phase, 'download')
+  r.advance(1_000)
+  download.task.done({ ...download.identity, direction: 'download', validEnd: true, effectiveBytes: 64_000, elapsedMs: 1_000 })
+  await setImmediate()
+  const upload = r.calls.at(-1)
+  assert.ok(upload)
+  assert.equal(upload.phase, 'upload')
+  r.advance(1_000)
+  upload.task.done({ ...upload.identity, direction: 'upload', validEnd: true, serverReceivedBytes: 128_000, elapsedMs: 1_000, ackRound: upload.identity.measurementRound })
+  await setImmediate()
+  const outcome = await result
+  assert.equal(outcome?.status, 'succeeded')
+  return outcome
+}
+
+test('R01: 测速成功后台自动上报一次，正文只有 summary 与 intent:"auto"', async () => {
+  const report = reportRig()
+  const r = rig(report)
+  await runRound(r)
+  await setImmediate()
+  assert.equal(report.writes.length, 1)
+  const [write] = report.writes
+  assert.ok(write)
+  assert.equal(write.operation.roundId, ROUND_ID)
+  assert.deepEqual(Object.keys(write.body), ['summary', 'intent'])
+  assert.equal(write.body.intent, 'auto')
+  assert.deepEqual(write.body.summary, {
+    nodeId: NODE_ID,
+    methodId: METHOD_ID,
+    completedAtMs: CLOCK_BASE + 2_092,
+    downloadBps: 512_000,
+    uploadBps: 1_024_000,
+    latencyMs: COMPLETED_LATENCY_MS,
+  })
+  assert.equal(r.reporting.status(), 'sending')
+  // 同一原键只允许多一次在途写意向：本机围栏只会保留一份已发出的保存。
+  report.reply.done({ scope: report.original.scope, status: 201, body: appliedReceipt })
+  await setImmediate()
+  assert.equal(r.reporting.status(), 'confirmed')
+  assert.equal(report.writes.length, 1)
+})
+
+test('R02: 换号触发失效，迟到的原轮回执不被采用', async () => {
+  const report = reportRig()
+  const r = rig(report)
+  await runRound(r)
+  await setImmediate()
+  assert.equal(r.reporting.status(), 'sending')
+  assert.equal(report.listenerCount(), 1)
+
+  // 换号：会话广播失效，上报工厂同步作废本轮。
+  report.setAuth({ ...report.original, scope: { ...report.original.scope, subjectId: 'subject-b', credentialInstance: {} } })
+  report.invalidate()
+  assert.equal(r.reporting.status(), 'local-only')
+
+  // 迟到的 201 已应用回执不能复活旧轮。
+  report.reply.done({ scope: report.original.scope, status: 201, body: appliedReceipt })
+  await setImmediate()
+  assert.equal(r.reporting.status(), 'local-only')
+  await r.reporting.checkReceipt()
+  assert.deepEqual(report.reads, [])
+  assert.equal(report.writes.length, 1)
+})
+
+test('R03: 部署关停上报时报告 disabled，不重发也不查回执', async () => {
+  const report = reportRig()
+  const r = rig(report)
+  await runRound(r)
+  await setImmediate()
+  report.reply.done({ scope: report.original.scope, status: 200, body: { outcome: 'disabled' } })
+  await setImmediate()
+  assert.equal(r.reporting.status(), 'disabled')
+  // 首页必须显示本轮未保存到远端，而不是静默成功。
+  assert.equal(r.home.getSnapshot().reporting, 'disabled')
+  await r.reporting.checkReceipt()
+  assert.deepEqual(report.reads, [])
+  assert.equal(report.writes.length, 1)
+})
+
+test('R04: 游客主体同样上报，不因主体类型在本端被拦', async () => {
+  const report = reportRig('guest')
+  assert.equal(report.original.scope.subjectKind, 'guest')
+  const r = rig(report)
+  await runRound(r)
+  await setImmediate()
+  assert.equal(report.writes.length, 1)
+  assert.equal(report.writes[0]?.body.intent, 'auto')
+  report.reply.done({ scope: report.original.scope, status: 201, body: appliedReceipt })
+  await setImmediate()
+  assert.equal(r.reporting.status(), 'confirmed')
+})

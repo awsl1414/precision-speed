@@ -2,10 +2,13 @@ import type { SpeedTestClock } from '../../features/speed-test/index'
 import { localSpeedHistory } from '../../features/history/local-runtime'
 import { composeV1SpeedTest } from '../speed-test/home-v1'
 import { createPublicEgressSource } from '../speed-test/public-egress'
+import { REPORTING_POLICY_DEFAULTS } from '../speed-test/reporting'
 import { createWechatCandidatePort } from './candidates'
 import { hubTrustedEnabled } from './hub-env'
-import { createWechatMeasurementAdapter, SPEEDTEST_CN_V2_ADAPTER_ID } from './measurement-adapter'
+import { hubTrustedReportingSources } from './hub-runtime'
+import { createWechatMeasurementAdapter, SPEEDTEST_CN_V2_ADAPTER_ID, SPEEDTEST_CN_V2_METHOD_ID } from './measurement-adapter'
 import { networkInformation, wechatSpeedTestConnection } from './network'
+import { createWechatReportingPort } from './reporting-port'
 
 const clock: SpeedTestClock = {
   now: Date.now,
@@ -35,6 +38,18 @@ const trusted = hubTrustedEnabled
     })()
   : undefined
 
+// 上报端口只在同一道联调门上、且受信装配真的给出本人成绩会话时才注入：
+// 身份、唯一 Bearer、凭证到期和失效广播都来自那份装配，本模块只补绝对时钟、安全 UUID 与政策窗。
+// 没有可信来源时保持 undefined，首页照旧只本机保存，不会自建游客或匿名上报。
+const reporting = trusted && hubTrustedReportingSources
+  ? createWechatReportingPort({
+      ...hubTrustedReportingSources,
+      methodId: SPEEDTEST_CN_V2_METHOD_ID,
+      policy: REPORTING_POLICY_DEFAULTS,
+      now: clock.calendarNow,
+    })
+  : undefined
+
 // 微信匿名请求与 WSS 缺少准入证据，自查与测速均不能用通用 wx.request 替代。
 export const { home: speedTestHome } = composeV1SpeedTest({
   ...hub,
@@ -43,6 +58,7 @@ export const { home: speedTestHome } = composeV1SpeedTest({
   localHistory: localSpeedHistory,
   readIpHintConsent: () => false,
   ...(trusted ? { trusted } : {}),
+  ...(reporting ? { reporting } : {}),
 })
 
 const publicEgress = createPublicEgressSource({ ...hub, clock })
