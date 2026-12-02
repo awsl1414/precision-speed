@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import type { TopicPostSummary } from './public-client'
+import type { PostSummary } from '../community/contracts'
 import { computed } from 'wevu'
 import CommunityPostCover from '../community-media/CommunityPostCover.vue'
 import { categoryLabels, formatCommunityTime } from '../community/index'
 import CommunityTopicTags from './CommunityTopicTags.vue'
 
 const props = defineProps<{
-  post: TopicPostSummary
+  post: PostSummary
   pauseCover?: boolean
   coverRevision?: number
 }>()

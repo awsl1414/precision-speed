@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 复用项目的 Node 内置测试运行器。
 import { test } from 'node:test'
 import { createCommunityAuthorClient } from '../../src/features/community-author/client.ts'
-import { createCommunityTopicClient } from '../../src/features/community-hashtags/public-client.ts'
 import { openCommunityTopic } from '../../src/features/community-hashtags/public-runtime.ts'
 import { createCommunityClient, isMissingPost } from '../../src/features/community/index.ts'
 import { formatScoreAttachmentByline, presentPublicScoreAttachment, scoreAttachmentReadingsNote } from '../../src/features/community/score-attachment.ts'
@@ -101,7 +100,6 @@ test('公开列表兼容旧帖和有序摘要，详情末项也能打开聚合�
   })
   const { call } = createWechatCloudRuntime('test', f.host)
   const client = createCommunityClient(call)
-  const topics = createCommunityTopicClient(call)
   const communityUrl = '/pages/community/index'
   const detailUrl = '/pages/community/detail?postId=tagged'
   const stack = [communityUrl]
@@ -133,9 +131,6 @@ test('公开列表兼容旧帖和有序摘要，详情末项也能打开聚合�
   const listTopicId = list.items[0].topics[0].topicId
   await openCommunityTopic(listTopicId)
   assert.deepEqual(stack, [communityUrl, '/pages/community/topic?topicId=latency'])
-  const topicPage = await topics.topicPosts({ topicId: listTopicId })
-  assert.deepEqual(topicPage.items.map(item => item.category), ['networkExperience', 'broadbandPlan'])
-  assert.deepEqual(topicPage.items.map(item => item.publishedAtMs), [1000, 900])
   await goBack('community')
   assert.deepEqual(stack, [communityUrl])
 
@@ -144,9 +139,6 @@ test('公开列表兼容旧帖和有序摘要，详情末项也能打开聚合�
   assert.deepEqual(detail, taggedDetail)
   await openCommunityTopic(detail.topics[4].topicId)
   assert.deepEqual(stack, [communityUrl, detailUrl, '/pages/community/topic?topicId=peak'])
-  const detailTopicPage = await topics.topicPosts({ topicId: detail.topics[4].topicId })
-  assert.equal(detailTopicPage.topic.name, '晚高峰掉速')
-  assert.equal(detailTopicPage.topic.publicPostCount, 1)
   await goBack('community')
   assert.deepEqual(stack, [communityUrl, detailUrl])
   const detailRequest = f.calls.map(call => call.data.precisionBusinessRequest)
@@ -337,13 +329,11 @@ test('公共列表、话题、详情、作者及举报读取接受带图投影�
   })
   const runtime = createWechatCloudRuntime('local-test', cloud.host)
   const publicReads = createCommunityClient(runtime.call)
-  const topic = createCommunityTopicClient(runtime.call)
   const author = createCommunityAuthorClient(runtime)
   const moderation = createModerationClient(runtime.call)
 
   const list = await publicReads.list()
   assert.deepEqual(list.items.map(post => [post.coverImageId, post.imageCount]), [[first, 2], [undefined, 0]])
-  assert.deepEqual((await topic.topicPosts({ topicId: publicTopic.topicId })).items, [summary])
   assert.deepEqual(await publicReads.post({ postId: summary.postId }), detail)
   assert.equal(cloud.calls.every(call => !('sessionToken' in call.data)), true)
 
