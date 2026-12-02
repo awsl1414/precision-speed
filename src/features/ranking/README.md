@@ -8,11 +8,14 @@
 - 比较另外注入 `trusted.comparison.transport` 和同步 `readEvidence(record, scope)`。后者只从**同部署／应用、当前可信本机轮次、独立比较用途的登记和原保存事实**取得 canonical `Summary` 和归因：明确未私存为 `not-saved`；已确认私存必须交该摘要精确用途键及有效保留截止；待确认、失去原凭据不能查证、或缺证据均不放行。由保存消费者按原身份与动作查原回执，不让排行查身份/回执。禁止根据旧登记、设备换算后的读数、候选 ID、公开 ID 或没有回执推断资格及归因。当前未连接真实轮次/登记/回执，不能签为比较已交付。
 - 仅在用户主动打开说明并点「发送并比较」后发独立只读 `POST /leaderboard/comparisons`。匿名、无写入，摘要与用途键仅在 JSON body，不进入 URL、视图或持久化；只展示经校验的聚合，两百分位在 20 条以下必须为 `null`。刷新榜单不触发比较。切换轮次、期限到达或离页丢弃旧确认和在途回调；同轮失败保留并标记上次查询结果。
 
-## 留给后续迁移的生产引用
+## 生产引用：现状与迁移边界
 
 - 历史页已改接 Hub 本人成绩端口（`features/history/hub-results-*`）：本机记录与远端私存分开，预览、上榜、撤回、远端删除、认领和原回执查证都走同一会话作用域，不再使用本模块的旧云排行客户端、发布日志或微信会话。
-- `src/pages/community/compose.vue` → `features/community-author/score-attachment.ts` / `features/ranking/ranking-services.ts` 的 `rankingScoreCatalog` 及 `features/history/runtime.ts`；社区读写、作者操作和登录仍经 `features/community-author/runtime.ts`、各页面的 `cloudRuntime`。附件工位用已确认私存 ID 和精确私有版本对接独立用途登记，不接受旧登记或榜单 ID。平台会话和其余旧云清理归后续切片。
-- `ranking-runtime.ts` 和 `use-confirmation.ts` 的旧页面装配已删除，只服务历史发布/预览的 `publication.ts` 随历史改接一并移除。客户端、模型与登记查询仍留给排行页和社区附件使用；此处不签整个应用退云，不改公网详情入口。
+- `src/pages/community/compose.vue` → `features/community-author/score-attachment.ts` / `features/ranking/ranking-services.ts` 的 `rankingScoreCatalog` 及 `features/history/runtime.ts`。附件工位用已确认私存 ID 和精确私有版本对接独立用途登记，不接受旧登记或榜单 ID。
+- 社区读写、作者、登录和举报维护按门控选来源：`features/community-author/sources.ts` 与 `features/moderation/sources.ts` 在 `platform/wechat/hub-runtime.ts` 的受信装配成功时走 Hub，关闭时原样保留 `cloudRuntime`。页面只看装配层给出的结论，不按后端分支。
+- 媒体（图片上传与读图）和测速附件仍未迁 Hub，相关组件仍直接使用 `cloudRuntime`。Hub 未交付这些能力时，带图或带附件的提交会被 Hub 以未实现拒绝；用户已选的图片和附件不会被剥离后照发。
+- 旧云排行客户端（`client.ts`、`contracts.ts`、`page-state.ts`、`view-state.ts`）已无页面入口，只由 `tests/ranking-client/` 的合成用例覆盖。`RankingCloudPort` 按 `shared/cloud` 的调用契约声明，不引用 `platform/wechat/cloud.ts`；连同用例一起删除留给整体退云切片。
+- `ranking-runtime.ts`、`use-confirmation.ts` 和只服务历史发布/预览的 `publication.ts` 已删除。`ranking-services.ts` 只保留社区附件仍在使用的已签收登记查询。此处不签整个应用退云，不改公网详情入口。
 
 ## 定向验证
 

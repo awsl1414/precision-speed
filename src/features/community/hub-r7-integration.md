@@ -1,6 +1,14 @@
 # Hub R7 文字／作者客户端接线
 
-这是内部消费层，未连接现有页面或 `cloudRuntime`。合同来自固定前端基线 `0c93d2f7d75e37e593baf70a7f62d6e91a908203` 与冻结配对变更 [`adapt-community-to-miniapp-hub`](../../../openspec/changes/adapt-community-to-miniapp-hub/design.md) / Hub `add-precision-speed-community` 的设计、规格与 F1/F2/F3/F4/F6/F8/F9 夹具。只实现 R7 首发 12 个 method/path，不接话题、媒体、附件、举报或维护；当前无真实启用入口。
+这是社区文字与作者的 Hub 消费层（`hub-r7-*.ts`）。合同来自固定前端基线 `0c93d2f7d75e37e593baf70a7f62d6e91a908203` 与冻结配对变更 [`adapt-community-to-miniapp-hub`](../../../openspec/changes/adapt-community-to-miniapp-hub/design.md) / Hub `add-precision-speed-community` 的设计、规格与 F1/F2/F3/F4/F6/F8/F9 夹具。只实现 R7 首发 12 个 method/path。
+
+## 接线现状
+
+- `platform/wechat/hub-runtime.ts` 是唯一受信装配入口：`VITE_PRECISION_SPEED_HUB_TRUSTED` 与配置都合格时才产出实例，否则 `hubCommunityRuntime` 为 `undefined`，页面据此保留原 `cloudRuntime` 行为，不存在半迁移。
+- 页面经 `features/community-author/sources.ts` 的 `communitySources` 取读、写、作者投影和登录，不直接接触本消费层或会话内核。
+- 举报与维护由 [`features/moderation/sources.ts`](../moderation/sources.ts) 的独立 Hub 端口消费；话题读取由 [`features/community-hashtags/public-runtime.ts`](../community-hashtags/public-runtime.ts) 绑定。二者与 R7 共用同一会话与身份实例。
+- 媒体（上传与读图）和测速附件仍未迁 Hub，仍走旧云；带图或带附件的提交会被 Hub 以未实现能力拒绝。
+- 本仓尚无用真实 Hub 的联调证据；合成装配证据在 `tests/community-hub-r7/`、`tests/moderation/` 和 `tests/hub-session/`。
 
 ## 真实装配交给共享宿主工位
 
