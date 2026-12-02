@@ -11,7 +11,7 @@
 ## 留给后续迁移的生产引用
 
 - 历史页已改接 Hub 本人成绩端口（`features/history/hub-results-*`）：本机记录与远端私存分开，预览、上榜、撤回、远端删除、认领和原回执查证都走同一会话作用域，不再使用本模块的旧云排行客户端、发布日志或微信会话。
-- `src/pages/community/compose.vue` → `features/community-author/score-attachment.ts` / `features/ranking/ranking-services.ts` 的 `rankingScoreCatalog` 及 `features/history/runtime.ts`；社区读写、作者操作和登录仍经 `features/community/runtime.ts`、`features/community-author/runtime.ts`、各页面的 `cloudRuntime`。附件工位用已确认私存 ID 和精确私有版本对接独立用途登记，不接受旧登记或榜单 ID。平台会话和其余旧云清理归后续切片。
+- `src/pages/community/compose.vue` → `features/community-author/score-attachment.ts` / `features/ranking/ranking-services.ts` 的 `rankingScoreCatalog` 及 `features/history/runtime.ts`；社区读写、作者操作和登录仍经 `features/community-author/runtime.ts`、各页面的 `cloudRuntime`。附件工位用已确认私存 ID 和精确私有版本对接独立用途登记，不接受旧登记或榜单 ID。平台会话和其余旧云清理归后续切片。
 - `ranking-runtime.ts` 和 `use-confirmation.ts` 的旧页面装配已删除，只服务历史发布/预览的 `publication.ts` 随历史改接一并移除。客户端、模型与登记查询仍留给排行页和社区附件使用；此处不签整个应用退云，不改公网详情入口。
 
 ## 定向验证
