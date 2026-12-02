@@ -219,7 +219,7 @@ async function navigate(destination: 'speed' | 'history') {
         <view class="ranking-section">
           <view class="ranking-section__head">
             <text class="ranking-title">近期测速记录</text>
-            <text v-if="updated" class="ranking-muted">数据更新于 {{ updated }}</text>
+            <text v-if="updated" class="ranking-muted">上次更新于 {{ updated }}</text>
           </view>
 
           <text v-if="copy.refreshNotice" class="ranking-notice" role="status">{{ copy.refreshNotice }}</text>
