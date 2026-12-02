@@ -212,7 +212,7 @@ test('登录失败保留原动作供重试或返回，取消后迟到的登录�
   await f.client.login()
   assert.deepEqual(f.client.currentSession(), { status: 'failed', error: { code: 'UNAVAILABLE', retryable: true } })
   assert.equal(f.client.getSnapshot().prompt?.action, 'publish-post')
-  assert.match(f.client.getSnapshot().prompt?.description ?? '', /草稿会保留/)
+  assert.match(f.client.getSnapshot().prompt?.description ?? '', /登录完成后会返回草稿，你可以再次确认发布/)
   const retry = f.client.login()
   f.client.cancelLogin()
   assert.deepEqual(await original, { status: 'cancelled' })

@@ -169,3 +169,53 @@ export function comparisonCopy(state: ComparisonSnapshot, input: { readonly load
       return { ...base, ...request }
   }
 }
+
+/**
+ * 行内撤回的四个可见阶段（Figma 02 区「已撤回本人成绩/撤回失败」与 11 区三帧）。
+ * 撤回动作本身由 `own-withdrawals.ts` 的状态机驱动，文案只在这里维护一份，
+ * 页面与测试都从这里取，避免同一句提示出现两种写法。
+ */
+export type WithdrawalStage = 'idle' | 'confirm' | 'busy' | 'changed' | 'unresolved'
+
+export interface WithdrawalCopy {
+  readonly title: string
+  readonly description: string
+  readonly confirm: string
+  readonly close: string
+}
+
+export const withdrawalCopy: Record<Exclude<WithdrawalStage, 'idle'>, WithdrawalCopy> = {
+  confirm: {
+    title: '撤回公开成绩',
+    description: '这条成绩将从近期记录和后续对比样本中移除。本机历史仍可查看。',
+    confirm: '确认撤回',
+    close: '取消',
+  },
+  busy: {
+    title: '正在撤回公开',
+    description: '这条成绩的撤回请求正在处理。',
+    confirm: '撤回中…',
+    close: '取消',
+  },
+  changed: {
+    title: '公开记录已更新',
+    description: '请刷新确认最新记录，再决定是否撤回。',
+    confirm: '刷新记录',
+    close: '取消',
+  },
+  unresolved: {
+    title: '撤回结果待核对',
+    description: '已保留当前记录。重试时会先核对公开状态。',
+    confirm: '重试核对',
+    close: '取消',
+  },
+}
+
+/** 撤回失败仍保留在公开列表时的行内提示（Figma 12:6732）。 */
+export const withdrawalNotices = {
+  failed: '撤回失败。该成绩仍在公开列表，可重新尝试。',
+  invalid: '这条成绩当前不在可撤回状态，请刷新记录后再试。',
+  session: '当前登录状态需要重新确认，请重新登录后再撤回。',
+  unresolved: '原动作仍未确认。未决不代表没有提交，请稍后再核对。',
+  checkFailed: '暂时无法核对，请稍后再试。',
+} as const

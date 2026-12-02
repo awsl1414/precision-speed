@@ -25,6 +25,8 @@ const unit = ref(speedUnitPreference.getUnit())
 const unitPickerOpen = ref(false)
 const displayedHome = computed(() => home.value.display ?? home.value)
 const homeState = computed(() => displayedHome.value.state)
+// 结果区反馈只来自本轮真实事实：本机是否留存。没有排行对比或公开结果时卡片不显示对应状态。
+const resultFeedback = computed(() => home.value.resultFeedback)
 const waitingForCandidates = computed(() => home.value.state.status === 'running' && home.value.state.waitingForCandidates === true)
 const startDisabled = computed(() => unitPickerOpen.value || home.value.state.status === 'running')
 const animateStartRing = computed(() => pageVisible.value && !unitPickerOpen.value && home.value.state.status === 'idle')
@@ -146,6 +148,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
             :animate-start-ring="animateStartRing"
             :waiting-for-candidates="waitingForCandidates"
             :start-disabled="startDisabled"
+            :result-feedback="resultFeedback"
             @start="start()"
             @cancel="cancel"
             @retest="start()"

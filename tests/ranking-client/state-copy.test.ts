@@ -3,7 +3,7 @@ import type { PublicBoardSnapshot } from '../../src/features/ranking/anonymous-b
 import type { ComparisonSnapshot } from '../../src/features/ranking/anonymous-comparison.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { boardCopy, comparisonCopy } from '../../src/features/ranking/state-copy.ts'
+import { boardCopy, comparisonCopy, withdrawalCopy, withdrawalNotices } from '../../src/features/ranking/state-copy.ts'
 
 type Board = Pick<PublicBoardSnapshot, 'status' | 'activity' | 'failure'>
 
@@ -129,4 +129,32 @@ test('限流时说明仍保留了哪份数据', () => {
   assert.equal(retained.message, '查询过于频繁，请稍后重试。下方为上次查询结果。')
   const bare = comparison({ status: 'no-record', retryAtMs: 10 })
   assert.equal(bare.message, '查询过于频繁，请稍后重试。本机读数仍可查看。')
+})
+
+test('行内撤回四阶段文案与 Figma 一致，页面与状态机共用同一份', () => {
+  assert.deepEqual(withdrawalCopy.confirm, {
+    title: '撤回公开成绩',
+    description: '这条成绩将从近期记录和后续对比样本中移除。本机历史仍可查看。',
+    confirm: '确认撤回',
+    close: '取消',
+  })
+  assert.deepEqual(withdrawalCopy.busy, {
+    title: '正在撤回公开',
+    description: '这条成绩的撤回请求正在处理。',
+    confirm: '撤回中…',
+    close: '取消',
+  })
+  assert.deepEqual(withdrawalCopy.changed, {
+    title: '公开记录已更新',
+    description: '请刷新确认最新记录，再决定是否撤回。',
+    confirm: '刷新记录',
+    close: '取消',
+  })
+  assert.deepEqual(withdrawalCopy.unresolved, {
+    title: '撤回结果待核对',
+    description: '已保留当前记录。重试时会先核对公开状态。',
+    confirm: '重试核对',
+    close: '取消',
+  })
+  assert.equal(withdrawalNotices.failed, '撤回失败。该成绩仍在公开列表，可重新尝试。')
 })

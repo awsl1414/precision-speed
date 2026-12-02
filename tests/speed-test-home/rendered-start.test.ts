@@ -364,6 +364,17 @@ test('实际编译详情页保留告知和手动入口，旧供应商配置不�
   assert.equal(home.loginAttempts, 0)
 })
 
+function containsText(value: unknown, text: string): boolean {
+  if (typeof value === 'string') {
+    return value.includes(text)
+  }
+  if (Array.isArray(value)) {
+    return value.some(item => containsText(item, text))
+  }
+  return typeof value === 'object' && value !== null
+    && Object.values(value).some(item => containsText(item, text))
+}
+
 test('同一编译的匿名排行入口读取本机读数与单位，刷新及重试不触发旧云且可前往历史', async (t) => {
   const directory = await buildHome(t, true)
   const markup = readFileSync(join(directory, `${rankingPath}.wxml`), 'utf8')
@@ -372,7 +383,8 @@ test('同一编译的匿名排行入口读取本机读数与单位，刷新及�
     'precision-speed:speed-history:v1': [{ id: 'local-v1-fixture', source: 'v1-local', nodeId: 'fixture-site-a', nodeLabel: '合成站点', completedAt: 1_732_800_000_000 - 1000, networkType: 'wifi', latencyMs: 28, downloadMbps: 10, uploadMbps: 4 }],
   })
   const ranking = await home.openRanking()
-  assert.ok(Object.values(ranking.data).includes('公开榜单暂不可用'))
+  // T25 把状态文案收进 state-copy 的 copy 对象；仍然要求该文案真实出现在页面数据里。
+  assert.ok(containsText(ranking.data, '公开榜单暂不可用'))
   assert.ok(Object.values(ranking.data).includes('MB/s'))
   const statePath = markup.match(/<ranking-comparison\b[^>]* state="\{\{([\w.]+)\}\}"/)?.[1]
   assert.ok(statePath)

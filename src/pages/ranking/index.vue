@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onHide, onResize, onShow, onUnload, ref, shallowRef } from 'wevu'
+import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
 import SpeedMetrics from '../../components/SpeedMetrics.vue'
 import { getAdvertisingPlacement } from '../../features/advertising/index'
@@ -7,11 +8,13 @@ import { withInlineAdAnchor } from '../../features/advertising/ui/inline-ad-list
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
 import { localSpeedHistory } from '../../features/history/local-runtime.ts'
+import { historyPublication, hubHistoryResults } from '../../features/history/runtime.ts'
 import { speedUnitPreference } from '../../features/history/speed-unit-preference.ts'
 import { composeAnonymousRankingPage } from '../../features/ranking/anonymous-ranking-page.ts'
+import { createRankingWithdrawals } from '../../features/ranking/own-withdrawals.ts'
 import { formatRankingMetrics, formatRankingQueryTime, formatRankingTime } from '../../features/ranking/presentation.ts'
 import RankingComparison from '../../features/ranking/RankingComparison.vue'
-import { boardCopy } from '../../features/ranking/state-copy.ts'
+import { boardCopy, withdrawalCopy } from '../../features/ranking/state-copy.ts'
 import { hubTrustedRankingPorts } from '../../platform/wechat/hub-runtime.ts'
 import { openPage, selectTab, syncTabBar } from '../../platform/wechat/navigation.ts'
 import { readWindowLayout } from '../../platform/wechat/window-layout.ts'
@@ -33,6 +36,22 @@ const page = composeAnonymousRankingPage({
   ...(hubTrustedRankingPorts ? { trusted: hubTrustedRankingPorts } : {}),
 })
 const snapshot = shallowRef(page.getSnapshot())
+// 行内撤回只接 Hub 私存投影的公开标识；没有会话时 available() 为假，页面不出本人行。
+const withdrawals = createRankingWithdrawals({
+  results: {
+    available: () => hubHistoryResults.available(),
+    list: input => hubHistoryResults.list(input),
+    onChange: listener => hubHistoryResults.onChange(listener),
+  },
+  flows: {
+    prepareWithdraw: resultId => historyPublication.prepareWithdraw(resultId),
+    withdraw: review => historyPublication.withdraw(review),
+    pendingReceipt: resultId => historyPublication.pendingReceipt(resultId),
+    checkReceipt: resultId => historyPublication.checkReceipt(resultId),
+  },
+})
+const withdrawalSnapshot = shallowRef(withdrawals.getSnapshot())
+let stopWithdrawals: (() => void) | undefined
 const layout = ref(readWindowLayout())
 const unit = ref(speedUnitPreference.getUnit())
 let visibility = 0
@@ -40,13 +59,26 @@ const pulling = ref(false)
 const list = computed(() => snapshot.value.board)
 const updated = computed(() => list.value.updatedAtMs === null ? '' : formatRankingQueryTime(list.value.updatedAtMs))
 const hasLocalRecord = computed(() => snapshot.value.comparison.reading !== null)
-const rows = computed(() => list.value.items.map(item => ({
-  key: item.publicationId,
-  node: item.nodeLabel,
-  time: formatRankingTime(item.completedAtMs),
-  expires: formatRankingTime(item.expiresAtMs),
-  metrics: formatRankingMetrics(item, unit.value),
-})))
+const withdrawnIds = computed(() => withdrawalSnapshot.value.withdrawn)
+const ownPublicationIds = computed(() => new Set(withdrawalSnapshot.value.rows.map(row => row.publicationId)))
+const rows = computed(() => list.value.items
+  .filter(item => !withdrawnIds.value.includes(item.publicationId))
+  .map(item => ({
+    key: item.publicationId,
+    node: item.nodeLabel,
+    time: formatRankingTime(item.completedAtMs),
+    expires: formatRankingTime(item.expiresAtMs),
+    metrics: formatRankingMetrics(item, unit.value),
+    // 只有 Hub 投影出的公开标识匹配时才算本人行，不按昵称或时间推断。
+    own: ownPublicationIds.value.has(item.publicationId),
+    preview: {
+      nodeLabel: item.nodeLabel,
+      completedAtMs: item.completedAtMs,
+      downloadBps: item.downloadBps,
+      uploadBps: item.uploadBps,
+      latencyMs: item.latencyMs,
+    },
+  })))
 const { enabled, adUnitIds, scrollEvent, scrollSelector, viewport, layoutRevision, speedTestActive, operationActive, runOperation, restoreScroll }
   = useInlineAdPlacement('ranking', '.ranking-scroll', () => snapshot.value)
 const entries = computed(() => withInlineAdAnchor(rows.value, row => row.key, enabled ? getAdvertisingPlacement('ranking').count : undefined))
@@ -60,8 +92,35 @@ const copy = computed(() => boardCopy({
   hasLocalRecord: hasLocalRecord.value,
 }))
 
+const withdrawalStage = computed(() => withdrawalSnapshot.value.stage)
+const withdrawalSheet = computed(() => (withdrawalStage.value === 'idle' ? null : withdrawalCopy[withdrawalStage.value]))
+const withdrawalNotice = computed(() => withdrawalSnapshot.value.notice)
+
 function refresh() {
   return page.load('refresh')
+}
+
+function openWithdraw(row: { key: string, preview: Parameters<typeof withdrawals.open>[1] }) {
+  withdrawals.open(row.key, row.preview)
+}
+
+function confirmWithdrawal() {
+  const stage = withdrawalStage.value
+  if (stage === 'changed') {
+    withdrawals.dismissChanged()
+    void refresh()
+    return
+  }
+  if (stage === 'unresolved') {
+    void withdrawals.retryCheck()
+    return
+  }
+  void withdrawals.confirm().then(() => {
+    // 撤回成功后同步刷新公开列表，让远端事实与页面一致。
+    if (withdrawalSnapshot.value.stage === 'idle') {
+      void refresh()
+    }
+  })
 }
 
 function loadMore() {
@@ -95,6 +154,9 @@ async function pullRefresh() {
 function hide() {
   visibility++
   pulling.value = false
+  stopWithdrawals?.()
+  stopWithdrawals = undefined
+  withdrawals.reset()
   page.hide()
 }
 
@@ -102,11 +164,19 @@ onShow(() => {
   layout.value = readWindowLayout()
   syncTabBar()
   unit.value = speedUnitPreference.getUnit()
+  stopWithdrawals?.()
+  stopWithdrawals = withdrawals.subscribe(next => withdrawalSnapshot.value = next)
+  void withdrawals.refresh()
   page.show(next => snapshot.value = next)
 })
 onHide(hide)
 onUnload(hide)
 onResize(() => layout.value = readWindowLayout())
+onUnload(() => {
+  stopWithdrawals?.()
+  stopWithdrawals = undefined
+  withdrawals.dispose()
+})
 
 async function navigate(destination: 'speed' | 'history') {
   try {
@@ -152,6 +222,7 @@ async function navigate(destination: 'speed' | 'history') {
           </view>
 
           <text v-if="copy.refreshNotice" class="ranking-notice" role="status">{{ copy.refreshNotice }}</text>
+          <text v-if="withdrawalNotice" class="ranking-notice ranking-notice--alert" role="alert">{{ withdrawalNotice }}</text>
           <!-- 行内仍保留「用户分享」标记；有记录时再补一句非独立验证的说明（规格要求）。 -->
           <text v-if="rows.length" class="ranking-notice ranking-disclosure">用户分享的设备读数，未经测速服务独立验证。</text>
 
@@ -159,8 +230,19 @@ async function navigate(destination: 'speed' | 'history') {
             <view v-if="row" class="ranking-row">
               <view class="ranking-row__head">
                 <text class="ranking-row__time">{{ row.time }}</text>
-                <text class="ranking-row__node">{{ row.node }} · 用户分享</text>
+                <view class="ranking-row__byline">
+                  <text class="ranking-row__node">{{ row.node }} · 用户分享</text>
+                  <text v-if="row.own" class="ranking-row__badge">本人</text>
+                </view>
                 <text class="ranking-row__deadline">截止 {{ row.expires }}</text>
+                <button
+                  v-if="row.own"
+                  class="ranking-control ranking-row__withdraw"
+                  :disabled="withdrawalStage !== 'idle'"
+                  @tap="openWithdraw(row)"
+                >
+                  撤回公开
+                </button>
               </view>
               <SpeedMetrics compact :download="row.metrics.download" :upload="row.metrics.upload" :latency="row.metrics.latency" :separated="false" />
             </view>
@@ -207,6 +289,22 @@ async function navigate(destination: 'speed' | 'history') {
         </view>
       </view>
     </scroll-view>
+
+    <ActionOverlay
+      :open="withdrawalSheet !== null"
+      kind="sheet"
+      :title="withdrawalSheet?.title ?? '撤回公开成绩'"
+      :description="withdrawalSheet?.description"
+      :bottom-inset="layout.bottomInset"
+      :busy="withdrawalStage === 'busy'"
+      :covered="false"
+      :close-label="withdrawalSheet?.close"
+      :confirm-label="withdrawalSheet?.confirm"
+      :confirm-disabled="withdrawalStage === 'busy'"
+      :confirm-tone="withdrawalStage === 'confirm' || withdrawalStage === 'changed' ? 'primary' : 'outline'"
+      @close="withdrawals.close()"
+      @confirm="confirmWithdrawal()"
+    />
   </view>
 </template>
 
@@ -299,6 +397,10 @@ async function navigate(destination: 'speed' | 'history') {
   font-weight: 400;
 }
 
+.ranking-notice--alert {
+  color: var(--ps-color-alert);
+}
+
 .ranking-row {
   padding: 8px 0 2px;
   border-bottom: 1px solid var(--ps-color-line);
@@ -316,10 +418,35 @@ async function navigate(destination: 'speed' | 'history') {
   font-weight: 700;
 }
 
+.ranking-row__byline {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+
 .ranking-row__node {
   font-size: 12px;
   line-height: 18px;
   color: var(--ps-color-text);
+}
+
+.ranking-row__badge {
+  flex: none;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  color: var(--ps-color-accent);
+  background: var(--ps-color-accent-soft);
+  border-radius: 6px;
+}
+
+.ranking-row__withdraw {
+  align-self: flex-start;
+  min-height: 36px;
+  margin-top: 4px;
+  font-size: 12px;
 }
 
 .ranking-row__deadline {
