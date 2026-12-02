@@ -20,7 +20,7 @@ const fixtureBytes = readFileSync(fixturePath)
 assert.equal(createHash('sha256').update(fixtureBytes).digest('hex'), '056e45b9bf21eeffe63edbfe812ce5893942850945821bc16d31ee3a29cc609b')
 const { clockMs, apps, score, candidate: { response, completion } } = JSON.parse(fixtureBytes.toString('utf8'))
 const node = response.candidates[0]
-const origin = 'https://hub.example.invalid:443'
+const origin = 'https://hub.example.invalid'
 const candidateUrl = `${origin}/api/v1/apps/${apps.a.key}/precision-speed/speed-tests/candidates`
 
 type Connection = Awaited<ReturnType<SpeedTestDependencies['readConnection']>>
@@ -500,7 +500,6 @@ function reportRig() {
     noRandom: () => secure = false,
     port(now: () => number): Inputs['reporting'] {
       return {
-        appKey: apps.a.key,
         appId: apps.a.id,
         deployment: original.scope.deployment,
         now,

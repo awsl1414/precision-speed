@@ -9,7 +9,7 @@ import type { CommunityImageCompletion, CommunityImageSlot, HubMediaTarget } fro
 import type { CommunityMediaUploadProgress, HubMediaSend } from '../../features/community-media/platform.ts'
 import { communityMediaPath, communityMediaRoutes, privateUploadsPrefix, readCancelledImages, readImageCompletion, readImageSlots } from '../../features/community-media/hub-media-contract.ts'
 import { COMMUNITY_MAX_IMAGE_BYTES, COMMUNITY_MAX_IMAGES } from '../../features/community-media/selection.ts'
-import { isCommunityHttpsOrigin } from './community-media-origin.ts'
+import { readHttpsOrigin } from '../hub/origin.ts'
 import { isWechatLocalMediaPath } from './community-media-source.ts'
 
 export { createWechatCommunityMediaSource } from './community-media-source.ts'
@@ -148,7 +148,8 @@ export function createWechatCommunityMediaStorage(
   host: WechatCommunityMediaUploadHost | undefined = typeof wx === 'undefined' ? undefined : wx,
 ): CommunityMediaStorage {
   const { send, createActionKey, now = Date.now, onProgress } = options
-  const origin = isCommunityHttpsOrigin(options.target?.origin) ? options.target?.origin : undefined
+  // 目标主机复用唯一的 HTTPS 源解析：拿到规范化源才拼上传地址，同时消掉末尾斜杠等写法差异。
+  const origin = readHttpsOrigin(options.target?.origin)
   const appPath = options.target?.appPath
   const uploadFile = host?.uploadFile
   const leases = new WeakMap<PendingLease, UploadAuthorization>()

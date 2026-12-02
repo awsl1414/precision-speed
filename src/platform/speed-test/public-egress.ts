@@ -3,8 +3,8 @@ import type { RoundClock } from '../../features/speed-test/candidate-round-contr
 import type { AnonymousHubGet, AnonymousHubResponse } from './anonymous-hub.ts'
 import { publicIp } from '../../features/network-info/public-ip.ts'
 import { runTimedOperation } from '../../features/speed-test/round-timed-operation.ts'
+import { readHttpsOrigin } from '../hub/origin.ts'
 import { isHubAppKey } from './anonymous-hub.ts'
-import { readHttpsOrigin } from './candidate-dto-v1.ts'
 import { readAscii, verifyResponseHeaders } from './http-response.ts'
 
 export const PUBLIC_EGRESS_LIMIT_MS = 1_200

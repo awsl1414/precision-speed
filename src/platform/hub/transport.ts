@@ -1,3 +1,5 @@
+import { readAppSegment, readHttpsOrigin } from './origin.ts'
+
 export interface HubTask<T> {
   readonly result: Promise<T>
   cancel: () => void
@@ -34,26 +36,16 @@ export interface HubSessionHost {
   readonly requestLoginCode: () => HubTask<string>
 }
 
-const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-
+/**
+ * 应用根：`https://{host}/api/v1/apps/{app}`。origin 与 app 段各由唯一的解析函数判定，
+ * 这里只负责拼接，不再对同一串地址做第二次格式检查。
+ */
 export function appBase(origin: unknown, app: unknown): string | undefined {
-  if (typeof origin !== 'string' || typeof app !== 'string' || app.length > 63
-    || app.trim() !== app || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(app)) {
-    return
+  const source = readHttpsOrigin(origin)
+  const segment = readAppSegment(app)
+  if (source && segment) {
+    return `${source}/api/v1/apps/${segment}`
   }
-  const match = /^https:\/\/([a-z\d.-]+)(?::([1-9]\d{0,4}))?\/?$/i.exec(origin)
-  if (!match || match[0] !== origin) {
-    return
-  }
-  const hostname = match[1].toLowerCase()
-  const names = hostname.split('.')
-  const finalLabel = names[names.length - 1]
-  const port = match[2] ? Number(match[2]) : 443
-  if (hostname.length > 253 || names.length < 2 || !names.every(name => DNS_LABEL.test(name))
-    || !/^[a-z]/.test(finalLabel) || /^0x[0-9a-f]+$/.test(finalLabel) || port > 65535) {
-    return
-  }
-  return `https://${hostname}${port === 443 ? '' : `:${port}`}/api/v1/apps/${app}`
 }
 
 export type SessionCall = { readonly kind: 'login', readonly code: string }

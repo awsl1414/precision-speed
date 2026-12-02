@@ -19,14 +19,15 @@ import { createHubR7Community } from '../../features/community/hub-r7-client.ts'
 import { bindHubHistoryResults } from '../../features/history/hub-results-runtime.ts'
 import { createHubModerationClient } from '../../features/moderation/hub-client.ts'
 import { createHubSessionClient } from '../hub/index.ts'
-import { appBase } from '../hub/transport.ts'
+import { readAppSegment, readHttpsOrigin } from '../hub/origin.ts'
 import { decodeUtf8, encodeUtf8, exchangeWechat, parseJsonStrict, toArrayBuffer } from './hub-exchange.ts'
 import { requestWechat } from './request.ts'
 
 // 可信装配只接受显式门控和环境值。所有端口都从这一处取得唯一会话和唯一 Bearer；
 // 页面、路由参数和服务响应都不能替换 origin/app/部署标识。
 export interface HubTrustedConfig {
-  readonly trusted: unknown
+  /** 联调门判定，取自 `hub-env`：`false` 是正常未配置，`true` 声明「这是正确配置的构建」。 */
+  readonly trusted: boolean
   readonly origin: unknown
   readonly app: unknown
   readonly environment: unknown
@@ -40,6 +41,17 @@ export interface HubTrustedDependencies {
   readonly login?: () => HubTask<string>
   readonly now?: () => number
   readonly random?: (length: number) => Promise<Uint8Array>
+}
+
+/** 已通过配置契约的受信输入：下游不再对同一批值做第二次格式检查。 */
+interface ResolvedTrustedConfig {
+  readonly origin: string
+  readonly app: string
+  /** 应用根：`{origin}/api/v1/apps/{app}`。 */
+  readonly base: string
+  readonly environment: string
+  readonly appId: string
+  readonly maxClockSkewMs: number
 }
 
 export interface RankingTrustedPorts {
@@ -352,15 +364,15 @@ function createCommunityMedia(
   port: HubCommunityPort,
   config: {
     readonly origin: string
-    readonly app: string
+    readonly base: string
     readonly createActionKey: () => string | undefined
   },
 ): HubCommunityMedia {
-  const base = appBase(config.origin, config.app)!
-  const appPath = base.slice(config.origin.length)
+  // origin 与 base 都是同一解析的结果，应用根由规范化 origin 的后缀直接得出。
+  const appPath = config.base.slice(config.origin.length)
   return {
     target: Object.freeze({ origin: config.origin, appPath }),
-    send: createHubMediaSend({ base, port }),
+    send: createHubMediaSend({ base: config.base, port }),
     createActionKey: config.createActionKey,
     now: Date.now,
   }
@@ -375,6 +387,7 @@ function createCommunityAgent(config: {
   readonly client: ReturnType<typeof createHubSessionClient>
   readonly origin: string
   readonly app: string
+  readonly base: string
   readonly environment: string
   readonly createActionKey: () => string | undefined
 }): HubCommunityAssembly {
@@ -537,35 +550,55 @@ function secureRandom(length: number): Promise<Uint8Array> {
   })
 }
 
+function misconfigured(problem: string): never {
+  throw new Error(`VITE_PRECISION_SPEED_HUB_TRUSTED=1 但 Hub 配置无效：${problem}`)
+}
+
 /**
- * 构造受信装配。门控关闭、配置无效或缺端口时返回 undefined，调用方保持原闭锁行为，
- * 不产生任何网络或登录副作用。
+ * 受信装配的配置契约。门控关闭是正常态（未配置联调），返回 undefined 让调用方保持闭锁；
+ * 门控打开即声明「这是正确配置的构建」，此时任何不合格都抛错——装配发生在模块导入期，
+ * 错误会立刻进入控制台并让构建无法启动，不再和「未配置」退化成同一个 undefined。
+ */
+function resolveTrustedConfig(config: HubTrustedConfig): ResolvedTrustedConfig | undefined {
+  if (!config.trusted) {
+    return
+  }
+  const origin = readHttpsOrigin(config.origin)
+    ?? misconfigured('VITE_PRECISION_SPEED_HUB_ORIGIN 必须是 HTTPS 源，不含路径、查询或片段')
+  const app = readAppSegment(config.app)
+    ?? misconfigured('VITE_PRECISION_SPEED_HUB_APP 必须是应用段（小写字母、数字和连字符，最长 63）')
+  const environment = validEnvironment(config.environment)
+    ? config.environment
+    : misconfigured('VITE_PRECISION_SPEED_HUB_ENVIRONMENT 必须是非空且首尾无空白的部署标识')
+  const appId = validAppId(config.appId)
+    ? config.appId
+    : misconfigured('VITE_PRECISION_SPEED_HUB_APP_ID 必须是规范小写 UUID v4')
+  const maxClockSkewMs = readSkew(config.maxClockSkewMs)
+    ?? misconfigured('VITE_PRECISION_SPEED_HUB_CLOCK_SKEW_MS 必须是 0–60000 的整数毫秒')
+  // 应用根由规范化 origin 与已校验的应用段拼成，下游不再各自再拼一次。
+  return { origin, app, base: `${origin}/api/v1/apps/${app}`, environment, appId, maxClockSkewMs }
+}
+
+/**
+ * 构造受信装配。门控关闭时返回 undefined，调用方保持原闭锁行为，不产生任何网络或登录副作用；
+ * 门控打开而配置不合格时抛错，不倒退成静默闭锁。
  */
 export function createHubTrustedAssembly(
   config: HubTrustedConfig,
   dependencies: HubTrustedDependencies = {},
 ): HubTrustedAssembly | undefined {
-  if (config.trusted !== '1') {
+  const resolved = resolveTrustedConfig(config)
+  if (!resolved) {
     return
   }
-  const base = appBase(config.origin, config.app)
-  if (!base || !validEnvironment(config.environment) || !validAppId(config.appId)) {
-    return
-  }
-  const appBaseUrl: string = base
-  const skew = readSkew(config.maxClockSkewMs)
-  if (skew === undefined) {
-    return
-  }
-  const environment: string = config.environment
-  const appId: string = config.appId
+  const { origin, app, base: appBaseUrl, environment, appId, maxClockSkewMs } = resolved
   const request = dependencies.request ?? requestWechat
   const login = dependencies.login ?? delayedLogin
   const random = dependencies.random ?? secureRandom
   const now = dependencies.now ?? Date.now
 
   const client = createHubSessionClient(
-    { origin: config.origin, app: config.app },
+    { origin, app },
     createSessionHost({ request, login }),
     now,
     // 部署标识与社区路径前缀一起固定；替换绑定即销毁旧实例。
@@ -582,8 +615,9 @@ export function createHubTrustedAssembly(
   const createActionKey = createActionKeyPool(random)
   const communityAgent = createCommunityAgent({
     client,
-    origin: config.origin as string,
-    app: config.app as string,
+    origin,
+    app,
+    base: appBaseUrl,
     environment,
     createActionKey,
   })
@@ -594,8 +628,8 @@ export function createHubTrustedAssembly(
     }
     const session = createResultsSession({ client, appId, environment, createActionKey })
     const options: HubHistoryResultsBinding = {
-      origin: config.origin,
-      app: config.app,
+      origin,
+      app,
       environment,
       session,
       createActionKey,
@@ -609,8 +643,8 @@ export function createHubTrustedAssembly(
       return () => {}
     }
     const options: TopicBinding = {
-      origin: config.origin as string,
-      app: config.app as string,
+      origin,
+      app,
       environment,
       session,
       // 发帖页已由本项目接管，话题预填直接写当前草稿，按当前会话决定是否沿用。
@@ -647,7 +681,7 @@ export function createHubTrustedAssembly(
     session: client,
     community: communityAgent,
     ranking: {
-      maxClockSkewMs: skew,
+      maxClockSkewMs,
       board: createBoardTransport(request),
       comparison: {
         transport: createComparisonTransport(request),

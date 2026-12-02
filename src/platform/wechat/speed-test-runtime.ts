@@ -3,6 +3,7 @@ import { localSpeedHistory } from '../../features/history/local-runtime'
 import { composeV1SpeedTest } from '../speed-test/home-v1'
 import { createPublicEgressSource } from '../speed-test/public-egress'
 import { createWechatCandidatePort } from './candidates'
+import { hubTrustedEnabled } from './hub-env'
 import { createWechatMeasurementAdapter, SPEEDTEST_CN_V2_ADAPTER_ID } from './measurement-adapter'
 import { networkInformation, wechatSpeedTestConnection } from './network'
 
@@ -20,9 +21,10 @@ const hub = {
   appKey: import.meta.env.VITE_PRECISION_SPEED_HUB_APP,
 }
 
-// 联调门：只有显式打开时才注入可信候选端口与真实测量适配器；默认闭锁，
-// 发布包不因配置项而有网络副作用。适配器按 adapterId 精确注入，未登记的键一律不接。
-const trusted = import.meta.env.VITE_PRECISION_SPEED_HUB_TRUSTED === '1'
+// 可信端口只在同一个联调门上注入：判定取自 `hub-env`，与受信装配共用一次读取。
+// 门控关闭时不产生候选端口与真实测量适配器，默认闭锁，发布包不因配置项而有网络副作用。
+// 适配器按 adapterId 精确注入，未登记的键一律不接。
+const trusted = hubTrustedEnabled
   ? (() => {
       const adapter = createWechatMeasurementAdapter({ clock })
       return {

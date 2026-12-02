@@ -9,7 +9,7 @@ import { composeV1SpeedTest } from '../../src/platform/speed-test/home-v1.ts'
 import { createPublicEgressSource } from '../../src/platform/speed-test/public-egress.ts'
 import { harness, textBytes } from '../speed-test-http/fixture.ts'
 
-const origin = 'https://hub.example.invalid:443'
+const origin = 'https://hub.example.invalid'
 const appKey = 'ps-a'
 const url = `${origin}/api/v1/apps/ps-a/precision-speed/network-info/public-egress`
 const ipAddress = '2606:4700:0020:0000:0000:0000:0000:0071'
@@ -74,7 +74,7 @@ test('503、429 和非合同回执不可用，不自动重发', async () => {
     response('{"code":"service_unavailable","message":"Not available","details":null}', { status: 503 }),
     response('{"code":"too_many_requests","message":"Try later","details":null}', { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '1' } }),
     response(json, { status: 302 }),
-    response(json, { responseUrl: url.replace(':443', '') }),
+    response(json, { responseUrl: url.replace('hub.example.invalid', 'hub.example.invalid:443') }),
     response(json, { responseUrl: `${url}?next=1` }),
     response(json, { responseUrl: undefined }),
     response(json, { headers: { 'Content-Type': 'text/plain' } }),

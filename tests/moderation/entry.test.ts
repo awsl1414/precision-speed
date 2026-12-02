@@ -118,7 +118,7 @@ async function settle() {
 
 function assembly(fake: ReturnType<typeof fakeRequest>) {
   const built = createHubTrustedAssembly({
-    trusted: '1',
+    trusted: true,
     origin: ORIGIN,
     app: APP,
     environment: ENVIRONMENT,
