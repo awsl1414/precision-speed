@@ -8,7 +8,7 @@ export interface ReportingScope {
   readonly continuity: object
 }
 
-// 上报按服务条款默认开启，不再有逐轮同意代次；这里只固定原轮作用域与政策时限。
+// 是否保存成绩由 Hub 部署配置决定，客户端不提供逐轮同意或用户开关；这里只固定原轮作用域与政策时限。
 export interface ReportingAuthorization {
   readonly scope: ReportingScope
   readonly credentialExpiresAtMs: number

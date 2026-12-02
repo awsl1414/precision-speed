@@ -180,7 +180,7 @@ it('S01: frozen allowlisted SaveBody, original key, one PUT even with duplicate 
   assert.equal(h.writes.length, 1)
 })
 
-it('S01: 上报开关关闭时保存回执 disabled，不当作已保存', async () => {
+it('S01: 远端未开启成绩保存时回执为 disabled，不当作已保存', async () => {
   const h = harness()
   const round = h.startRound()
   assert.deepEqual(await round.localResult, save.summary)

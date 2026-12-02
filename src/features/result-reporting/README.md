@@ -1,6 +1,6 @@
 # 成绩私存：原轮绑定（内部候选）
 
-`original-round.ts` 只负责起测作用域快照、合格完成与唯一保存意向、原回执防串；上报按服务条款默认开启，不再需要逐轮同意。入口 `createOriginalRoundReporting(ports)` 由 [V1 组装](../../platform/speed-test/home-v1.ts)在显式注入可信端口时启用。首页只使用 `home`，不会把页面状态当作可信完成或远端权限。固定微信装配不注入该端口；未启用私存，不读旧历史或排行服务。用户级开关由 [偏好消费层](./preference.ts)与 [平台端口](../../platform/hub/reporting-preference.ts)负责。适用规格为 `add-mini-program-experience` 的 `speed-test-history` 和 `add-network-speed-test` 的测量边界。
+`original-round.ts` 只负责起测作用域快照、合格完成与唯一保存意向、原回执防串；是否保存成绩由 Hub 部署配置决定，客户端不提供逐轮同意或用户开关。入口 `createOriginalRoundReporting(ports)` 由 [V1 组装](../../platform/speed-test/home-v1.ts)在显式注入可信端口时启用。首页只使用 `home`，不会把页面状态当作可信完成或远端权限。固定微信装配不注入该端口；未启用私存，不读旧历史或排行服务。适用规格为 `add-mini-program-experience` 的 `speed-test-history` 和 `add-network-speed-test` 的测量边界。
 
 ## 接线顺序
 
@@ -12,9 +12,9 @@
 
 V1 注入的 `reporting` 端口明确绑定候选配置的应用键和 API origin，以及已核实的应用 UUID、部署和授权源。`subscribeInvalidation` 须同步通知换号、断开连续性等；无法订阅则当轮纯本机。只有原轮有效作用域重新通过后，`resolveApprovedMethod(scope, completion)` 才按锁定站点、端点指纹和该次受准入测量的独立口径返回方法，且保存登记另验。它不是适配键映射或候选资格推定。组合层仅向可信调用方提供当轮回执查证及短暂状态信号，不持久化远端结果、比较键或联系，也不向首页添加未接线的私存操作。
 
-## 上报开关
+## 远端保存关闭时的展示
 
-`preference.ts` 的手机端消费层读写 `GET/PUT /me/results/reporting`（`{enabled}`），只在成绩出口已装配时可用。写入带宿主安全动作键；结果未知时保留动作键并提示待核对，`check()` 只沿原键查 `receipts/reporting/{key}`，不自动重开或重发。说明页的「设置」区域据此显示开关；`disabled` 回执由首页以明确文案提示本轮未保存到远端。平台端口 [reporting-preference.ts](../../platform/hub/reporting-preference.ts)只做严格 DTO 与发送，不缓存开关状态。
+远端保存是否开启是 Hub 部署配置，客户端不再读写下 `GET/PUT /me/results/reporting`，也不在说明页提供开关。保存返回 200 `{outcome:"disabled"}` 时，`original-round.ts` 以 `disabled` 状态报告（不进入待核、不重复发送、不当作已保存），首页对当轮显示「本轮成绩未保存到远端」。",
 
 ## 本仓定向证据
 
@@ -26,4 +26,4 @@ tsc --ignoreConfig --noEmit --strict --noUncheckedIndexedAccess --exactOptionalP
 tsc --ignoreConfig --noEmit --strict --exactOptionalPropertyTypes --target es2022 --module nodenext --allowImportingTsExtensions --types node --typeRoots /path/to/node_modules/@types tests/result-reporting/original-round.test.ts
 ```
 
-`reporting-contract.test.ts` 与 `preference.test.ts` 不依赖冻结夹具，可在本仓直接运行。第二条覆盖成绩源码的更严格索引检查；第三条穿过现有测量 DTO，未开启 `noUncheckedIndexedAccess`（该 DTO 的数组取值尚不满足此选项）。`tests/speed-test-home/v1-home.test.ts` 覆盖首页起测至本机历史与私存围栏的独立路径，使用真实微信存储适配器和内存 wx 替身。正向私存仍只在内存端口内。真实微信、WSS 协议、正式身份/登记、本人状态及 Hub 事务/部署均未接线或验证；不替代阶段验收。
+`reporting-contract.test.ts` 与 `original-round.test.ts` 不依赖冻结夹具，可在本仓直接运行。第二条覆盖成绩源码的更严格索引检查；第三条穿过现有测量 DTO，未开启 `noUncheckedIndexedAccess`（该 DTO 的数组取值尚不满足此选项）。`tests/speed-test-home/v1-home.test.ts` 覆盖首页起测至本机历史与私存围栏的独立路径，使用真实微信存储适配器和内存 wx 替身。正向私存仍只在内存端口内。真实微信、WSS 协议、正式身份/登记、本人状态及 Hub 事务/部署均未接线或验证；不替代阶段验收。

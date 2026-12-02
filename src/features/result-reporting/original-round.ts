@@ -114,7 +114,7 @@ function parseReceipt(body: unknown, roundId: string, now: number): SaveReceipt 
   return Object.freeze({ resultId, revision, retainedUntilMs, comparisonKey })
 }
 
-// Hub 在用户关闭上报时返回 `{outcome:"disabled"}`：本轮未写入，不能当作已保存。
+// Hub 在部署关闭远端成绩保存时返回 `{outcome:"disabled"}`：本轮未写入，不能当作已保存。
 function parseDisabled(body: unknown): boolean {
   return record(body) && body.outcome === 'disabled' && Object.keys(body).length === 1
 }
@@ -247,7 +247,7 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
         abandonReporting()
         return
       }
-      // 开关关闭时 Hub 以 200 返回 disabled，并且本轮没有写入；这不是已保存回执，也不进入待核。
+      // 远端未开启成绩保存时 Hub 以 200 返回 disabled，并且本轮没有写入；这不是已保存回执，也不进入待核。
       if (kind === 'save' && status === 200 && tryRead(() => parseDisabled(response?.body))) {
         body = undefined
         state = { kind: 'disabled' }

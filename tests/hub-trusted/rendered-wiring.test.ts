@@ -257,24 +257,18 @@ test('联调门开启但无会话：历史页保持远端不可用且不发业�
   assert.equal(f.loginCalls, 0)
 })
 
-test('说明页设置：受信装配下显示成绩上报开关，读取走本人成绩出口且零登录', async (t) => {
-  const f = host(await build(t, true))
-  const about = f.mount(aboutPath)
+test('说明页：受信装配与联调门关闭都不发请求、不触发登录', async (t) => {
+  const trusted = host(await build(t, true))
+  const about = trusted.mount(aboutPath)
   t.after(about.close)
   await tick()
-  // 未登录时读开关由成绩出口自行拒绝，不得触发 wx.login 或匿名请求。
-  assert.equal(f.loginCalls, 0)
-  assert.equal(f.requests.length, 0)
-  assert.equal(about.state('reportingAvailable'), true)
-  assert.match(readFileSync(join(f.directory, `${aboutPath}.wxml`), 'utf8'), /成绩上报/)
-})
+  assert.equal(trusted.loginCalls, 0)
+  assert.equal(trusted.requests.length, 0)
 
-test('说明页设置：联调门关闭时不显示上报开关', async (t) => {
-  const f = host(await build(t, false))
-  const about = f.mount(aboutPath)
-  t.after(about.close)
+  const closed = host(await build(t, false))
+  const fallback = closed.mount(aboutPath)
+  t.after(fallback.close)
   await tick()
-  assert.equal(about.state('reportingAvailable'), false)
-  assert.equal(f.requests.length, 0)
-  assert.equal(f.loginCalls, 0)
+  assert.equal(closed.requests.length, 0)
+  assert.equal(closed.loginCalls, 0)
 })

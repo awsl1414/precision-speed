@@ -7,7 +7,7 @@
 ## 2. 成绩与排行
 
 - [ ] 2.1 接成绩用途、游客签发、起测原作用域、本机自动保存、合格后默认私传及权威原回执。用宿主替身验原请求未到与丢确认、凭证替换/换号/跨应用或部署及过期等号：保留本机，不向新上下文补传或查旧原动作、不强登、不重测，拒收迟到回执。
-- [x] 2.4 成绩上报改为默认开启并受用户开关约束（审计 C-04）：`SaveBody` 去掉 `consentRevision` 并严格校验，新增 `GET/PUT /me/results/reporting` 端口与说明页开关，保存返回 `{outcome:"disabled"}` 时展示明确状态；规格同步更新为「默认上报，用户可在设置关闭，关闭期间不写」。证据：[上报契约测试](../../../tests/result-reporting/reporting-contract.test.ts) · [开关契约测试](../../../tests/result-reporting/preference.test.ts)；需 `PS_CANDIDATE_FIXTURE` 的定向用例在本机缺夹具，未运行。
+- [x] 2.4 成绩上报改为按 Hub 部署配置控制（审计 C-04、D-01）：`SaveBody` 去掉 `consentRevision` 并严格校验，保存返回 `{outcome:"disabled"}` 时首页展示本轮未保存到远端；客户端不提供用户开关，说明页只有问答和举报入口。T20 曾按「用户可在设置关闭」交付 `GET/PUT /me/results/reporting` 消费层与说明页开关，已按 D-01 整体移除。证据：[上报契约测试](../../../tests/result-reporting/reporting-contract.test.ts) · [说明页与历史页接线测试](../../../tests/hub-trusted/rendered-wiring.test.ts)；需 `PS_CANDIDATE_FIXTURE` 的定向用例在本机缺夹具，未运行。
 - [ ] 2.2 接历史详情本人读删、逐条明确认领、上榜预览/确认/撤回，覆盖迟到、冲突、换号、冷启动、无关联的旧记录、跨设备撤回；区分本机清除、远端删除及独立帖子。
 - [ ] 2.3 接匿名榜单、比较及本人关联。比较独立告知与主动发起，测 19/20、同分、排本轮、168 小时、两查询各自失败及状态；不从旧 manifest 推定资格。
 

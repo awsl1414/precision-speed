@@ -116,7 +116,7 @@ export function composeV1SpeedTest(input: HomeInputs) {
     try {
       const report = currentReport = reporter.startRound()
       void report.localResult.then(() => report.dispatch().then(() => {
-        // 开关关闭时 Hub 返回 disabled 且不落库；必须让首页显示明确状态，而不是静默成功。
+        // 远端未开启成绩保存时 Hub 返回 disabled 且不落库；必须让首页显示明确状态，而不是静默成功。
         if (report.status().kind === 'disabled' && currentReport === report) {
           markReportingDisabled?.()
         }

@@ -3,7 +3,7 @@ import type { createV1RoundSession, V1State } from './v1-round.ts'
 interface HomeSnapshot {
   readonly state: V1State
   readonly display?: { readonly state: V1State }
-  // 上报开关关闭时 Hub 不保存本轮；首页据此显示明确状态，不把本机成功当成远端已保存。
+  // 远端未开启成绩保存时 Hub 不保存本轮；首页据此显示明确状态，不把本机成功当成远端已保存。
   readonly reporting?: 'disabled'
 }
 

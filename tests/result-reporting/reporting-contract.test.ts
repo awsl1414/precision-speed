@@ -4,8 +4,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { isSaveBody } from '../../src/features/result-reporting/contracts.ts'
 import { createOriginalRoundReporting } from '../../src/features/result-reporting/original-round.ts'
+import { scopedResultsRequest } from '../../src/platform/hub/results-port.ts'
 
-// 本文件不依赖冻结候选夹具：这里只验证上报正文与开关关闭时的业务状态。
+// 本文件不依赖冻结候选夹具：这里只验证上报正文与远端关闭保存时的业务状态。
 // 使用固定合成值，覆盖 consentRevision 已从 Hub 合同删除后的发送与回执分支。
 const COMPLETED_AT = 1_796_083_199_000
 const STARTED_AT = COMPLETED_AT - 2_000
@@ -132,7 +133,7 @@ test('保存正文严格只有 summary：旧 consentRevision 不再构造，也�
   assert.equal(round.status().kind, 'confirmed')
 })
 
-test('上报开关关闭：保存 200 且 outcome 为 disabled，展示 disabled 而非已保存', async () => {
+test('远端未开启成绩保存：保存 200 且 outcome 为 disabled，展示 disabled 而非已保存', async () => {
   const h = harness()
   const round = h.reporter.startRound()
   h.complete()
@@ -162,4 +163,27 @@ test('disabled 之外的非合同 200 正文仍是未知，不冒充已保存', 
     await writing
     assert.equal(round.status().kind, 'pending')
   }
+})
+
+// 用户级上报开关已按 D-01 删除：客户端不再有读写层，本人成绩出口也不得放行对应路由。
+// 如果将来有人重新引入主体级开关，这条用例会先失败，提醒同步规格。
+test('本人成绩出口不再放行 reporting 开关路由与回执动作', () => {
+  const base = 'https://hub.example.invalid/api/v1/apps/ps-a'
+  const results = `${base}/precision-speed/me/results`
+  const binding = { pathPrefix: '/precision-speed', access: () => 'member' as const }
+  const actionKey = 'd0000000-0000-4000-8000-000000000002'
+  const rejected = [
+    { method: 'GET' as const, path: `${results}/reporting`, headers: { 'Cache-Control': 'no-store' } },
+    { method: 'PUT' as const, path: `${results}/reporting`, headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'Idempotency-Key': actionKey }, body: { enabled: true } },
+    { method: 'GET' as const, path: `${results}/receipts/reporting/${actionKey}`, headers: { 'Cache-Control': 'no-store' } },
+  ]
+  for (const request of rejected) {
+    assert.equal(scopedResultsRequest(base, '/precision-speed', binding, 'member', request), undefined, `${request.method} ${request.path}`)
+  }
+  // 保存回执仍走同一出口，删除 reporting 动作未误伤 save。
+  assert.ok(scopedResultsRequest(base, '/precision-speed', binding, 'member', {
+    method: 'GET',
+    path: `${results}/receipts/save/${ROUND_ID}`,
+    headers: { 'Cache-Control': 'no-store' },
+  }))
 })

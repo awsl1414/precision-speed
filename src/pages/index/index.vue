@@ -41,7 +41,7 @@ const networkIcon = computed(() => connectionType.value === 'wifi' || connection
   : '/features/network-info/signal-high.png')
 const speedStatus = computed(() => homeState.value.status)
 const hasResult = computed(() => speedStatus.value === 'succeeded')
-// 上报开关关闭时 Hub 不保存本轮；只对当前这轮显示状态，不把本机成功当成远端已保存。
+// 远端未开启成绩保存时 Hub 不保存本轮；只对当前这轮显示状态，不把本机成功当成远端已保存。
 const reportingDisabled = computed(() => homeState.value.status === 'succeeded' && home.value.reporting === 'disabled')
 const {
   enabled: adEnabled,
@@ -157,7 +157,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
           </view>
 
           <view v-if="reportingDisabled" class="speed-home__reporting" aria-role="status">
-            <text>你已在设置中关闭成绩上报，本次成绩只保留在本机历史，不会保存到远端。</text>
+            <text>本轮成绩未保存到远端：远端当前未开启成绩保存，本次读数只保留在本机历史。</text>
           </view>
 
           <view class="speed-home__network" :class="{ 'speed-home__network--result': hasResult }">

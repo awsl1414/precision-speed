@@ -8,7 +8,6 @@ import type { HubHistoryResultsBinding } from '../../features/history/hub-result
 import type { BoardRequest, BoardResponse, PublicBoardTransport } from '../../features/ranking/anonymous-board.ts'
 import type { ComparisonEvidence, ComparisonRequest, ComparisonTransport, ReadComparisonEvidence } from '../../features/ranking/anonymous-comparison.ts'
 import type { HubCommunityBinding, HubSessionSnapshot } from '../hub/community-port.ts'
-import type { HubReportingPreferencePort } from '../hub/reporting-preference.ts'
 import type { HubResultsRequest, HubScopedResultsBinding } from '../hub/results-port.ts'
 import type { HubHttpRequest, HubHttpResponse, HubSessionHost, HubTask } from '../hub/transport.ts'
 import type { WechatRequest } from './request.ts'
@@ -16,7 +15,6 @@ import { bindCommunityTopics } from '../../features/community-hashtags/public-ru
 import { createHubR7Community } from '../../features/community/hub-r7-client.ts'
 import { bindHubHistoryResults } from '../../features/history/hub-results-runtime.ts'
 import { createHubSessionClient } from '../hub/index.ts'
-import { createHubReportingPreferencePort } from '../hub/reporting-preference.ts'
 import { appBase } from '../hub/transport.ts'
 import { decodeUtf8, encodeUtf8, exchangeWechat, parseJsonStrict, toArrayBuffer } from './hub-exchange.ts'
 import { requestWechat } from './request.ts'
@@ -69,8 +67,6 @@ export interface HubTrustedAssembly {
   readonly bindTopics: () => () => void
   /** 宿主安全随机动作键；池空时返回 undefined，写入方据此显式拒绝。 */
   readonly createActionKey: () => string | undefined
-  /** 上报开关端口；成绩出口未装配时为 undefined，页面据此隐藏开关。 */
-  readonly createReportingPreference: () => HubReportingPreferencePort | undefined
 }
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -595,8 +591,5 @@ export function createHubTrustedAssembly(
     bindResults,
     bindTopics,
     createActionKey,
-    createReportingPreference: () => client.results
-      ? createHubReportingPreferencePort(client.results)
-      : undefined,
   }
 }
