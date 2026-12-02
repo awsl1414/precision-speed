@@ -1,9 +1,10 @@
 import type { createLocalSpeedHistory } from '../../features/history/index.ts'
-import type { ReportingPorts, ReportingRound, ReportingScope } from '../../features/result-reporting/contracts.ts'
+import type { ReportingRound } from '../../features/result-reporting/contracts.ts'
 import type { SpeedTestClock, SpeedTestDependencies } from '../../features/speed-test/contracts.ts'
 import type { V1Completion, V1MeasurementAdapter } from '../../features/speed-test/home/v1-round.ts'
 import type { AnonymousHubGet } from './anonymous-hub.ts'
 import type { CandidateResponse } from './candidate-source-v1.ts'
+import type { TrustedReporting } from './reporting.ts'
 import { createOriginalRoundReporting } from '../../features/result-reporting/original-round.ts'
 import { createV1RoundSession } from '../../features/speed-test/home/v1-round.ts'
 import { createV1HomeView } from '../../features/speed-test/home/v1-view.ts'
@@ -17,13 +18,6 @@ interface QualifiedPorts {
   readonly clock: SpeedTestClock
   readonly candidates: AnonymousCandidatePort
   readonly adapterFor: (id: string) => V1MeasurementAdapter | undefined
-}
-
-interface TrustedReporting extends Omit<ReportingPorts, 'startMeasurement'> {
-  readonly appId: string
-  readonly deployment: string
-  readonly resolveApprovedMethod: (scope: ReportingScope, completion: V1Completion) => string | undefined
-  readonly subscribeInvalidation: (invalidate: () => void) => () => void
 }
 
 interface HomeInputs {

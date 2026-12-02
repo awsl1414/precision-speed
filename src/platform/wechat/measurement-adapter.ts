@@ -7,6 +7,12 @@ import type { CandidateControlReading, V1MeasurementAdapter } from '../../featur
 // 也不接受把 /download 的无 size 8 字节存活标记当样本。
 export const SPEEDTEST_CN_V2_ADAPTER_ID = 'speedtest-cn-v2'
 
+// 上报口径令牌。Hub 用 `(nodeId, methodId)` 给比较与榜单分组，`methodId` 必须是 1–128 位的
+// `[A-Za-z0-9._-]` 版本令牌；这份装配只有一种采集实现，Hub 也用同一个标识发布候选，
+// 因此这里的值取该实现的适配标识。换采集实现时本常量与 `SPEEDTEST_CN_V2_ADAPTER_ID` 必须同步改，
+// 否则新旧口径的成绩会被归到同一组。
+export const SPEEDTEST_CN_V2_METHOD_ID = SPEEDTEST_CN_V2_ADAPTER_ID
+
 const SOCKET_PATH = '/ws'
 const DOWNLOAD_PATH = '/download'
 const UPLOAD_PATH = '/upload'

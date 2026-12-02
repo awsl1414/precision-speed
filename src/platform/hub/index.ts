@@ -369,6 +369,11 @@ export function createHubSessionClient(
       appBase: base,
       environment,
       current: snapshotNow,
+      // 凭证有效性最终由内核的 `snapshotNow` 判定；这里只交出同一个凭证对象的到期时刻，
+      // 让上报授权有可信终止点，而不是在业务层另存一份有效期。
+      credentialExpiresAtMs() {
+        return current?.expiresAtMs
+      },
       onChange(listener) {
         listeners.add(listener)
         return () => {

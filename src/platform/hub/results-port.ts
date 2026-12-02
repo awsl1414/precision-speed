@@ -33,6 +33,11 @@ export interface HubResultsPort {
   readonly environment: string
   readonly current: () => HubSessionSnapshot
   readonly onChange: (listener: () => void) => () => void
+  /**
+   * 当前成员凭证的确切到期时刻。上报端口据此给原轮授权定一个可信终止点，不自己推测有效期；
+   * 缺该能力或没有凭证时返回 undefined，调用方必须闭锁而不是按永不失效处理。
+   */
+  readonly credentialExpiresAtMs?: () => number | undefined
   readonly requestOnce: (session: HubSessionSnapshot, request: HubResultsRequest) => HubTask<HubHttpResponse>
 }
 

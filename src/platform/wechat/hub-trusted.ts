@@ -9,7 +9,7 @@ import type { HubHistoryResultsBinding } from '../../features/history/hub-result
 import type { BoardRequest, BoardResponse, PublicBoardTransport } from '../../features/ranking/anonymous-board.ts'
 import type { ComparisonEvidence, ComparisonRequest, ComparisonTransport, ReadComparisonEvidence } from '../../features/ranking/anonymous-comparison.ts'
 import type { HubCommunityBinding, HubCommunityPort, HubSessionSnapshot } from '../hub/community-port.ts'
-import type { HubResultsRequest, HubScopedResultsBinding } from '../hub/results-port.ts'
+import type { HubResultsPort, HubResultsRequest, HubScopedResultsBinding } from '../hub/results-port.ts'
 import type { HubHttpRequest, HubHttpResponse, HubSessionHost, HubTask } from '../hub/transport.ts'
 import type { WechatRequest } from './request.ts'
 import { bindCommunityTopics } from '../../features/community-hashtags/public-runtime.ts'
@@ -95,6 +95,26 @@ export interface HubTrustedAssembly {
   readonly bindTopics: () => () => void
   /** 宿主安全随机动作键；池空时返回 undefined，写入方据此显式拒绝。 */
   readonly createActionKey: () => string | undefined
+  /**
+   * 测速上报需要的身份与出站来源：与历史页共用同一个本人成绩会话和唯一 Bearer，
+   * 因此两处看到的 `credentialInstance` / `continuity` 是同一枚引用。缺成绩出口时为 undefined，
+   * 调用方必须保持闭锁。
+   */
+  readonly reporting: HubTrustedReportingSources | undefined
+}
+
+/** 上报端口的受信来源；`apiTarget` 是 Hub origin，`resultsBase` 是成绩出口的应用根。 */
+export interface HubTrustedReportingSources {
+  readonly session: OwnResultsSessionPort
+  readonly results: HubResultsPort
+  /** Hub 应用 UUID（≠ 微信 AppID）。 */
+  readonly appId: string
+  /** Hub 部署标识。 */
+  readonly deployment: string
+  /** 唯一 HTTPS Hub origin。 */
+  readonly apiTarget: string
+  /** `{origin}/api/v1/apps/{app}`。 */
+  readonly resultsBase: string
 }
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -622,16 +642,22 @@ export function createHubTrustedAssembly(
     createActionKey,
   })
 
+  // 本人成绩会话只建一次：历史页与测速上报必须落在同一份“代次 + 主体 -> 引用标记”映射上，
+  // 否则同一登录上下文会得到不同的 `credentialInstance`，上报轮次会被自己的作用域校验拒掉。
+  const results = client.results
+  const resultsSession = results
+    ? createResultsSession({ client, appId, environment, createActionKey })
+    : undefined
+
   function bindResults() {
-    if (!client.results) {
+    if (!resultsSession) {
       return () => {}
     }
-    const session = createResultsSession({ client, appId, environment, createActionKey })
     const options: HubHistoryResultsBinding = {
       origin,
       app,
       environment,
-      session,
+      session: resultsSession,
       createActionKey,
     }
     return bindHubHistoryResults(options)
@@ -693,5 +719,15 @@ export function createHubTrustedAssembly(
     bindResults,
     bindTopics,
     createActionKey,
+    reporting: results && resultsSession
+      ? {
+          session: resultsSession,
+          results,
+          appId,
+          deployment: environment,
+          apiTarget: origin,
+          resultsBase: appBaseUrl,
+        }
+      : undefined,
   }
 }

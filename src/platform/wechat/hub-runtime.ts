@@ -22,6 +22,12 @@ export const hubTrustedRankingPorts: RankingTrustedPorts | undefined = assembly?
 export const hubSession = assembly?.session
 
 /**
+ * 测速上报需要的身份与出站来源：与历史页共用同一个受信装配、同一个本人成绩会话和唯一 Bearer。
+ * 门控关闭时为 undefined，首页据此保持「本机只存、不上报」，不会出现半装配。
+ */
+export const hubTrustedReportingSources = assembly?.reporting
+
+/**
  * 社区文字、作者与举报的 Hub 消费层。身份投影、R7 客户端与举报端口共用
  * 一个受信装配和同一个身份实例：页面切换上下文时只有一份会话提示。
  * 关闭时为 undefined，页面据此保留原 cloudRuntime 行为，不会出现半迁移。
