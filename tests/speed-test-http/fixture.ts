@@ -1,6 +1,6 @@
 import type { WechatRequest, WechatResponseHeaders } from '../../src/platform/wechat/request.ts'
 import assert from 'node:assert/strict'
-import { SPEED_TEST_METHODS } from '../../src/platform/speed-test/index.ts'
+import { SPEED_TEST_METHODS } from '../../src/platform/speed-test/manifest.ts'
 
 export const ORIGIN = 'https://speed.fixture.example:8080'
 export const CONTEXT = { roundId: 'local-round-id', seq: 71, timeoutMs: 1_200 }

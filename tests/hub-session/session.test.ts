@@ -334,7 +334,7 @@ function composition() {
   const f = fixture(binding)
   const port: CommunitySessionPort | undefined = f.client.community
   assert.ok(port)
-  const options = { ...target, environment: binding.environment, session: port, now: f.now, capabilities: () => ({ read: true, write: true }) }
+  const options = { ...target, environment: binding.environment, session: port, now: f.now }
   return { ...f, port, options, r7: createHubR7Community(options) }
 }
 

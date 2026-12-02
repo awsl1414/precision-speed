@@ -22,7 +22,6 @@ export interface CommunityOptions {
   readonly app: string
   readonly environment: string
   readonly session?: CommunitySessionPort
-  readonly capabilities: () => { readonly read: boolean, readonly write: boolean }
   readonly now?: () => number
 }
 export interface PageQuery {
@@ -78,8 +77,7 @@ export function createHubR7Community(options: CommunityOptions) {
     return !!latest && latest.kind !== 'unavailable' && sameSession(latest, session)
   }
   function send<T>(session: CommunitySession, method: CommunityHttpRequest['method'], path: string, statuses: readonly number[], guard: Guard<T>, write?: { readonly action: ActionHeaders, readonly body?: CommunityHttpRequest['body'], readonly submission: boolean }) {
-    const cap = options.capabilities()
-    if (!enabledPort || (write ? cap.write : cap.read) !== true)
+    if (!enabledPort)
       return delivered(fail('UNAVAILABLE'))
     if (!isCurrent(session))
       return delivered(fail('SESSION_CHANGED'))
@@ -126,10 +124,6 @@ export function createHubR7Community(options: CommunityOptions) {
           changed()
           return
         }
-        if (!write && options.capabilities().read !== true) {
-          finish(fail('UNAVAILABLE'))
-          return
-        }
         finish(response.status === 401 ? fail('PROTOCOL') : decode(response, statuses, guard, write?.submission === true))
       }).catch(() => finish(fail('UNAVAILABLE')))
     }
@@ -141,7 +135,7 @@ export function createHubR7Community(options: CommunityOptions) {
 
   function readScope(privateRead: boolean): CommunityResult<CommunitySession> {
     const session = current()
-    if (!session || session.kind === 'unavailable' || options.capabilities().read !== true)
+    if (!session || session.kind === 'unavailable')
       return fail('UNAVAILABLE')
     if (privateRead && session.kind !== 'member')
       return fail('AUTH_REQUIRED')
@@ -161,8 +155,6 @@ export function createHubR7Community(options: CommunityOptions) {
           return value
         if (!isCurrent(session))
           return fail('SESSION_CHANGED')
-        if (options.capabilities().read !== true)
-          return fail('UNAVAILABLE')
         return ok(project(value.value.data))
       }),
       cancel: task.cancel,
@@ -226,7 +218,7 @@ export function createHubR7Community(options: CommunityOptions) {
 
   const ledger = createWriteLedger({
     current, isCurrent, now,
-    canWrite: () => !!enabledPort && !disposed && !transportFailed && options.capabilities().write === true,
+    canWrite: () => !!enabledPort && !disposed && !transportFailed,
     send: (session, spec, action) => send(session, spec.method, spec.path, spec.statuses, spec.guard, {
       action, ...(spec.body && { body: spec.body }), submission: spec.family === 'submit',
     }),

@@ -384,7 +384,6 @@ function createCommunityAgent(config: {
     app: config.app,
     environment: config.environment,
     ...(port ? { session: port } : {}),
-    capabilities: () => (port ? { read: true, write: true } : { read: false, write: false }),
   })
   return {
     client,
