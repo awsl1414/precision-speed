@@ -1,7 +1,9 @@
 import { defineConfig } from 'weapp-vite'
+import { weappSubPackages } from '../../weapp-subpackages'
 
 export default defineConfig({
-  weapp: { srcRoot: 'src', autoRoutes: true },
+  // 分包根与主配置同源；漏掉后夹具构建不会产出分包页面。
+  weapp: { srcRoot: 'src', autoRoutes: true, subPackages: weappSubPackages },
   plugins: [{
     name: 'fixture-topic-binding',
     enforce: 'pre',

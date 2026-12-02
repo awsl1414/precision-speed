@@ -162,7 +162,7 @@ function issueLabel(issue: CloudIssueV1) {
   return issue.field === 'title' ? '标题' : '正文'
 }
 
-async function navigate(path: 'pages/community/mine' | 'pages/community/detail' | 'pages/community/compose', query?: Record<string, string>) {
+async function navigate(path: 'community/pages/mine' | 'community/pages/detail' | 'community/pages/compose', query?: Record<string, string>) {
   images.closePreview()
   try {
     await openPage({ path, query })
@@ -174,20 +174,20 @@ async function navigate(path: 'pages/community/mine' | 'pages/community/detail' 
 
 function openPost(postId: string) {
   if (viewer.matches(token)) {
-    void navigate('pages/community/mine', { postId })
+    void navigate('community/pages/mine', { postId })
   }
 }
 
 function openPublic() {
   if (viewer.matches(token) && detail.value?.state === 'published') {
-    void navigate('pages/community/detail', { postId: detail.value.postId })
+    void navigate('community/pages/detail', { postId: detail.value.postId })
   }
 }
 
 function continueDraft() {
   if (viewer.matches(token) && detail.value && mayContinue.value) {
     const { postId, revision, state } = detail.value
-    void navigate('pages/community/compose', {
+    void navigate('community/pages/compose', {
       postId,
       revision: String(revision),
       ...(state === 'reviewUnavailable' ? { retry: '1' } : {}),
@@ -196,7 +196,7 @@ function continueDraft() {
 }
 
 function compose() {
-  void navigate('pages/community/compose')
+  void navigate('community/pages/compose')
 }
 
 function postRemoved() {
@@ -229,7 +229,7 @@ async function returnToCommunity() {
   <view class="ps-theme community-page" :style="{ paddingBottom: `${layout.bottomInset}px` }">
     <AppHeader :title="target ? '发帖详情' : '我的发帖'" :layout="layout" show-back @back="back">
       <template #actions>
-        <button v-if="target && view === 'ready'" class="community-more author-list-link" @tap="navigate('pages/community/mine')">
+        <button v-if="target && view === 'ready'" class="community-more author-list-link" @tap="navigate('community/pages/mine')">
           我的发帖
         </button>
       </template>

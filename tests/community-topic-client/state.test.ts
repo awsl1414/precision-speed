@@ -168,8 +168,8 @@ test('选择器关闭或查询改变后取消旧响应，重试使用最后一�
 
 test('话题和预填导航只带 ID，不从路由解析名称', () => {
   const { topicId } = topic
-  assert.deepEqual(topicPageTarget(topicId), { path: 'pages/community/topic', query: { topicId } })
-  assert.deepEqual(topicComposeTarget(topicId), { path: 'pages/community/compose', query: { topicId } })
+  assert.deepEqual(topicPageTarget(topicId), { path: 'community/pages/topic', query: { topicId } })
+  assert.deepEqual(topicComposeTarget(topicId), { path: 'community/pages/compose', query: { topicId } })
   assert.equal(topicIdFromRoute({ topicId: '  ' }), undefined)
   assert.equal(topicIdFromRoute({ topicId }), topicId)
 })

@@ -5,7 +5,7 @@ import type { IdentitySnapshot, IdentityState, IdentitySurface } from '../identi
  * 以及维护能力尚未取到（Hub 上下文未落地时 `hub-identity` 投影为 false）都不显示，
  * 用户不会先进页面再被 `ModerationGate` 赶出来。
  *
- * 入口是提示，不是授权。`/pages/moderation/index` 仍须自行核验权限，
+ * 入口是提示，不是授权。`/moderation/pages/index` 仍须自行核验权限，
  * 直接跳转 URL 的请求由 `ModerationGate` 拒绝。判断只读会话状态，不发请求。
  */
 export function moderationEntryVisible(session: IdentityState): boolean {

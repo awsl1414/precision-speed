@@ -110,7 +110,7 @@ function reachBottom() {
 
 async function openPost(postId: string) {
   try {
-    await runOperation(() => openPage({ path: 'pages/community/detail', query: { postId } }))
+    await runOperation(() => openPage({ path: 'community/pages/detail', query: { postId } }))
   }
   catch {
     wx.showToast({ title: '暂无法打开帖子，请重试', icon: 'none' })
@@ -128,7 +128,7 @@ async function openTopic(topicId: string) {
 
 async function compose() {
   try {
-    await runOperation(() => openPage({ path: 'pages/community/compose' }))
+    await runOperation(() => openPage({ path: 'community/pages/compose' }))
   }
   catch {
     wx.showToast({ title: '暂无法打开发帖页，请重试', icon: 'none' })
@@ -141,7 +141,7 @@ async function openMine() {
   }
   openingMine.value = true
   try {
-    await runOperation(() => openPage({ path: 'pages/community/mine' }))
+    await runOperation(() => openPage({ path: 'community/pages/mine' }))
   }
   catch {
     wx.showToast({ title: '暂无法打开我的发帖，请重试', icon: 'none' })

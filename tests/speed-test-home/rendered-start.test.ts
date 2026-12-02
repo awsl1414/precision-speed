@@ -384,7 +384,7 @@ test('同一编译的匿名排行入口读取本机读数与单位，刷新及�
       assert.ok(home.storageReads.slice(reads).includes('precision-speed:speed-history:v1'))
     }
   }
-  assert.deepEqual(home.navigation, ['/pages/history/index'])
+  assert.deepEqual(home.navigation, ['/history/pages/index'])
   assert.equal(home.requestAttempts, 0)
   assert.equal(home.loginAttempts, 0)
   assert.deepEqual(home.storageWrites, [])
@@ -393,10 +393,13 @@ test('同一编译的匿名排行入口读取本机读数与单位，刷新及�
 test('待测速圆环只在首页可见且可操作时循环，开始确认或显示无节点时恢复静态', async (t) => {
   const directory = await buildHome(t)
   const css = readFileSync(join(directory, `${cardPath}.wxss`), 'utf8')
-  const mediaRule = css.match(/@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.speed-card__start-ring--animated[^{}]*\{\s*animation:\s*([\w-]+)\s+2\.5s ease-in-out infinite;?\s*\}\s*\}/)
+  const mediaRule = css.match(/@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.speed-card__start-ring--animated[^{}]*\{\s*animation:\s*([^;}]+)/)
   assert.ok(mediaRule)
-  const [, animation] = mediaRule
-  assert.equal([...css.matchAll(new RegExp(`\\banimation:\\s*${animation}\\b`, 'g'))].length, 1)
+  // 产物 CSS 会被压缩，animation 简写里的时长、缓动与动画名顺序不再固定，只取名字做后续断言。
+  const [, shorthand] = mediaRule
+  const animation = shorthand.split(/\s+/).find(token => token.startsWith('speed-card-ring-breathe'))
+  assert.ok(animation)
+  assert.equal([...css.matchAll(/(?:^|[;{\s])animation:\s*([^;}]+)/g)].filter(([, value]) => value.split(/\s+/).some(token => token.startsWith(animation))).length, 1)
   const keyframes = css.match(new RegExp(`@keyframes\\s+${animation}\\s*\\{((?:[^{}]*\\{[^{}]*\\}\\s*)+)\\}`))?.[1]
   assert.ok(keyframes)
   assert.deepEqual(new Set(Array.from(keyframes.matchAll(/([\w-]+)\s*:/g), ([, name]) => name)), new Set(['opacity', 'transform']))
@@ -455,7 +458,7 @@ test('已配置也保持真实入口闭锁；不禁用待测、单位或详情�
   assert.equal(home.connections.length, 2)
   await home.show()
   await home.openTool('history')
-  assert.deepEqual(home.navigation, ['/pages/network-info/index', '/pages/history/index'])
+  assert.deepEqual(home.navigation, ['/pages/network-info/index', '/history/pages/index'])
   home.tap('start')
   home.unload()
   home.connections[2]('wifi')

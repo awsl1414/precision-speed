@@ -242,11 +242,11 @@ async function returnToList() {
   images.closePreview()
   try {
     const pages = getCurrentPages()
-    if (pages[pages.length - 2]?.route === 'pages/moderation/index') {
+    if (pages[pages.length - 2]?.route === 'moderation/pages/index') {
       await goBack('community')
     }
     else {
-      await openPage({ path: 'pages/moderation/index' })
+      await openPage({ path: 'moderation/pages/index' })
     }
   }
   catch {

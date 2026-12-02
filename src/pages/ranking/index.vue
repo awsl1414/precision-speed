@@ -181,7 +181,7 @@ onUnload(() => {
 
 async function navigate(destination: 'speed' | 'history') {
   try {
-    await runOperation(() => destination === 'speed' ? selectTab('speed') : openPage({ path: 'pages/history/index' }))
+    await runOperation(() => destination === 'speed' ? selectTab('speed') : openPage({ path: 'history/pages/index' }))
   }
   catch {
     wx.showToast({ title: '暂无法打开页面，请重试', icon: 'none' })

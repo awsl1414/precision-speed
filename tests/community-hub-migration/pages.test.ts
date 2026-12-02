@@ -242,8 +242,8 @@ test('公开读取把 Hub 话题投影成页面字段，缺字段降级空集合
 })
 
 test('页面入口不按数据来源隐藏话题、图片、测速记录与举报', () => {
-  const compose = readFileSync('src/pages/community/compose.vue', 'utf8')
-  const detail = readFileSync('src/pages/community/detail.vue', 'utf8')
+  const compose = readFileSync('src/community/pages/compose.vue', 'utf8')
+  const detail = readFileSync('src/community/pages/detail.vue', 'utf8')
   // 这些是产品的直接功能：展示与否只看页面状态，不看后端来源。
   assert.doesNotMatch(compose, /communitySources\.hub/)
   assert.doesNotMatch(detail, /v-if="[^"]*communitySources\.hub/)
