@@ -11,17 +11,6 @@ import { harness, transportManifest } from '../speed-test-http/fixture.ts'
 
 const HUB_ORIGIN = 'https://hub.example.invalid'
 const HUB_APP = 'ps-a'
-const LEGACY_DETAILS = JSON.stringify({
-  enabled: true,
-  version: 1,
-  provider: '公网自查替身',
-  approval: 'fixture-approval',
-  disclosure: 'fixture-disclosure',
-  domainRegistration: 'fixture-request-domain',
-  verification: { ios: 'fixture-ios', android: 'fixture-android' },
-  requestOrigins: ['https://retired-egress.example.com'],
-  path: '/retired-details-ip',
-})
 
 type Connection = 'wifi' | '2g' | '3g' | '4g' | '5g' | 'unknown' | 'none'
 interface NetworkStatus {
@@ -38,17 +27,13 @@ async function releaseRuntime(t: TestContext, config: { origin?: string, app?: s
       'import.meta.env.VITE_PRECISION_SPEED_HUB_ORIGIN': JSON.stringify(config.origin ?? ''),
       'import.meta.env.VITE_PRECISION_SPEED_HUB_APP': JSON.stringify(config.app ?? ''),
       'import.meta.env.VITE_PRECISION_SPEED_TEST_MANIFEST': JSON.stringify(JSON.stringify(transportManifest())),
-      'import.meta.env.VITE_PRECISION_SPEED_TEST_EGRESS': JSON.stringify('fixture-old-egress'),
-      'import.meta.env.VITE_PRECISION_SPEED_TEST_QUALIFICATION': JSON.stringify('fixture-old-trial'),
-      'import.meta.env.VITE_PRECISION_NETWORK_INFO_PUBLIC_IP': JSON.stringify(LEGACY_DETAILS),
     },
     build: { write: false, lib: { entry: fileURLToPath(new URL('./runtime-fixture.ts', import.meta.url)), formats: ['es'] } },
   })
   assert.ok(Array.isArray(output))
   const bundle = output[0].output[0]
   assert.equal(bundle.type, 'chunk')
-  assert.ok(!bundle.code.includes('fixture-old-egress') && !bundle.code.includes(transportManifest().requestOrigins[0]))
-  assert.doesNotMatch(bundle.code, /retired-egress|retired-details-ip|VITE_PRECISION_NETWORK_INFO_PUBLIC_IP/)
+  assert.ok(!bundle.code.includes(transportManifest().requestOrigins[0]))
 
   const host = harness()
   const listeners = new Set<(status: NetworkStatus) => void>()

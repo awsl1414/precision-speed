@@ -265,7 +265,7 @@ function composition() {
   const session = holder.community
   assert.ok(session)
   const { client, searches } = fixture(member, { ...target, session })
-  const r7 = createHubR7Community({ ...target, environment, session, capabilities: () => ({ read: true, write: false }) })
+  const r7 = createHubR7Community({ ...target, environment, session })
   return { client, r7, searches, calls, async signIn(userId: string = member.userId, token = bearer) {
     const task = holder.loginFromIntent()
     await Promise.resolve()

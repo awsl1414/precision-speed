@@ -12,7 +12,7 @@
 
 ## 真实装配交给共享宿主工位
 
-`createHubR7Community()`（`hub-r7-client.ts`）仅供接受可信配置的组合层调用。`origin/app/environment` 缺失、不匹配或能力未交付时不发送受影响操作；读与写可独立关闭。不要从页面、调试链接或服务响应更换权威。`capabilities` 是组合层传入的可用性，不是 Hub 的另一个社区注册开关。
+`createHubR7Community()`（`hub-r7-client.ts`）仅供接受可信配置的组合层调用。`origin/app/environment` 缺失或不匹配时不发送受影响操作。不要从页面、调试链接或服务响应更换权威。
 
 B6 `createHubSessionClient()` 的 [受限社区出口](../../platform/hub/README.md#同代社区出口仅组合层) 与会话共享同一凭据持有方，组合层只把该 `CommunitySessionPort` 注入社区客户端。不能从社区复制令牌或通过存储取回，也不能拿 `checkSession` 或旧 `/me` 证明微信未换号：
 

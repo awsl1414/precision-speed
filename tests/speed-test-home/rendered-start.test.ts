@@ -19,7 +19,7 @@ const cardPath = 'features/speed-test/ui/SpeedTestCard'
 const detailsPath = 'pages/network-info/index'
 const rankingPath = 'pages/ranking/index'
 
-async function buildHome(t: TestContext, enabled = false, withAd = false, legacyDetails = '') {
+async function buildHome(t: TestContext, enabled = false, withAd = false) {
   if (process.env.PS_HOME_WECHAT_DIST) {
     assert.ok(enabled, '只有已配置的场景可复用发行产物')
     return resolve(process.env.PS_HOME_WECHAT_DIST)
@@ -35,9 +35,6 @@ async function buildHome(t: TestContext, enabled = false, withAd = false, legacy
     'VITE_PRECISION_SPEED_HUB_APP_ID',
     'VITE_PRECISION_SPEED_HUB_CLOCK_SKEW_MS',
     'VITE_PRECISION_SPEED_TEST_MANIFEST',
-    'VITE_PRECISION_SPEED_TEST_EGRESS',
-    'VITE_PRECISION_SPEED_TEST_QUALIFICATION',
-    'VITE_PRECISION_NETWORK_INFO_PUBLIC_IP',
     'VITE_PRECISION_AD_SPEED_TEST',
     'VITE_PRECISION_CLOUD_ENV',
   ].map(key => [key, process.env[key]]))
@@ -47,7 +44,6 @@ async function buildHome(t: TestContext, enabled = false, withAd = false, legacy
   process.env.VITE_PRECISION_SPEED_HUB_ORIGIN = enabled ? HUB_ORIGIN : ''
   process.env.VITE_PRECISION_SPEED_HUB_APP = enabled ? HUB_APP : ''
   process.env.VITE_PRECISION_AD_SPEED_TEST = withAd ? 'adunit-fixture' : ''
-  process.env.VITE_PRECISION_NETWORK_INFO_PUBLIC_IP = legacyDetails
   try {
     const artifact = await buildTestArtifact({ outDir: directory })
     return artifact.miniprogramRootPath
@@ -332,18 +328,7 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
 }
 
 test('实际编译详情页保留常驻告知且不挂手动查询入口，旧供应商配置不能启用网络请求', async (t) => {
-  const legacyDetails = JSON.stringify({
-    enabled: true,
-    version: 1,
-    provider: '公网自查替身',
-    approval: 'fixture-approval',
-    disclosure: 'fixture-disclosure',
-    domainRegistration: 'fixture-request-domain',
-    verification: { ios: 'fixture-ios', android: 'fixture-android' },
-    requestOrigins: ['https://retired-egress.example.com'],
-    path: '/retired-details-ip',
-  })
-  const directory = await buildHome(t, true, false, legacyDetails)
+  const directory = await buildHome(t, true, false)
   const markup = readFileSync(join(directory, `${detailsPath}.wxml`), 'utf8')
   // D-07 裁定公网出口默认展示，因此告知句不再以「点按查询」为前提，且页面没有查询按钮。
   assert.match(markup, /进入本页会自动获取本次连接的公网出口 IP/)

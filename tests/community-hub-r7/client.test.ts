@@ -28,7 +28,6 @@ function fixture(initial: CommunitySession = { kind: 'member', generation: 1, us
   let session = initial
   let now = time
   let generation = initial.generation
-  const controls = { read: true, write: true }
   const listeners = new Set<() => void>()
   // 端口收到的是宿主形状（HubHttpRequest）；保留原始形状才能断言未裁剪的请求体。
   const requests: Array<HubHttpRequest & { capturedSession: CommunitySession }> = []
@@ -71,8 +70,8 @@ function fixture(initial: CommunitySession = { kind: 'member', generation: 1, us
       }
     },
   }
-  const options = { origin, app: 'precision-speed', environment: 'test', session: port, capabilities: () => controls, now: () => now }
-  return { client: createHubR7Community(options), options, controls, requests, queue, change, setNow: (value: number) => { now = value }, cancels: () => cancels, invalidations: () => invalidations }
+  const options = { origin, app: 'precision-speed', environment: 'test', session: port, now: () => now }
+  return { client: createHubR7Community(options), options, requests, queue, change, setNow: (value: number) => { now = value }, cancels: () => cancels, invalidations: () => invalidations }
 }
 
 function success<T>(result: { ok: true, value: T } | { ok: false, error: { code: string } }): T {
@@ -240,20 +239,15 @@ test('话题按页面顺序透传；图片与测速记录原样发出，Hub 未�
   assert.deepEqual(requests.at(-1)!.body?.scoreReport, { v: 1, roundId: 'round-1', nodeId: 'n1', methodId: 'm1', finishedAtMs: time, downloadBps: 100, uploadBps: 20, latencyMs: 12, networkType: 'wifi' })
 })
 
-test('超时后仍是原确认：停写只读、空草稿无归因、不能换新键或主体，原样 200 收敛', async () => {
+test('超时后仍是原确认：空草稿无归因、不能换新键或主体，原样 200 收敛', async () => {
   const f = fixture()
-  const { client, queue, controls, requests } = f
+  const { client, queue, requests } = f
   const input = { ...caption, body: String(caption.body) }
   const meta = action('one')
   const first = success(client.prepareFirstPost(input, meta))
   input.body = 'changed'; meta.key = 'changed'; meta.startedAtMs += 1
   queue.push(new Error('lost reply'))
   assert.equal((await client.confirm(first).result).attribution, 'unknown')
-  controls.write = false
-  queue.push(response(200, { post: null }))
-  assert.equal(success(await client.inspectOriginal(first).result).draft?.ok, true)
-  assert.equal((await client.confirm(first).result).attribution, 'not-sent')
-  controls.write = true
   failed(client.prepareFirstPost(caption, action('other')), 'CONFLICT')
   f.change('member', bob)
   assert.equal((await client.confirm(first).result).attribution, 'not-sent')
@@ -342,21 +336,18 @@ test('会话变化和显式取消会中断任务；前一代授权、回包和�
   assert.equal(requests.length, 3)
 })
 
-test('401 仅清当前会话；缺配置、读能力、权威或会话确认闭锁，不再发游客请求', async () => {
+test('401 仅清当前会话；缺配置、权威或会话确认闭锁，不再发游客请求', async () => {
   const f = fixture()
   const { client, queue, requests } = f
   queue.push(fault(401, 'unauthorized', null, { 'WWW-Authenticate': 'Bearer' }))
   failed(await client.list().result, 'AUTH_REQUIRED')
   failed(await client.list().result, 'UNAVAILABLE')
   assert.equal(f.invalidations(), 1)
-  for (const options of [{ ...f.options, origin: '' }, { ...f.options, environment: 'other' }, { ...f.options, app: 'other' }, { origin, app: 'precision-speed', environment: 'test', capabilities: () => ({ read: true, write: true }) }]) {
+  for (const options of [{ ...f.options, origin: '' }, { ...f.options, environment: 'other' }, { ...f.options, app: 'other' }, { origin, app: 'precision-speed', environment: 'test' }]) {
     const foreign = createHubR7Community(options)
     failed(await foreign.list().result, 'UNAVAILABLE')
     failed(foreign.prepareFirstPost(caption, action('x')), 'UNAVAILABLE')
   }
-  f.change('guest')
-  f.controls.read = false
-  failed(await client.list().result, 'UNAVAILABLE')
   assert.equal(requests.length, 1)
 })
 
