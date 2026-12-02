@@ -1,10 +1,6 @@
 import type { CommunityDataByOperation, CommunityInputByOperation, CommunityMutationOperation } from '../../../shared/cloud/community.ts'
-import type { CloudFailureV1, CloudMutationV1, CloudRequestV1 } from '../../../shared/cloud/index.ts'
-import type { createWechatCloud } from '../../platform/wechat/cloud.ts'
-import type { createIdentityClient, EnsureSessionResult, IdentityAction, IdentityPrompt } from '../identity/index.ts'
-import { WechatCloudError } from '../../platform/wechat/cloud.ts'
-import { serviceUnavailable } from '../service-availability/copy.ts'
-import { hasFields, isInteger, isReply, isText, isTimestamp } from './index.ts'
+import type { CloudFailureV1, CloudMutationV1 } from '../../../shared/cloud/index.ts'
+import type { EnsureSessionResult, IdentityPrompt } from '../identity/contracts.ts'
 
 type Operation = CommunityMutationOperation
 type TextSubmission = CommunityInputByOperation['community.submitPost']
@@ -15,7 +11,6 @@ type WriteData = Omit<CommunityDataByOperation, 'community.submitPost'> & {
   'community.submitPost': TextSubmissionReceipt | (Omit<TextSubmissionReceipt, 'state' | 'publishedAtMs'> & { state: 'pending' })
 }
 type Data<Op extends Operation> = WriteData[Op]
-type Identity = ReturnType<typeof createIdentityClient>
 type WriteFailure = CloudFailureV1['error']
 
 export type CommunityWriteOperation = Operation
@@ -35,34 +30,6 @@ export type Outcome<Op extends Operation>
   = | { status: 'saved', data: Data<Op> }
     | { status: 'failed', message: string, error?: WriteFailure }
     | { status: 'confirm-again' | 'cancelled' | 'ignored' }
-
-const actions = {
-  'community.submitPost': 'publish-post',
-  'community.createReply': 'reply',
-  'community.deletePost': 'delete-community-content',
-  'community.deleteReply': 'delete-community-content',
-} as const satisfies Record<Operation, IdentityAction>
-
-function isRemoved(value: unknown): value is { removed: true } {
-  return hasFields(value, ['removed']) && value.removed === true
-}
-
-function isPostReceipt(value: unknown, input: PostSubmissionInput): value is Data<'community.submitPost'> {
-  return hasFields(value, ['postId', 'revision', 'state', 'submittedAtMs'], ['publishedAtMs'])
-    && isText(value.postId) && isInteger(value.revision) && value.revision > 0 && isTimestamp(value.submittedAtMs)
-    && (input.imageIds.length
-      ? value.state === 'pending' && !('publishedAtMs' in value)
-      : value.state === 'published' && isTimestamp(value.publishedAtMs) && value.publishedAtMs >= value.submittedAtMs)
-}
-
-const validators: { [Op in Operation]: (value: unknown, input: WriteInputs[Op]) => value is Data<Op> } = {
-  'community.submitPost': isPostReceipt,
-  'community.createReply': (value): value is Data<'community.createReply'> =>
-    hasFields(value, ['reply', 'replyCount']) && isReply(value.reply) && value.reply.mine === true
-    && isInteger(value.replyCount) && value.replyCount > 0,
-  'community.deletePost': isRemoved,
-  'community.deleteReply': isRemoved,
-}
 
 const idPrefix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 let sequence = 0
@@ -142,173 +109,18 @@ export interface ConfirmationState {
   prompt: IdentityPrompt | null
 }
 
-export type CommunityConfirmationFactory = ReturnType<typeof createCommunityWriter>
-export type CommunityConfirmation = ReturnType<CommunityConfirmationFactory>
-
-export function createCommunityWriter(
-  identity: Identity,
-  call: ReturnType<typeof createWechatCloud>['call'],
-  now = Date.now,
-  newId = newCommunityId,
-) {
-  let active: object | undefined
-
-  return function createConfirmation(onChange: (state: ConfirmationState) => void) {
-    let current: object | undefined
-    let prompt: IdentityPrompt | null = null
-    let disposed = false
-    let checkingIdentity = false
-
-    function cancelLogin() {
-      if (prompt && current && active === current) {
-        identity.cancelLogin()
-      }
-    }
-
-    const unsubscribe = identity.subscribe((snapshot) => {
-      if (checkingIdentity && active === current && current) {
-        prompt = snapshot.prompt
-        if (disposed) {
-          cancelLogin()
-        }
-        else {
-          onChange({ busy: true, prompt })
-        }
-      }
-    })
-
-    async function confirm<Op extends Operation>(
-      source: WriteCommand<Op> | WritePreparation<Op>,
-      authorize?: (sessionToken: string) => string | undefined,
-    ): Promise<Outcome<Op>> {
-      if (disposed || current) {
-        return { status: 'ignored' }
-      }
-      if (active || identity.getSnapshot().prompt) {
-        return { status: 'failed', message: '另一项操作正在确认，请稍后重试。' }
-      }
-
-      const turn = {}
-      current = active = turn
-      const relevant = () => current === turn && !disposed
-      checkingIdentity = true
-      onChange({ busy: true, prompt: null })
-
-      try {
-        const access = await identity.ensureSession(actions[source.op])
-        checkingIdentity = false
-        if (!relevant()) {
-          return { status: 'ignored' }
-        }
-        if (access.status === 'busy') {
-          return { status: 'failed', message: '另一项操作正在确认，请稍后重试。' }
-        }
-        if (access.status === 'failed') {
-          return { status: 'failed', message: '暂时无法核验登录状态，请稍后重试。' }
-        }
-        if (access.status !== 'ready') {
-          return { status: access.status }
-        }
-
-        const { sessionToken } = access.credential
-        if ('prepare' in source && (identity.currentSession().status !== 'valid' || identity.currentCredential()?.sessionToken !== sessionToken)) {
-          return { status: 'failed', message: '登录已失效。请再次确认并重新登录。' }
-        }
-        const command = 'prepare' in source ? await source.prepare(access) : source
-        if (!relevant()) {
-          return { status: 'ignored' }
-        }
-        if ('message' in command) {
-          return command.message ? { status: 'failed', message: command.message } : { status: 'cancelled' }
-        }
-        const session = identity.currentSession()
-        if (session.status !== 'valid' || identity.currentCredential()?.sessionToken !== sessionToken) {
-          return { status: 'failed', message: '登录已失效。请再次确认并重新登录。' }
-        }
-        const denied = authorize?.(sessionToken)
-        if (denied) {
-          return { status: 'failed', message: denied }
-        }
-        const { nickname } = session.identity
-        if (command.attempt && command.attempt.nickname !== nickname) {
-          return { status: 'failed', message: '请使用最初提交此操作的微信账号继续确认。' }
-        }
-
-        const attempt = command.attempt ??= {
-          mutation: { requestId: newId(), startedAtMs: now() },
-          nickname,
-          uncertain: false,
-        }
-        const wasUncertain = attempt.uncertain
-        attempt.uncertain = true
-        const request = { v: 1, op: command.op, input: command.input, sessionToken, mutation: attempt.mutation } satisfies CloudRequestV1<Op, WriteInputs[Op]>
-
-        try {
-          const response = await call<Data<Op>>(request, (value): value is Data<Op> => validators[command.op](value, command.input))
-          const credentialChanged = identity.currentCredential()?.sessionToken !== sessionToken
-          if (!response.ok && response.error.code === 'AUTH_REQUIRED') {
-            attempt.uncertain = wasUncertain
-            identity.invalidateSession(sessionToken)
-          }
-          if (!relevant()) {
-            return { status: 'ignored' }
-          }
-          if (credentialChanged) {
-            return { status: 'failed', message: '本次操作的登录已失效。请重新登录后确认结果。' }
-          }
-          if (!response.ok) {
-            const { error } = response
-            if (error.code !== 'UNAVAILABLE' && error.code !== 'RATE_LIMITED' && error.code !== 'AUTH_REQUIRED') {
-              attempt.uncertain = error.code === 'REQUEST_EXPIRED' && wasUncertain
-            }
-            return { status: 'failed', error, message: describeWriteError(error, command.op) }
-          }
-          attempt.uncertain = false
-          return { status: 'saved', data: response.data }
-        }
-        catch (error) {
-          if (!relevant()) {
-            return { status: 'ignored' }
-          }
-          if (error instanceof WechatCloudError && error.reason === 'not-configured') {
-            attempt.uncertain = wasUncertain
-            return { status: 'failed', message: serviceUnavailable('社区') }
-          }
-          return { status: 'failed', message: '暂时无法确认提交结果。请原样重试，避免重复提交。' }
-        }
-      }
-      finally {
-        if (active === turn) {
-          active = undefined
-        }
-        if (relevant()) {
-          current = undefined
-          prompt = null
-          onChange({ busy: false, prompt })
-        }
-        if (disposed) {
-          unsubscribe()
-        }
-      }
-    }
-
-    function login() {
-      if (prompt && current && active === current) {
-        void identity.login()
-      }
-    }
-
-    function dispose() {
-      disposed = true
-      cancelLogin()
-      if (!checkingIdentity) {
-        if (active === current) {
-          active = undefined
-        }
-        unsubscribe()
-      }
-    }
-
-    return { confirm, login, cancelLogin, dispose }
-  }
+/**
+ * 写操作的确认句柄。页面只经它提交意图：`confirm` 返回业务结果，
+ * `login`/`cancelLogin` 只驱动登录提示，`dispose` 释放订阅并忽略迟到回包。
+ */
+export interface CommunityConfirmation {
+  readonly confirm: <Op extends Operation>(
+    source: WriteCommand<Op> | WritePreparation<Op>,
+    authorize?: (sessionToken: string) => string | undefined,
+  ) => Promise<Outcome<Op>>
+  readonly login: () => void
+  readonly cancelLogin: () => void
+  readonly dispose: () => void
 }
+
+export type CommunityConfirmationFactory = (onChange: (state: ConfirmationState) => void) => CommunityConfirmation

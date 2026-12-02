@@ -5,8 +5,8 @@ import type { CommunityBoundDraftImage, CommunityMediaDraft } from '../community
 import type { TextPostDraft } from '../community/text-draft.ts'
 import type { CommunityConfirmationFactory, PostSubmissionInput } from '../community/write.ts'
 import type { IdentitySurface } from '../identity/contracts.ts'
-import type { createCommunityAuthorClient } from './client.ts'
 import type { DraftScoreAttachment } from './score-attachment.ts'
+import type { CommunityAuthorSource } from './sources.ts'
 import { validateTopicName } from '../../../shared/community/topic-name.ts'
 import { toTopicSubmissions } from '../community-hashtags/draft-topics.ts'
 import { validatePostDraft } from '../community/text-draft.ts'
@@ -85,8 +85,7 @@ export function createAuthorDraft(draftId = newCommunityId(), createImages?: Cre
 }
 
 export function authorAccount(identity: Identity): string | undefined {
-  // 草稿归属需要稳定主体：Hub 用 UUID，昵称会变，不能作为长期归属依据。
-  // 旧云没有独立主体标识，只能沿用昵称。
+  // 草稿归属需要稳定主体：Hub 用 UUID。昵称会变，只在没有主体标识时兜底。
   const account = identity.currentAccount?.()
   if (account) {
     return account
@@ -149,6 +148,12 @@ export function createAuthorDrafts() {
     },
   }
 }
+
+/**
+ * 页面共享的草稿单例。草稿只存在本机内存：换页或重启后由作者详情重新核对，
+ * 不落存储，因此不需要后端参与装配。
+ */
+export const authorDrafts = createAuthorDrafts()
 
 export function canContinueAuthorPost(detail: AuthorPostDetail, saved?: AuthorDraft): detail is RevisionDetail {
   return isReviewFailure(detail) && (!!detail.revisionDraft || !!saved)
@@ -301,7 +306,7 @@ export function createAuthorDraftSubmission({
   now = Date.now,
 }: {
   identity: Identity
-  author: Pick<ReturnType<typeof createCommunityAuthorClient>, 'draftStatus' | 'myPost'>
+  author: Pick<CommunityAuthorSource, 'draftStatus' | 'myPost'>
   confirmation: Pick<Confirmation, 'confirm'>
   retain: (draft: AuthorDraft) => void
   now?: () => number

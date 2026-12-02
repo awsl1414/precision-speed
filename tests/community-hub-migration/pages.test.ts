@@ -91,21 +91,24 @@ function sourcesFor(built: ReturnType<typeof assembly>) {
   })
 }
 
-// 这份断言是迁移的对照基准：旧 cloudRuntime 路径没有 Hub 身份投影，
-// 同一“读取昵称与维护能力”的迁移断言在旧路径下不成立；Hub 路径必须通过。
+// 身份来自 Hub 投影时才有 `context()`；闭锁身份没有它，据此区分是否已装配 Hub。
 function hubContext(identity: unknown): unknown {
   return typeof identity === 'object' && identity !== null && 'context' in identity
     ? (identity as { context: () => unknown }).context()
     : undefined
 }
 
-test('门控关闭时来源层回退旧 cloudRuntime，不装配 Hub', () => {
-  const legacy = createCommunitySources(undefined)
-  assert.equal(legacy.hub, false)
-  // 旧路径的身份没有稳定主体；页面据此继续用旧闭锁，而不是误判已迁移。
-  assert.equal(legacy.identity.currentAccount?.(), undefined)
-  // 旧路径没有 Hub 上下文投影：迁移断言在此路径下不可成立。
-  assert.equal(hubContext(legacy.identity), undefined)
+test('门控关闭时来源层闭锁：零请求、不装配 Hub，也不回落到第二条后端', async () => {
+  const closed = createCommunitySources(undefined)
+  assert.equal(closed.identity.currentAccount?.(), undefined)
+  assert.equal(hubContext(closed.identity), undefined)
+  assert.equal(closed.identity.getSnapshot().session.status, 'guest')
+  await assert.rejects(closed.reads.list(), error => error instanceof Error && error.message === 'UNAVAILABLE')
+  await assert.rejects(closed.author.mine({ limit: 20 }, 'hub:0:anonymous'), error => error instanceof Error && error.message === 'UNAVAILABLE')
+  const confirmation = closed.confirmations(() => {})
+  const outcome = await confirmation.confirm({ op: 'community.createReply' as const, input: { postId: 'p1', body: '回复' } })
+  assert.equal(outcome.status, 'failed')
+  confirmation.dispose()
 })
 
 test('Hub 身份如实投影昵称与维护能力，且不伪造 canModerate', async () => {
@@ -128,11 +131,12 @@ test('Hub 身份如实投影昵称与维护能力，且不伪造 canModerate', a
   }
 })
 
-test('无会话时成员读取返回不可用，且不回落到旧云请求', async () => {
+test('无会话时成员读取返回不可用，且不发起任何请求', async () => {
   const fake = fakeRequest()
   const built = assembly(fake)
   const sources = sourcesFor(built)
-  assert.equal(sources.hub, true)
+  // Hub 装配后身份带稳定主体标识；闭锁身份没有 `currentAccount`。
+  assert.equal(typeof sources.identity.currentAccount, 'function')
   const pending = sources.author.mine({ limit: 20 }, 'hub:0:anonymous')
   const rejection = assert.rejects(pending, error => error instanceof Error && error.message === 'UNAVAILABLE')
   await settle()
@@ -312,11 +316,11 @@ test('R7 客户端在门控装配中与 B6 共享唯一成员令牌', async () =
   assert.equal(post.imageCount, 0)
 })
 
-test('同一公开读在旧云路径下失败、Hub 新路径下通过', async () => {
+test('同一公开读在闭锁来源下失败、Hub 装配后通过', async () => {
   const fake = fakeRequest()
   const built = assembly(fake)
-  const legacy = createCommunitySources(undefined)
-  await assert.rejects(legacy.reads.list(), /微信云服务暂不可用/)
+  const closed = createCommunitySources(undefined)
+  await assert.rejects(closed.reads.list(), /UNAVAILABLE/)
 
   const hub = sourcesFor(built)
   assert.equal(built.session.confirmGuest(built.session.community!.current()), true)

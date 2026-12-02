@@ -3,7 +3,8 @@ import { createHubCommunityIdentity } from '../../features/identity/hub-identity
 import { hubTrustedEnabled } from './hub-env.ts'
 import { createHubTrustedAssembly } from './hub-trusted.ts'
 
-// 唯一受信装配入口。门控关闭时为 undefined，页面据此保持原闭锁行为：远端不可用、零请求、零登录。
+// 唯一受信装配入口，也是社区与举报的唯一后端出口。门控关闭时为 undefined，
+// 消费层据此返回闭锁端口：远端不可用、零请求、零登录，不存在第二条后端路径。
 // 门控打开而配置不合格时，`createHubTrustedAssembly` 直接抛错，构建不会带错启动。
 // 宿主测试直接以纯 Node 加载本模块，没有 `import.meta.env`，因此先探测再读其余配置。
 const assembly = typeof import.meta.env === 'undefined'
@@ -28,9 +29,9 @@ export const hubSession = assembly?.session
 export const hubTrustedReportingSources = assembly?.reporting
 
 /**
- * 社区文字、作者与举报的 Hub 消费层。身份投影、R7 客户端与举报端口共用
+ * 社区文字、作者与配图的 Hub 消费层。身份投影、R7 客户端与配图出口共用
  * 一个受信装配和同一个身份实例：页面切换上下文时只有一份会话提示。
- * 关闭时为 undefined，页面据此保留原 cloudRuntime 行为，不会出现半迁移。
+ * 门控关闭时为 undefined，`communityAuthor/sources.ts` 据此给出闭锁端口。
  */
 // 先建唯一身份实例再派生两个来源，避免举报页与社区页各自维护一份登录提示。
 const communityIdentity = assembly ? createHubCommunityIdentity(assembly.community) : undefined
@@ -47,6 +48,7 @@ export const hubCommunityRuntime = assembly && communityIdentity
 
 /**
  * 举报与维护的 Hub 消费层：页面用同一身份实例取得会话句柄，真实 Bearer 只在 B6 内核。
+ * 门控关闭时为 undefined，`moderation/sources.ts` 据此给出闭锁端口与空的动作键。
  */
 export const hubModerationRuntime = assembly && communityIdentity
   ? {

@@ -1,4 +1,4 @@
-import type { createIdentityClient } from '../identity/index.ts'
+import type { IdentitySurface } from '../identity/contracts.ts'
 import { ModerationError } from './client.ts'
 import { describeModerationError } from './presentation.ts'
 
@@ -6,7 +6,7 @@ export type ModerationAccessState
   = | { phase: 'checking' | 'login' | 'ready' | 'forbidden' }
     | { phase: 'error', message: string }
 
-type Identity = Pick<ReturnType<typeof createIdentityClient>, 'ensureSession' | 'invalidateSession' | 'getSnapshot' | 'cancelLogin'>
+type Identity = Pick<IdentitySurface, 'ensureSession' | 'invalidateSession' | 'getSnapshot' | 'cancelLogin'>
 
 export function createModerationAccess(identity: Identity, publish: (state: ModerationAccessState) => void) {
   let disposed = false

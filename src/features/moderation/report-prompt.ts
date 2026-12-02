@@ -1,6 +1,6 @@
 import type { CloudMutationV1 } from '../../../shared/cloud/index.ts'
 import type { ReportReason, ReportTarget } from '../../../shared/cloud/moderation.ts'
-import type { createIdentityClient } from '../identity/index.ts'
+import type { IdentitySurface } from '../identity/contracts.ts'
 import type { ModerationClient } from './client.ts'
 import { ModerationError } from './client.ts'
 import { describeModerationError } from './presentation.ts'
@@ -22,7 +22,7 @@ export interface ReportPromptState {
 }
 
 interface ReportPromptDependencies {
-  identity: Pick<ReturnType<typeof createIdentityClient>, 'ensureSession' | 'invalidateSession'>
+  identity: Pick<IdentitySurface, 'ensureSession' | 'invalidateSession'>
   submit: ModerationClient['submit']
   /** 返回 undefined 表示宿主安全随机源暂不可用，这次提交必须如实拒绝。 */
   newMutation: () => CloudMutationV1 | undefined

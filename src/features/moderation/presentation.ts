@@ -1,6 +1,4 @@
 import type { ReportItem, ReportReason } from '../../../shared/cloud/moderation.ts'
-import { WechatCloudError } from '../../platform/wechat/cloud.ts'
-import { serviceUnavailable } from '../service-availability/copy.ts'
 import { ModerationError } from './client.ts'
 
 export const reportReasons = [
@@ -22,9 +20,6 @@ export function reportStatusLabel(item: ReportItem) {
 }
 
 export function describeModerationError(error: unknown, fallback: string): string {
-  if (error instanceof WechatCloudError && error.reason === 'not-configured') {
-    return serviceUnavailable('举报')
-  }
   if (error instanceof ModerationError) {
     if (error.code === 'RATE_LIMITED') {
       return '操作过于频繁，请稍后重试。'

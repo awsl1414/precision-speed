@@ -7,10 +7,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createBusinessHandler } from '../../server/adapters/cloudbase/business/index.ts'
 import { MediaError } from '../../server/modules/community-media/index.ts'
-import { CommunityError } from '../../server/modules/community/index.ts'
 import { createIdentityService } from '../../server/modules/identity/index.ts'
 import { createMemoryIdentityStore } from '../../server/modules/identity/memory.ts'
-import { createWechatCloud } from '../../src/platform/wechat/cloud.ts'
 import { dayMs, initialTime, fixture as memoryCommunity } from '../community-text/fixture.ts'
 
 const appId = 'test-app'
@@ -355,75 +353,4 @@ test('媒体端口响应仅投影契约字段并脱敏意外错误', async () =>
     images: [{ imageId: 'image', url: 'https://media.example.test/v1/community/image/image/full' }],
   })
   await failure(handler({ ...grant, mutation: write.mutation }), badRequest('mutation', 'unexpected_mutation'))
-})
-
-test('只返回已定义的审核和存储问题，通过客户端 typed call 保留 retryable', async () => {
-  let bodyResult: 'pass' | 'rejected' | 'throw' = 'throw'
-  const { handler, mutation, failNextReceipt, snapshot } = fixture({
-    async reviewText(actor, { kind }) {
-      assert.deepEqual(Object.keys(actor).sort(), ['nickname', 'userId'])
-      if (kind === 'postTitle') {
-        return 'pass'
-      }
-      if (bodyResult === 'throw') {
-        throw Object.assign(new Error('SDK secret token'), { code: 'AUTH_REQUIRED', issues: [{ field: 'OPENID', reason: 'secret' }] })
-      }
-      return bodyResult
-    },
-    wrapPort: port => ({
-      ...port,
-      async list() {
-        throw Object.assign(new Error('secret database query'), { code: 'NOT_FOUND', retryable: false })
-      },
-      async post() {
-        throw new CommunityError('BAD_REQUEST', [
-          { field: 'postId', reason: 'invalid' },
-          { field: 'postId', reason: 'secret connection string' },
-          { field: 'private-query-token', reason: 'invalid' },
-        ])
-      },
-    }),
-  })
-  const client = createWechatCloud({ enabled: true, env: environmentId }, {
-    cloud: {
-      init: options => assert.deepEqual(options, { env: environmentId }),
-      async callFunction({ name, config, data }) {
-        assert.equal(name, 'precision_business')
-        assert.deepEqual(config, { env: environmentId })
-        return { result: await handler({ ...data, 'fixture-unrecognized-key': 'fixture-metadata' }) }
-      },
-    },
-  })
-  const { sessionToken } = await data(client.request(open))
-  const submit = { v: 1, op: 'community.submitPost', input: draft, sessionToken, mutation: mutation('retry-review') } satisfies CommunityRequestV1<'community.submitPost'>
-  function isPublishedSubmission(value: unknown): value is { postId: string, state: 'published' } {
-    return typeof value === 'object' && value !== null && 'postId' in value && typeof value.postId === 'string'
-      && 'state' in value && value.state === 'published'
-  }
-  const reviewUnavailable: CloudFailureV1['error'] = { code: 'REVIEW_UNAVAILABLE', retryable: true, issues: [{ field: 'body', reason: 'unavailable' }] }
-  await failure(client.call(submit, isPublishedSubmission), reviewUnavailable)
-  bodyResult = 'pass'
-  await failure(client.call(submit, isPublishedSubmission), reviewUnavailable)
-  const previous = [...snapshot().posts.values()][0]
-  assert.ok(previous)
-  const resubmit = { ...submit, input: { ...draft, postId: previous.postId, expectedRevision: previous.revision }, mutation: mutation('resubmit') } satisfies CommunityRequestV1<'community.submitPost'>
-  assert.deepEqual(await data(client.call(resubmit, isPublishedSubmission)), {
-    postId: previous.postId,
-    revision: 2,
-    state: 'published',
-    submittedAtMs: initialTime,
-    publishedAtMs: initialTime,
-  })
-
-  bodyResult = 'rejected'
-  await failure(handler({ ...submit, input: { ...draft, draftId: 'rejected' }, mutation: mutation('reject') }), {
-    code: 'CONTENT_REJECTED',
-    retryable: false,
-    issues: [{ field: 'body', reason: 'rejected' }],
-  })
-  bodyResult = 'pass'
-  failNextReceipt()
-  await failure(handler({ ...submit, input: { ...draft, draftId: 'storage' }, mutation: mutation('storage') }), unavailable)
-  await failure(handler(list), unavailable)
-  await failure(handler({ ...list, op: 'community.post', input: { postId: 'bad' } }), badRequest('postId', 'invalid'))
 })

@@ -118,7 +118,6 @@ test('门控开启时举报走 Hub：成员会话发 POST /reports，请求体�
   const fake = fakeRequest()
   const built = assembly(fake)
   const sources = reportsSources(built)
-  assert.equal(sources.hub, true)
 
   await signIn(fake, built)
   await answerContext(fake)

@@ -1,16 +1,8 @@
-import type { CloudFailureV1, IdentityOperation, IdentityRequestV1, IdentityResponseV1, IdentitySessionData } from '../../../shared/cloud/index.ts'
+import type { CloudFailureV1, IdentitySessionData } from '../../../shared/cloud/index.ts'
 
 export interface IdentityCredential {
   readonly sessionToken: string
   readonly expiresAtMs: number
-}
-
-export interface IdentityPort {
-  request: <Operation extends IdentityOperation>(
-    request: IdentityRequestV1<Operation> & { op: Operation },
-  ) => Promise<IdentityResponseV1<Operation>>
-  readCredential: () => IdentityCredential | null
-  writeCredential: (credential: IdentityCredential | null) => void
 }
 
 export type IdentityAction
@@ -49,9 +41,9 @@ export type EnsureSessionResult
     | { status: 'failed', error: IdentityFailure }
 
 /**
- * 页面与社区模块消费的身份面。旧云 `createIdentityClient` 与 Hub 身份投影都必须
- * 满足这里的方法，页面才能不感知底层是 CloudBase 还是 Hub 会话。
- * `currentAccount` 是可选的主体标识：Hub 用 UUID，旧云没有稳定主体，只能回退昵称。
+ * 页面与社区模块消费的身份面。Hub 身份投影（`hub-identity.ts`）与未装配 Hub 时的
+ * 闭锁身份（`closed.ts`）都实现它，页面因此不感知会话来自哪一层。
+ * `currentAccount` 是可选的主体标识：Hub 用 UUID；闭锁身份没有主体，返回 undefined。
  */
 export interface IdentitySurface {
   readonly ensureSession: (action: IdentityAction) => Promise<EnsureSessionResult>

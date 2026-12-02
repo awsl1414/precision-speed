@@ -5,7 +5,7 @@ import ActionOverlay from '../../components/ActionOverlay.vue'
 import { bindCommunityOwnership } from '../community/ownership'
 import { communityCommand } from '../community/write'
 import { canDeleteUnpublished } from './contracts'
-import { authorDrafts } from './runtime'
+import { authorDrafts } from './draft'
 import { communitySources } from './sources'
 
 const props = defineProps<{

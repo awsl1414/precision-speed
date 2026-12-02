@@ -4,10 +4,10 @@
 
 ## 接线现状
 
-- `platform/wechat/hub-runtime.ts` 是唯一受信装配入口：`VITE_PRECISION_SPEED_HUB_TRUSTED` 与配置都合格时才产出实例，否则 `hubCommunityRuntime` 为 `undefined`，页面据此保留原 `cloudRuntime` 行为，不存在半迁移。
+- `platform/wechat/hub-runtime.ts` 是唯一受信装配入口，也是唯一后端出口：`VITE_PRECISION_SPEED_HUB_TRUSTED` 与配置都合格时才产出实例，否则 `hubCommunityRuntime` 为 `undefined`，来源层据此给出闭锁端口，不存在第二条后端路径。
 - 页面经 `features/community-author/sources.ts` 的 `communitySources` 取读、写、作者投影和登录，不直接接触本消费层或会话内核。
 - 举报与维护由 [`features/moderation/sources.ts`](../moderation/sources.ts) 的独立 Hub 端口消费；话题读取由 [`features/community-hashtags/public-runtime.ts`](../community-hashtags/public-runtime.ts) 绑定。二者与 R7 共用同一会话与身份实例。
-- 媒体（上传与读图）和测速附件仍未迁 Hub，仍走旧云；带图或带附件的提交会被 Hub 以未实现能力拒绝。
+- 媒体（上传与读图）走 Hub 社区配图路由（`/me/drafts/*/image-reservations` 与 `/images/*`）；随帖测速附件 Hub 尚未交付，带附件的提交会被 Hub 以未实现能力拒绝。
 - 本仓尚无用真实 Hub 的联调证据；合成装配证据在 `tests/community-hub-r7/`、`tests/moderation/` 和 `tests/hub-session/`。
 
 ## 真实装配交给共享宿主工位

@@ -18,10 +18,10 @@
 
 ## Hub R7 模式（T7）
 
-`communitySources`（`sources.ts`）在 `VITE_PRECISION_SPEED_HUB_TRUSTED` 经 `platform/wechat/hub-trusted.ts` 装配成功时改用 Hub R7 读取、写入与作者投影，否则原样回退 `cloudRuntime`；不存在“请求失败再换后端”的分支，页面只看 `communitySources.hub`，不自行推断后端。Hub 模式的身份来自 B6 会话与 `community/me/context`：昵称如实投影，维护能力当前恒为 `false`，页面不得自行推断。
+`communitySources`（`sources.ts`）只接 Hub：`VITE_PRECISION_SPEED_HUB_TRUSTED` 经 `platform/wechat/hub-trusted.ts` 装配成功时用 R7 读取、写入与作者投影；未装配时给出闭锁端口（读取以 `UNAVAILABLE` 失败、写入被拒）。不存在第二后端，也没有「请求失败再换后端」的分支，页面只看这里给出的结论，不自行推断后端。身份来自 B6 会话与 `community/me/context`：昵称如实投影，维护能力按 Hub 角色表投影，页面不得自行推断。
 
 R7 首发只覆盖文字与作者 12 个 method/path，页面入口是 `pages/community/{index,detail,compose,mine}.vue`。其余能力的当前归属：
 
 - 举报与维护走独立的 Hub 端口 `features/moderation/sources.ts`（`hubModerationRuntime`），与社区读写共用同一身份实例。
 - 话题读取由 `features/community-hashtags/public-runtime.ts` 的 `bindCommunityTopics` 绑定，只由受信组合层调用；草稿里的话题按同一形状投给当前后端。
-- 媒体（图片上传与读图）和测速附件仍未迁 Hub，相关组件仍直接使用 `cloudRuntime`。Hub 未交付这些能力时，带图或带附件的提交会被 Hub 以未实现拒绝；附件在提交前即由装配层给出说明（`communitySources.scoreAttachmentNotice`），不剥离用户已选的图片或附件后再发。
+- 配图走 `community-media` 的 Hub 出口（`hubCommunityRuntime.media`）。随帖测速附件 Hub 尚未交付，带附件的提交会被 Hub 以未实现拒绝；附件在提交前即由装配层给出说明（`communitySources.scoreAttachmentNotice`），不剥离用户已选的图片或附件后再发。
