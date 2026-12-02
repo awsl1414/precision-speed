@@ -13,7 +13,7 @@ import { buildTestArtifact } from 'weapp-vite/test'
 import { withoutPrecisionEnv } from '../support/clean-env.ts'
 
 const paths = {
-  page: 'pages/community/topic',
+  page: 'community/pages/topic',
   picker: 'features/community-hashtags/ComposeTopicPicker',
   card: 'features/community-hashtags/HubTopicPostCard',
   tags: 'features/community-hashtags/CommunityTopicTags',
@@ -251,7 +251,7 @@ test('实际 SFC 接同仓合成端口：分页、零帖、404、503、匿名及
   f.controls.permitPrefill()
   topicView.tap('发帖')
   await tick()
-  assert.deepEqual(f.navigation, ['/pages/community/compose?topicId=tag-a'])
+  assert.deepEqual(f.navigation, ['/community/pages/compose?topicId=tag-a'])
   const prefill = f.controls.resolveTopicComposePrefill({ topicId: 'tag-a', name: '伪造名字' })
   assert.match(f.calls[7].request.url, /topics\/tag-a\/posts\?limit=1$/)
   f.calls[7].reply(zero)

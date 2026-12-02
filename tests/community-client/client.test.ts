@@ -101,7 +101,7 @@ test('公开列表兼容旧帖和有序摘要，详情末项也能打开聚合�
   const { call } = createWechatCloudRuntime('test', f.host)
   const client = createCommunityClient(call)
   const communityUrl = '/pages/community/index'
-  const detailUrl = '/pages/community/detail?postId=tagged'
+  const detailUrl = '/community/pages/detail?postId=tagged'
   const stack = [communityUrl]
   Object.defineProperties(globalThis, {
     wx: {
@@ -130,15 +130,15 @@ test('公开列表兼容旧帖和有序摘要，详情末项也能打开聚合�
 
   const listTopicId = list.items[0].topics[0].topicId
   await openCommunityTopic(listTopicId)
-  assert.deepEqual(stack, [communityUrl, '/pages/community/topic?topicId=latency'])
+  assert.deepEqual(stack, [communityUrl, '/community/pages/topic?topicId=latency'])
   await goBack('community')
   assert.deepEqual(stack, [communityUrl])
 
-  await openPage({ path: 'pages/community/detail', query: { postId: summary.postId } })
+  await openPage({ path: 'community/pages/detail', query: { postId: summary.postId } })
   const detail = await client.post({ postId: summary.postId }, 'local-fixture-session')
   assert.deepEqual(detail, taggedDetail)
   await openCommunityTopic(detail.topics[4].topicId)
-  assert.deepEqual(stack, [communityUrl, detailUrl, '/pages/community/topic?topicId=peak'])
+  assert.deepEqual(stack, [communityUrl, detailUrl, '/community/pages/topic?topicId=peak'])
   await goBack('community')
   assert.deepEqual(stack, [communityUrl, detailUrl])
   const detailRequest = f.calls.map(call => call.data.precisionBusinessRequest)

@@ -12,6 +12,7 @@ ensureHubTrustedRuntime()
 
 defineAppJson({
   pages: autoRoutes.pages,
+  subPackages: autoRoutes.subPackages,
   entryPagePath: tabPaths.speed,
   window: {
     navigationBarTitleText: '精准测速',

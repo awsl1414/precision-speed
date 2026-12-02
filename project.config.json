@@ -10,7 +10,7 @@
     },
     "coverView": false,
     "postcss": false,
-    "minified": false,
+    "minified": true,
     "enhance": false,
     "showShadowRootInWxmlPanel": false,
     "packNpmRelationList": [
@@ -23,7 +23,7 @@
     "compileHotReLoad": false,
     "skylineRenderEnable": false,
     "packNpmManually": true,
-    "es6": true,
+    "es6": false,
     "minifyWXML": true,
     "compileWorklet": false,
     "uglifyFileName": false,

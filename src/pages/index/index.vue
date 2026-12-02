@@ -113,7 +113,7 @@ function chooseUnit(next: SpeedUnit) {
   }
 }
 
-async function openTool(path: 'pages/network-info/index' | 'pages/history/index') {
+async function openTool(path: 'pages/network-info/index' | 'history/pages/index') {
   if (unitPickerOpen.value || navigating) {
     return
   }
@@ -200,7 +200,7 @@ async function openTool(path: 'pages/network-info/index' | 'pages/history/index'
             :class="{ 'speed-home__history--result': hasResult }"
             :disabled="unitPickerOpen"
             hover-class="speed-home__tool--pressed"
-            @tap="openTool('pages/history/index')"
+            @tap="openTool('history/pages/index')"
           >
             <image
               class="speed-home__tool-icon"

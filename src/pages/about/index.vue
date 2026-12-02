@@ -96,7 +96,7 @@ async function openModeration() {
   }
   openingModeration.value = true
   try {
-    await openPage({ path: 'pages/moderation/index' })
+    await openPage({ path: 'moderation/pages/index' })
   }
   catch {
     wx.showToast({ title: '暂时无法打开举报处理', icon: 'none' })

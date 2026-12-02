@@ -699,7 +699,7 @@ async function openResult() {
   }
   navigating.value = true
   try {
-    const path = post.state === 'published' ? 'pages/community/detail' : 'pages/community/mine'
+    const path = post.state === 'published' ? 'community/pages/detail' : 'community/pages/mine'
     await wx.redirectTo({ url: `/${path}?postId=${encodeURIComponent(post.postId)}` })
   }
   catch {
@@ -712,7 +712,7 @@ async function openResult() {
 
 async function openMine() {
   try {
-    await openPage({ path: 'pages/community/mine' })
+    await openPage({ path: 'community/pages/mine' })
   }
   catch {
     wx.showToast({ title: '暂无法打开我的发帖，请重试', icon: 'none' })

@@ -110,11 +110,11 @@ test('Web 实际编译排行页可刷新、去测速和历史，固定装配不�
           phase = 'history'
           const navigate = wx.navigateTo.bind(wx)
           wx.navigateTo = options => {
-            if (options.url === '/pages/history/index') atLegacyHistory = true
+            if (options.url === '/history/pages/index') atLegacyHistory = true
             return navigate(options)
           }
           await tap('.ranking-page .ranking-history')
-          await waitFor(() => route() === 'pages/history/index')
+          await waitFor(() => route() === 'history/pages/index')
           if (calls.length || failures.length) throw Error(JSON.stringify({ calls, failures }))
           root.dataset.rankingEvidence = 'passed'
         } catch (error) {

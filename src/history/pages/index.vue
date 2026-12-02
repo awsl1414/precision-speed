@@ -186,7 +186,7 @@ onUnload(() => {
 
 async function openRecord(id: string) {
   try {
-    await runOperation(() => openPage({ path: 'pages/history/detail', query: { id } }))
+    await runOperation(() => openPage({ path: 'history/pages/detail', query: { id } }))
   }
   catch {
     wx.showToast({ title: '暂无法打开记录，请重试', icon: 'none' })
@@ -195,7 +195,7 @@ async function openRecord(id: string) {
 
 async function openRemoteRecord(resultId: string) {
   try {
-    await runOperation(() => openPage({ path: 'pages/history/detail', query: { resultId } }))
+    await runOperation(() => openPage({ path: 'history/pages/detail', query: { resultId } }))
   }
   catch {
     wx.showToast({ title: '暂无法打开成绩，请重试', icon: 'none' })

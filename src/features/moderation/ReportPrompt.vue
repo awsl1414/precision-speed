@@ -73,7 +73,7 @@ async function confirm() {
     return
   }
   navigating.value = true
-  const opened = await openPage({ path: 'pages/moderation/result', query: { result: outcome } }).then(() => true, () => false)
+  const opened = await openPage({ path: 'moderation/pages/result', query: { result: outcome } }).then(() => true, () => false)
   navigating.value = false
   if (opened) {
     emit('close')

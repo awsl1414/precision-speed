@@ -13,7 +13,7 @@ import { buildTestArtifact } from 'weapp-vite/test'
 import { withoutPrecisionEnv } from '../support/clean-env.ts'
 
 // 编译真实历史页入口，只在测试配置里注入合成绑定；固定发行装配保持闭锁。
-const paths = { list: 'pages/history/index', detail: 'pages/history/detail' }
+const paths = { list: 'history/pages/index', detail: 'history/pages/detail' }
 const COMPLETED_AT = 1796083199000
 const NOW = 1796083200000
 const RESULT_ID = 'd0000000-0000-4000-8000-000000000003'

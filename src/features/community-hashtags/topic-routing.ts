@@ -6,9 +6,9 @@ export function topicIdFromRoute(options?: { topicId?: unknown }): string | unde
 }
 
 export function topicPageTarget(topicId: string) {
-  return { path: 'pages/community/topic', query: { topicId } } as const
+  return { path: 'community/pages/topic', query: { topicId } } as const
 }
 
 export function topicComposeTarget(topicId: string) {
-  return { path: 'pages/community/compose', query: { topicId } } as const
+  return { path: 'community/pages/compose', query: { topicId } } as const
 }

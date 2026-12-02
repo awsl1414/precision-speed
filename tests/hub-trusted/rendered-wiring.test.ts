@@ -18,7 +18,7 @@ const HUB_ENVIRONMENT = 'fixture-deploy'
 const HUB_APP_ID = '00000000-0000-4000-8000-000000000001'
 
 const rankingPath = 'pages/ranking/index'
-const historyPath = 'pages/history/index'
+const historyPath = 'history/pages/index'
 const aboutPath = 'pages/about/index'
 
 type Data = Record<string, any>

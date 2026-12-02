@@ -78,7 +78,7 @@ async function openReport(reportId: string) {
   }
   opening.value = true
   try {
-    await openPage({ path: 'pages/moderation/detail', query: { reportId } })
+    await openPage({ path: 'moderation/pages/detail', query: { reportId } })
   }
   catch {
     wx.showToast({ title: '暂无法打开举报详情，请重试', icon: 'none' })
