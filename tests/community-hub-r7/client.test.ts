@@ -42,7 +42,9 @@ function fixture(initial: CommunitySession = { kind: 'member', generation: 1, us
     listeners.forEach(listener => listener())
   }
   const port: CommunitySessionPort = {
-    appBase: base, environment: 'test', current: () => session,
+    appBase: base,
+    environment: 'test',
+    current: () => session,
     onChange: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     requestOnce: (reported, input, onTermination) => {
       assert.deepEqual(reported, session)
@@ -105,8 +107,13 @@ test('七个读取入口，游客与本人投影分离，路径按段编码', as
   assert.equal(success(await client.draftStatus(caption.draftId).result).post, null)
   assert.deepEqual(success(await client.context().result), { nickname: null, canModerate: false })
   assert.deepEqual(requests.map(r => `${r.method} ${r.url.slice(root.length)}`), [
-    'GET /posts?category=networkExperience&limit=1', 'GET /posts/p1', 'GET /posts/p%20%2F%3F%23/replies?limit=20',
-    'GET /me/posts?limit=20', 'GET /me/posts/p1', 'GET /me/drafts/d%20%2F%3F/submission', 'GET /me/context',
+    'GET /posts?category=networkExperience&limit=1',
+    'GET /posts/p1',
+    'GET /posts/p%20%2F%3F%23/replies?limit=20',
+    'GET /me/posts?limit=20',
+    'GET /me/posts/p1',
+    'GET /me/drafts/d%20%2F%3F/submission',
+    'GET /me/context',
   ])
   assert.ok(requests.slice(3).every(r => r.headers.Authorization === 'Bearer synthetic-session' && !r.body))
 })
@@ -131,8 +138,7 @@ test('空页仍翻页；游标绑定实例、读者、筛选、页长和根时�
   f.setNow(time)
   f.change('member', bob)
   failed(await client.list({ limit: 1, cursor }).result, 'CURSOR_INVALID')
-  for (const limit of [0, 51, 1.2, Number.NaN, '20', null])
-    failed(await client.list({ limit: limit as number }).result, 'BAD_REQUEST')
+  for (const limit of [0, 51, 1.2, Number.NaN, '20', null]) { failed(await client.list({ limit: limit as number }).result, 'BAD_REQUEST') }
   assert.equal(requests.length, 3)
 })
 
@@ -178,9 +184,11 @@ test('五项写操作只发送锁定形状；两种作者重提分别发保存�
   assert.equal((await client.confirm(success(client.prepareDeleteReply('r1', action('remove-reply'), 'p1'))).result).attribution, 'confirmed')
   const writes = requests.filter(r => r.method !== 'GET')
   assert.deepEqual(writes.map(r => [r.method, r.url.slice(root.length), r.headers['Idempotency-Key'], r.body]), [
-    ['POST', '/posts', 'first', caption], ['POST', '/posts/p1/submissions', 'retry', { mode: 'retryUnchanged', expectedRevision: 1 }],
+    ['POST', '/posts', 'first', caption],
+    ['POST', '/posts/p1/submissions', 'retry', { mode: 'retryUnchanged', expectedRevision: 1 }],
     ['POST', '/posts/p1/submissions', 'revise', { mode: 'revise', expectedRevision: 2, body: '修订正文' }],
-    ['POST', '/posts/p1/replies', 'reply', { body: '回复' }], ['DELETE', '/posts/p1?expectedRevision=3', 'remove-post', undefined],
+    ['POST', '/posts/p1/replies', 'reply', { body: '回复' }],
+    ['DELETE', '/posts/p1?expectedRevision=3', 'remove-post', undefined],
     ['DELETE', '/replies/r1', 'remove-reply', undefined],
   ])
   for (const write of writes) {
@@ -192,20 +200,17 @@ test('五项写操作只发送锁定形状；两种作者重提分别发保存�
 
 test('非法写形状、旧字段、坏话题项、伪造作者视图均零流量', () => {
   const { client, requests } = fixture()
-  for (const extra of [{ scoreReport: null }, { attachment: null }, { source: 'cloud' }, { topics: [{ topicId: 'a', name: 'b' }] }, { topics: [{ name: '' }] }, { imageIds: [''] }])
-    failed(client.prepareFirstPost({ ...caption, ...extra }, action('new')), 'BAD_REQUEST')
+  for (const extra of [{ scoreReport: null }, { attachment: null }, { source: 'cloud' }, { topics: [{ topicId: 'a', name: 'b' }] }, { topics: [{ name: '' }] }, { imageIds: [''] }]) { failed(client.prepareFirstPost({ ...caption, ...extra }, action('new')), 'BAD_REQUEST') }
   failed(client.prepareFirstPost({ ...caption, topics: Array.from({ length: 6 }, (_, index) => ({ name: `话题${index}a` })) }, action('many')), 'BAD_REQUEST')
   failed(client.prepareFirstPost({ ...caption, topics: [{ name: '甲a' }, { name: '甲a' }] }, action('dupe')), 'BAD_REQUEST')
-  for (const input of [{ retryUnchanged: true, expectedRevision: 1 }, { mode: 'retryUnchanged', expectedRevision: 1, body: '混用' }, { mode: 'revise', expectedRevision: 1 }, { mode: 'revise', expectedRevision: 1, body: '修订', draftId: 'd1' }])
-    failed(client.prepareRevision('p1', input as never, action('new')), 'BAD_REQUEST')
-  for (const key of ['', ' ', 'x\n', '中', 'x'.repeat(129)])
-    failed(client.prepareFirstPost(caption, action(key)), 'BAD_REQUEST')
+  for (const input of [{ retryUnchanged: true, expectedRevision: 1 }, { mode: 'retryUnchanged', expectedRevision: 1, body: '混用' }, { mode: 'revise', expectedRevision: 1 }, { mode: 'revise', expectedRevision: 1, body: '修订', draftId: 'd1' }]) { failed(client.prepareRevision('p1', input as never, action('new')), 'BAD_REQUEST') }
+  for (const key of ['', ' ', 'x\n', '中', 'x'.repeat(129)]) { failed(client.prepareFirstPost(caption, action(key)), 'BAD_REQUEST') }
   failed(client.prepareDeletePost('..', { expectedRevision: 1 }, action('delete')), 'BAD_REQUEST')
   failed(prepareAuthorRemoval(client, author, action('forged')), 'SESSION_CHANGED')
   assert.equal(requests.length, 0)
 })
 
-test('话题按页面顺序透传；图片与测速记录原样发出，Hub 拒绝时如实失败', async () => {
+test('话题按页面顺序透传；图片与测速记录原样发出，Hub 未交付时按 not_implemented 拒绝', async () => {
   const { client, queue, requests } = fixture()
   const topics = [{ topicId: 'tag-a' }, { name: '新话题' }]
   const first = success(client.prepareFirstPost({ ...caption, topics }, action('topics')))
@@ -213,17 +218,24 @@ test('话题按页面顺序透传；图片与测速记录原样发出，Hub 拒�
   assert.equal((await client.confirm(first).result).attribution, 'confirmed')
   assert.deepEqual(requests.at(-1)!.body, { ...caption, topics })
 
+  const attachments = [
+    { field: 'imageIds', reason: 'unsupported' },
+    { field: 'scoreReport', reason: 'unsupported' },
+  ] as const
   const rich = success(client.prepareFirstPost({
     ...caption,
     draftId: 'd-rich',
     imageIds: ['i1', 'i2'],
     scoreReport: { v: 1, roundId: 'round-1', nodeId: 'n1', methodId: 'm1', finishedAtMs: time, downloadBps: 100, uploadBps: 20, latencyMs: 12, networkType: 'wifi' },
   }, action('rich')))
-  queue.push(fault(422, 'invalid_input'))
+  // T36 定案：带 imageIds 或 scoreReport 的提交一律回 422 not_implemented，issues 先 imageIds 后 scoreReport。
+  queue.push(fault(422, 'not_implemented', { issues: attachments }))
   const rejected = await client.confirm(rich).result
-  // Hub 尚未实现图片与附件字段：请求确实发出，服务端拒绝后如实失败，不伪装成已发布。
+  // 请求确实发出，服务端拒绝后如实失败；这不是输入错误（BAD_REQUEST），也不是可重试的依赖故障（UNAVAILABLE）。
   assert.equal(rejected.attribution, 'rejected', JSON.stringify(rejected))
-  assert.equal(rejected.attribution === 'rejected' ? rejected.error.code : '', 'BAD_REQUEST')
+  assert.equal(rejected.attribution === 'rejected' ? rejected.error.code : '', 'NOT_IMPLEMENTED')
+  assert.equal(rejected.attribution === 'rejected' ? rejected.error.retryable : undefined, false)
+  assert.deepEqual(rejected.attribution === 'rejected' ? rejected.error.issues : undefined, attachments)
   assert.deepEqual(requests.at(-1)!.body?.imageIds, ['i1', 'i2'])
   assert.deepEqual(requests.at(-1)!.body?.scoreReport, { v: 1, roundId: 'round-1', nodeId: 'n1', methodId: 'm1', finishedAtMs: time, downloadBps: 100, uploadBps: 20, latencyMs: 12, networkType: 'wifi' })
 })

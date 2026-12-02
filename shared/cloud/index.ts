@@ -27,6 +27,7 @@ export type CloudErrorCode
     | 'CONTENT_REJECTED'
     | 'REVIEW_UNAVAILABLE'
     | 'RATE_LIMITED'
+    | 'NOT_IMPLEMENTED'
     | 'UNAVAILABLE'
 
 export interface CloudIssueV1 {

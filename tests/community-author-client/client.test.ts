@@ -192,7 +192,8 @@ test('现有云业务明确拒绝测速记录并保留草稿，只有手动移�
   const f = fixture()
   f.draft.scoreAttachment = scoreAttachment
   await f.switchAccount(accountA)
-  assert.match(await f.submit(), /这条测速记录无法使用/)
+  // 部署未启用附件时旧云以 `unsupported` 拒绝：这是能力没交付，不是用户填错。
+  assert.match(await f.submit(), /随帖附带测速记录的能力尚未实现/)
   assert.match(f.draft.scoreIssue!, /移除测速记录/)
   assert.equal(f.draft.scoreAttachment, scoreAttachment)
   assert.equal(f.draft.post, undefined)

@@ -219,6 +219,8 @@ function message(error: OwnResultsFailure): string {
     case 'CONFLICT': return '远端版本已变化，请重新预览后再确认。'
     case 'INVALID': return '这次确认未通过预览核对，请重新预览后再确认。'
     case 'PROTOCOL': return '远端响应无法严格校验，已保留当前状态。'
+    // 远端能力未交付，等多久也不会变；不要说成「稍后重试」。
+    case 'NOT_IMPLEMENTED': return '远端尚未提供该能力，本次操作未生效。'
     case 'SESSION_CHANGED': return '账号或部署已切换，本次确认已丢弃。'
     case 'CANCELLED': return '操作已取消。'
   }

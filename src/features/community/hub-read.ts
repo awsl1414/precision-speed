@@ -56,6 +56,7 @@ const errorCodes: Record<CommunityFailure['code'], CloudErrorCode> = {
   CONTENT_REJECTED: 'CONTENT_REJECTED',
   REVIEW_UNAVAILABLE: 'REVIEW_UNAVAILABLE',
   RATE_LIMITED: 'RATE_LIMITED',
+  NOT_IMPLEMENTED: 'NOT_IMPLEMENTED',
 }
 
 export function toReadError(failure: CommunityFailure): CommunityReadError {

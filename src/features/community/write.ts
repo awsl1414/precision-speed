@@ -74,8 +74,23 @@ export function communityCommand<Op extends Operation>(op: Op, input: WriteInput
   return { op, input }
 }
 
+/**
+ * Hub 未交付帖子附件（图片、测速记录）时的统一说法。
+ * 能力缺失不是用户填错，重试也不会成功，因此不给「请检查填写内容」或「稍后重试」这类指向。
+ */
+function notImplemented(what: string): string {
+  return `随帖附带${what}的能力尚未实现，本次提交已被拒绝。请移除${what}后重新提交。`
+}
+
+/** 只有附件字段的 `unsupported` 是「帖子附件能力未交付」；其他字段的拒绝仍由各自文案负责。 */
+const attachmentFields = ['imageIds', 'scoreReport']
+
 export function describePostScoreError(error: WriteFailure): string {
   const issues = error.issues?.filter(({ field }) => field === 'scoreReport' || field.startsWith('scoreReport.'))
+  // `unsupported` 与「这条记录本身被拒」是两件事：前者换哪条记录都一样，不能让用户反复改输入。
+  if (issues?.some(issue => issue.reason === 'unsupported')) {
+    return notImplemented('测速记录')
+  }
   if (error.code === 'INVALID_SCORE' || error.code === 'SCORE_EXPIRED' || (error.code === 'BAD_REQUEST' && issues?.length)) {
     return '这条测速记录无法使用。请更换或移除测速记录后重新确认。'
   }
@@ -91,16 +106,21 @@ export function describeWriteError(error: WriteFailure, op: Operation): string {
   }
   const body = op === 'community.createReply' ? '回复正文' : '正文'
   const labels: Record<string, string> = { category: '分类', title: '标题', body, topics: '话题', imageIds: '图片', scoreReport: '测速记录' }
-  const fields = (error.issues ?? [])
-    .map(issue => labels[issue.field])
-    .filter(field => typeof field === 'string')
-    .join('、')
+  const issues = error.issues ?? []
+  const labelOf = (issue: { readonly field: string }) => labels[issue.field]
+  const fields = issues.map(labelOf).filter(field => typeof field === 'string').join('、')
+  const unsupported = issues.filter(issue => issue.reason === 'unsupported' && attachmentFields.includes(issue.field)).map(labelOf).filter(field => typeof field === 'string').join('、')
 
   switch (error.code) {
     case 'BAD_REQUEST':
       // 富内容被服务端判为未知或非法字段时，按问题字段指向用户可修改的位置，
-      // 不推断成“功能未开放”或替用户剥离内容。
+      // 不推断成“功能未开放”或替用户剥离内容。`unsupported` 是唯一的例外：
+      // 它说明平台能力未交付，指向「填写内容」会让用户一直改自己本来就对的内容。
+      if (unsupported) {
+        return notImplemented(unsupported)
+      }
       return fields ? `请检查${fields}的填写内容。` : '提交内容有误，请检查后重试。'
+    case 'NOT_IMPLEMENTED': return notImplemented(unsupported || '图片或测速记录')
     case 'CONTENT_REJECTED': return `${fields || '内容'}未通过审核，请修改后重新确认。`
     case 'REVIEW_UNAVAILABLE': return `${fields || '内容'}暂时无法审核，已保留草稿。请稍后重试。`
     case 'AUTH_REQUIRED': return '登录已失效。请再次确认并重新登录。'

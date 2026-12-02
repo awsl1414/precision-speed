@@ -10,6 +10,18 @@ const sourceLabels: Record<AuthorScoreAttachment['source'], string> = { userShar
 /** 来源名与帖子详情共用一份，避免「用户分享」在多处各写一遍后漂移。 */
 export const scoreAttachmentSourceLabel = sourceLabels.userShared
 
+/**
+ * 帖子附件当前不可随帖发布时的说明。
+ *
+ * Hub 携带 `scoreReport`（或 `imageIds`）一律回 422 `not_implemented`（T36 §4）；旧云也只在
+ * 部署开启对应能力时接受这两个字段，否则同样以 `unsupported` 拒绝。文案写在附件说明旁边，
+ * 由装配层决定是否给出，页面只管展示一个「当前不可用」事实。
+ *
+ * D-10 要求功能区保持一体、不隐藏，所以在选择器里、选中后和确认发布前都如实说明，
+ * 不让用户把草稿写完、点下发布才被拒。
+ */
+export const scoreAttachmentUnpublishedNotice = '随帖附带测速记录的能力尚未实现，现在发布会被拒绝。请先移除测速记录。'
+
 // 免责句在排行、帖子详情与发帖预览共用一份（T29 C6）：对外展示他人设备读数时必须
 // 说明来源与验证程度，分开维护会让同一条口径在一处更新后另一处继续误导用户。
 // D-06 只约束榜单不暴露节点，这里不涉及节点信息。

@@ -286,7 +286,7 @@ test('配置开启后仍拒绝其他 COS 桶的上传签发，不传文件也不
   assert.deepEqual(f.writes, [])
 })
 
-test('替身后端明确拒绝配图时按问题字段提示，移除图片后只有重新确认才走文字流', async () => {
+test('替身后端明确拒绝配图时说明能力未实现，移除图片后只有重新确认才走文字流', async () => {
   const f = fixture()
   await f.selectOne()
   await f.login()
@@ -294,7 +294,8 @@ test('替身后端明确拒绝配图时按问题字段提示，移除图片后�
   const rejected = f.submit()
   await setImmediate()
   f.transfers[0].options.success({ statusCode: 204 })
-  assert.match(await rejected, /请检查图片的填写内容/)
+  // 服务端以 `unsupported` 拒绝：能指回图片这个字段，但不把责任归给用户的填写内容。
+  assert.match(await rejected, /随帖附带图片的能力尚未实现.*请移除图片/)
   assert.equal(f.draft.post, undefined)
   assert.equal(f.draft.attempt, undefined)
   assert.equal(f.writes.length, 1)

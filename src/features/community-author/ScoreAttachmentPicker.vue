@@ -10,6 +10,8 @@ const props = defineProps<{
   selectedId?: string
   bottomInset: number
   topInset: number
+  /** 附件当前不可随帖发布时的说明；选择器在列表上方只说一次，不逐项重复。 */
+  notice?: string
 }>()
 
 const emit = defineEmits<{
@@ -37,6 +39,7 @@ const noRecords = computed(() => !props.readFailed && props.records.length === 0
     @close="emit('close')"
     @confirm="emit('retry')"
   >
+    <text v-if="notice" class="score-picker__notice" role="alert">{{ notice }}</text>
     <view v-if="readFailed" class="score-picker__empty score-picker__empty--error">
       <text role="alert">暂未读取本机测速历史</text>
       <text class="score-picker__hint">可重试读取，或返回继续编辑草稿。</text>
@@ -66,6 +69,14 @@ const noRecords = computed(() => !props.readFailed && props.records.length === 0
   display: grid;
   gap: 8px;
   margin-top: 10px;
+}
+
+.score-picker__notice {
+  display: block;
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ps-color-warning);
 }
 
 .score-picker__record {
