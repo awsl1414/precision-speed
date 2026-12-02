@@ -42,7 +42,10 @@ interface DraftEntry {
   readonly localImageId: string
   readonly image: LocalImage
   failure?: CommunityMediaUploadFailure
+  issue?: true
   reservation?: { readonly sessionToken: string, readonly imageId: string }
+  // 服务端确认关闭后的旧槽位；重新预留同一本地图时作为 `replacesImageId` 指明它。
+  releasedImageId?: string
   asset?: {
     readonly sessionToken: string
     readonly imageId: string
@@ -104,24 +107,30 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
 
   function release(removed: readonly DraftEntry[]): void {
     const sessionToken = currentToken()
-    const cancel = deps.storage.cancel
-    if (!sessionToken || !cancel) {
+    if (!sessionToken || !removed.length) {
       return
     }
-    const imageIds = new Set<string>()
-    for (const entry of removed) {
-      if (entry.reservation?.sessionToken === sessionToken) {
-        imageIds.add(entry.reservation.imageId)
-        entry.reservation = undefined
-      }
-    }
-    if (!imageIds.size) {
+    const { draftId, expectedRevision } = deps
+    const context: CommunityMediaContext = { draftId, sessionToken, ...(expectedRevision === undefined ? {} : { expectedRevision }) }
+    const reserved = removed.flatMap(entry => entry.reservation?.sessionToken === sessionToken ? [entry.reservation.imageId] : [])
+    if (!reserved.length) {
       return
     }
-    // 新一轮预留同一本地图时，先等撤销已有槽位，避免撤销重试刚复用的槽位。
+    // 新一轮预留同一本地图时，先等批量取消结算，避免撤销重试刚复用的槽位。
     cleanup = (cleanup ?? Promise.resolve()).then(async () => {
-      if (currentToken() === sessionToken) {
-        await cancel({ draftId: deps.draftId, sessionToken }, [...imageIds]).promise
+      if (currentToken() !== sessionToken) {
+        return
+      }
+      const { cancelledImageIds } = await deps.storage.cancel(context, reserved).promise
+      const cancelled = new Set(cancelledImageIds)
+      for (const entry of removed) {
+        const imageId = entry.reservation?.imageId
+        if (!imageId || entry.reservation?.sessionToken !== sessionToken || !cancelled.has(imageId)) {
+          // 服务端未确认关闭（占用中、异主或结果未知）时保留原预留，不能当作可复用槽位。
+          continue
+        }
+        entry.reservation = undefined
+        entry.releasedImageId = imageId
       }
     }).catch(() => {
       // 请求未到达时由服务端租约回收剩余对象。
@@ -138,10 +147,13 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
       if (active?.current === entry) {
         return { ...image, status: 'uploading' }
       }
+      const marked = entry.issue === true ? { issue: true } as const : {}
       if (readyAsset(entry, token)) {
-        return { ...image, status: 'uploaded' }
+        return { ...image, ...marked, status: 'uploaded' }
       }
-      return entry.failure ? { ...image, status: 'failed', reason: entry.failure } : { ...image, status: 'local' }
+      return entry.failure
+        ? { ...image, ...marked, status: 'failed', reason: entry.failure }
+        : { ...image, ...marked, status: 'local' }
     })
     return {
       images,
@@ -177,8 +189,11 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
       return { status: 'busy' }
     }
     const replacement = replaceId === undefined ? undefined : entries.find(entry => entry.localImageId === replaceId)
-    if ((replaceId !== undefined && !replacement)
-      || (restrictChanges && (!replacement || ('status' in replacement && !replacement.issue)))) {
+    // 被标记的问题图正是要替换的对象；受限制的改动只允许落在问题图上。
+    if (replaceId !== undefined && !replacement) {
+      return { status: 'busy' }
+    }
+    if (restrictChanges && (!replacement || ('status' in replacement && !replacement.issue))) {
       return { status: 'busy' }
     }
     const count = replacement ? 1 : COMMUNITY_MAX_IMAGES - entries.length
@@ -285,15 +300,25 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
     publish()
 
     const { context } = run
-    const { localImageId, image: { path, sizeBytes, mime } } = entry
+    const { localImageId, image: { path, sizeBytes, mime }, releasedImageId } = entry
     let stage: CommunityMediaUploadFailure = 'reserve'
     try {
-      const slot = await waitFor(run, () => deps.storage.reserve(context, { localImageId, sizeBytes, mime }))
+      if (releasedImageId !== undefined) {
+        // 只有「替换已被确认关闭的旧槽」需要等服务端结算，其余图片照常前进。
+        await (cleanup ? Promise.race([cleanup, run.stopped]) : Promise.resolve())
+      }
+      const slot = await waitFor(run, () => deps.storage.reserve(context, {
+        localImageId,
+        sizeBytes,
+        mime,
+        ...(releasedImageId === undefined ? {} : { replacesImageId: releasedImageId }),
+      }))
       checkActive(run)
       if (slot.localImageId !== localImageId || !slot.imageId || !fresh(slot.expiresAtMs)) {
         entry.failure = 'reserve'
         return
       }
+      entry.releasedImageId = undefined
       entry.reservation = { sessionToken: context.sessionToken, imageId: slot.imageId }
       let expiresAtMs = slot.expiresAtMs
       if (!slot.uploaded) {
@@ -424,6 +449,27 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
       publish()
       return true
     },
+    markIssue(imageIds) {
+      if (!imageIds.length) {
+        return false
+      }
+      const wanted = new Set(imageIds)
+      let marked = false
+      for (const entry of entries) {
+        if ('status' in entry) {
+          continue
+        }
+        const imageId = entry.asset?.imageId ?? entry.reservation?.imageId
+        if (imageId && wanted.has(imageId)) {
+          entry.issue = true
+          marked = true
+        }
+      }
+      if (marked) {
+        publish()
+      }
+      return marked
+    },
     confirmUpload(confirmation, onReady) {
       if (confirmation.status !== 'ready') {
         return Promise.resolve({ status: 'confirmation-required' })
@@ -446,7 +492,7 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
       const stopped = new Promise<void>((settle) => {
         stop = settle
       })
-      const run = { context: { draftId: deps.draftId, sessionToken }, outcome, resolve, stopped, stop }
+      const run = { context: { draftId: deps.draftId, sessionToken, ...(deps.expectedRevision === undefined ? {} : { expectedRevision: deps.expectedRevision }) }, outcome, resolve, stopped, stop }
       active = run
       publish()
       void upload(run, onReady)

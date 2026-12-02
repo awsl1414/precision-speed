@@ -1,6 +1,7 @@
 import type { AuthorPostDetail } from '../../shared/cloud/community-author.ts'
 import type { CloudRequestV1 } from '../../shared/cloud/index.ts'
 import type { PostSubmissionInput } from '../../src/features/community/write.ts'
+import type { HubMediaSend } from '../../src/features/community-media/platform.ts'
 import type { WechatCommunityMediaUploadHost } from '../../src/platform/wechat/community-media.ts'
 import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 与作者服务契约测试共用 Node 内置运行器。
@@ -15,10 +16,13 @@ import { createIdentityClient } from '../../src/features/identity/index.ts'
 import { createWechatCloud } from '../../src/platform/wechat/cloud.ts'
 import { scoreReport } from '../ranking-client/fixture.ts'
 
+// 配图只走 Hub：可信目标是装配层固定的 origin + 应用根，上传地址由预留回包签发。
+const target = { origin: 'https://hub.example', appPath: '/api/v1/apps/precision-speed' }
+const uploadPath = '/private-file-uploads/01890f2c-0000-4000-8000-000000000001'
 const buildConfig = {
   cloudEnv: 'compose-fixture',
   imageOrigin: 'https://compose-gateway.invalid',
-  uploadOrigin: 'https://compose-fixture-100000.cos.ap-shanghai.myqcloud.com',
+  target,
 }
 const pending = { postId: 'new-post', revision: 1, state: 'pending', submittedAtMs: 100 }
 const textResult = { ...pending, state: 'published', publishedAtMs: 100 }
@@ -26,12 +30,13 @@ const scoreAttachment = { report: scoreReport({ completedAt: 50 }), nodeLabel: '
 
 type Upload = Parameters<NonNullable<WechatCommunityMediaUploadHost['uploadFile']>>[0]
 
-function fixture(config: Partial<typeof buildConfig> = buildConfig, uploadUrl = `${buildConfig.uploadOrigin}/`) {
+function fixture(config: Partial<typeof buildConfig> = buildConfig, offeredUploadPath = uploadPath) {
   const requests: CloudRequestV1[] = []
   const transfers: { options: Upload, aborted: boolean }[] = []
   const slots = new Map<string, { localImageId: string, imageId: string, uploaded: boolean }>()
   let slotId = 0
-  let writeMode: 'save' | 'reject-images' | 'lost' | 'legacy-text' | 'conflict' = 'save'
+  let actionId = 0
+  let writeMode: 'save' | 'reject-image-index' | 'lost' | 'legacy-text' | 'conflict' = 'save'
   let saved: unknown = null
   let detail: AuthorPostDetail | undefined
   let sessionToken = 'session-1'
@@ -49,43 +54,13 @@ function fixture(config: Partial<typeof buildConfig> = buildConfig, uploadUrl = 
             return ok({ sessionToken, nickname: '测速用户', canModerate: false, expiresAtMs: 1000 })
           case 'identity.session':
             return ok({ nickname: '测速用户', canModerate: false, expiresAtMs: 1000 })
-          case 'community.reserveImages': {
-            const { images: [{ localImageId }] } = request.input as { images: [{ localImageId: string }] }
-            const slot = slots.get(localImageId) ?? { localImageId, imageId: `asset-${++slotId}`, uploaded: false }
-            slots.set(localImageId, slot)
-            return ok({ slots: [{
-              ...slot,
-              expiresAtMs: 1000,
-              ...(!slot.uploaded
-                ? {
-                    uploadUrl,
-                    formFields: { key: slot.imageId, acl: 'default', policy: 'policy', success_action_status: '204' },
-                  }
-                : {}),
-            }] })
-          }
-          case 'community.completeImage': {
-            await completion
-            const { imageId } = request.input as { imageId: string }
-            const slot = [...slots.values()].find(slot => slot.imageId === imageId)!
-            slot.uploaded = true
-            return ok({ imageId, state: 'ready', expiresAtMs: 1000 })
-          }
-          case 'community.cancelImages': {
-            const { imageIds } = request.input as { imageIds: string[] }
-            for (const slot of slots.values()) {
-              if (imageIds.includes(slot.imageId)) {
-                slots.delete(slot.localImageId)
-              }
-            }
-            return ok({ cancelledImageIds: imageIds })
-          }
           case 'community.submitPost': {
             const { imageIds, postId, expectedRevision } = request.input as PostSubmissionInput
-            if (writeMode === 'reject-images' && imageIds.length) {
+            if (writeMode === 'reject-image-index' && imageIds.length) {
+              // `422` 按有序 `imageIds` 的零基 `index` 指回具体图片。
               return wrap({
                 ok: false,
-                error: { code: 'BAD_REQUEST', retryable: false, issues: [{ field: 'imageIds', reason: 'unsupported' }] },
+                error: { code: 'BAD_REQUEST', retryable: false, issues: [{ field: 'imageIds', reason: 'invalid', index: 1 }] },
               })
             }
             if (writeMode === 'lost') {
@@ -119,8 +94,80 @@ function fixture(config: Partial<typeof buildConfig> = buildConfig, uploadUrl = 
     },
   })
   const runtime = { call: cloud.call, identity: createIdentityClient(cloud, now) }
-  const createImages = createComposeImageFactory(runtime, {
-    ...config,
+  const send: HubMediaSend = (request) => {
+    const body = request.body as Record<string, unknown> | undefined
+    const respond = (payload: { status: number, body?: unknown }) => ({ status: payload.status, body: payload.body })
+    const path = request.path
+    const promise = (async () => {
+      if (path.endsWith('/image-reservations')) {
+        const images = (body?.images ?? []) as { localImageId: string, sizeBytes: number, mime: string }[]
+        const [{ localImageId }] = images
+        requests.push({
+          v: 1,
+          op: 'community.reserveImages',
+          sessionToken,
+          mutation: { requestId: 'media-reserve', startedAtMs: now() },
+          input: { draftId: 'compose-draft', images },
+        } as never)
+        const slot = slots.get(localImageId) ?? { localImageId, imageId: `asset-${++slotId}`, uploaded: false }
+        slots.set(localImageId, slot)
+        return respond({
+          status: 200,
+          body: {
+            slots: [{
+              localImageId: slot.localImageId,
+              imageId: slot.imageId,
+              expiresAtMs: 1000,
+              uploaded: slot.uploaded,
+              ...(slot.uploaded
+                ? {}
+                : {
+                    uploadUrl: offeredUploadPath,
+                    formFields: { uploadGrant: slot.imageId },
+                  }),
+            }],
+          },
+        })
+      }
+      if (path.endsWith('/completion')) {
+        const imageId = path.split('/').at(-2)!
+        requests.push({
+          v: 1,
+          op: 'community.completeImage',
+          sessionToken,
+          mutation: { requestId: 'media-complete', startedAtMs: now() },
+          input: { draftId: 'compose-draft', imageId },
+        } as never)
+        await completion
+        const slot = [...slots.values()].find(item => item.imageId === imageId)!
+        slot.uploaded = true
+        return respond({ status: 200, body: { imageId, state: 'ready', expiresAtMs: 1000 } })
+      }
+      if (path.endsWith('/image-cancellations')) {
+        const { imageIds } = body as { imageIds: string[] }
+        requests.push({
+          v: 1,
+          op: 'community.cancelImages',
+          sessionToken,
+          mutation: { requestId: 'media-cancel', startedAtMs: now() },
+          input: { draftId: 'compose-draft', imageIds },
+        } as never)
+        for (const slot of slots.values()) {
+          if (imageIds.includes(slot.imageId)) {
+            slots.delete(slot.localImageId)
+          }
+        }
+        return respond({ status: 200, body: { cancelledImageIds: imageIds } })
+      }
+      throw new Error(`未知媒体路由 ${path}`)
+    })()
+    return { promise, abort() {} }
+  }
+  const createImages = createComposeImageFactory({
+    target: config.target,
+    send,
+    createActionKey: () => `compose-action-${++actionId}`,
+    currentCredential: runtime.identity.currentCredential,
     now,
     source: {
       choose: async (_source, count) => ({ status: 'selected', paths: ['wxfile://first', 'wxfile://second', 'wxfile://third'].slice(0, count) }),
@@ -193,28 +240,15 @@ function fixture(config: Partial<typeof buildConfig> = buildConfig, uploadUrl = 
 test('缺省、部分配置及无效地址均不开放配图，文字与测速附件仍可发布', async () => {
   assert.equal(createComposeImages, undefined)
   assert.equal(createAuthorDraft().images, undefined)
-  const { uploadOrigin } = buildConfig
   for (const config of [
     {},
-    { ...buildConfig, cloudEnv: ' ' },
-    { ...buildConfig, imageOrigin: undefined },
-    { ...buildConfig, imageOrigin: `${buildConfig.imageOrigin}/v1/community/image` },
-    ...[
-      undefined,
-      '',
-      `${uploadOrigin}.invalid`,
-      uploadOrigin.replace('.myqcloud.com', '.myqcloud.invalid'),
-      uploadOrigin.replace('https://', 'http://'),
-      uploadOrigin.replace('https://', 'https://user:password@'),
-      uploadOrigin.replace('-100000', ''),
-      `${uploadOrigin}/`,
-      `${uploadOrigin}/path`,
-      `${uploadOrigin}?key=value`,
-      `${uploadOrigin}#fragment`,
-      `${uploadOrigin}:443`,
-      `${uploadOrigin}:8443`,
-      `${uploadOrigin}\n`,
-    ].map(uploadOrigin => ({ ...buildConfig, uploadOrigin })),
+    { ...buildConfig, target: undefined },
+    { ...buildConfig, target: { origin: 'http://hub.example', appPath: target.appPath } },
+    { ...buildConfig, target: { origin: `${target.origin}/`, appPath: target.appPath } },
+    { ...buildConfig, target: { origin: `${target.origin}?key=value`, appPath: target.appPath } },
+    { ...buildConfig, target: { origin: `${target.origin}\n`, appPath: target.appPath } },
+    { ...buildConfig, target: { origin: 'https://user:password@hub.example', appPath: target.appPath } },
+    { ...buildConfig, target: { origin: target.origin, appPath: '' } },
   ]) {
     const f = fixture(config)
     assert.equal(f.draft.images, undefined, JSON.stringify(config))
@@ -247,7 +281,7 @@ test('配置开启后游客可预选，登录返回后再次确认才上传，�
   const first = f.submit()
   await setImmediate()
   assert.equal(await f.submit(), '')
-  assert.equal(f.transfers[0].options.url, `${buildConfig.uploadOrigin}/`)
+  assert.equal(f.transfers[0].options.url, `${target.origin}${uploadPath}`)
   f.transfers[0].options.success({ statusCode: 204 })
   await setImmediate()
   assert.equal(f.media.getSnapshot().uploadedCount, 1)
@@ -277,8 +311,8 @@ test('配置开启后游客可预选，登录返回后再次确认才上传，�
   assert.equal(f.draft.post?.state, 'pending')
 })
 
-test('配置开启后仍拒绝其他 COS 桶的上传签发，不传文件也不提交帖子', async () => {
-  const f = fixture(buildConfig, `${buildConfig.uploadOrigin.replace('compose-fixture-', 'other-bucket-')}/`)
+test('配置开启后仍拒绝落在私有上传入口之外的签发地址，不传文件也不提交帖子', async () => {
+  const f = fixture(buildConfig, 'https://other-bucket.cos.ap-shanghai.myqcloud.com/')
   await f.selectOne()
   await f.login()
   assert.match(await f.submit(), /重试失败的图片/)
@@ -286,26 +320,30 @@ test('配置开启后仍拒绝其他 COS 桶的上传签发，不传文件也不
   assert.deepEqual(f.writes, [])
 })
 
-test('替身后端明确拒绝配图时说明能力未实现，移除图片后只有重新确认才走文字流', async () => {
+test('服务端按有序 imageIds 的 index 标出问题图时保留其余就绪项，不自动剥图重发', async () => {
   const f = fixture()
-  await f.selectOne()
+  await f.media.select('album')
   await f.login()
-  f.setMode('reject-images')
+  f.setMode('reject-image-index')
   const rejected = f.submit()
   await setImmediate()
   f.transfers[0].options.success({ statusCode: 204 })
-  // 服务端以 `unsupported` 拒绝：能指回图片这个字段，但不把责任归给用户的填写内容。
-  assert.match(await rejected, /随帖附带图片的能力尚未实现.*请移除图片/)
-  assert.equal(f.draft.post, undefined)
-  assert.equal(f.draft.attempt, undefined)
-  assert.equal(f.writes.length, 1)
-  f.media.remove(f.media.getSnapshot().images[0].localImageId)
   await setImmediate()
-  assert.equal(f.communityRequests.at(-1)?.op, 'community.cancelImages')
+  f.transfers[1].options.success({ statusCode: 204 })
+  await setImmediate()
+  f.transfers[2].options.success({ statusCode: 204 })
+  // 只指出第 2 张（零基 1），其余两张仍是就绪状态。
+  assert.match(await rejected, /第 2 张图片未通过校验/)
+  const images = f.media.getSnapshot().images
+  assert.deepEqual(images.map(image => image.status), ['uploaded', 'uploaded', 'uploaded'])
+  assert.equal(images[1].issue, true)
+  assert.equal(images[0].issue, undefined)
+  assert.equal(images[2].issue, undefined)
+  // 未自动重发：写请求只有那一次。
   assert.equal(f.writes.length, 1)
-  assert.equal(await f.submit(), '')
-  assert.deepEqual((f.writes[1].input as PostSubmissionInput).imageIds, [])
-  assert.equal(f.draft.post?.state, 'published')
+  assert.equal(f.draft.post, undefined)
+  // 不换键、不剥图：再次确认前必须先替换或移除被标记的图。
+  assert.match(await f.submit(), /请先移除或更换未通过审核的图片/)
 })
 
 test('中止保留已封存图，离页清理未提交槽位并忽略迟到上传回执', async () => {

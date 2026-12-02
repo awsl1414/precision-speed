@@ -4,11 +4,12 @@ export interface HubTask<T> {
 }
 
 /**
- * 写请求负载的值类型：文字字段、有序 ID 列表（图片）、话题项列表和扁平附件对象。
- * 具体允许哪些键由宿主页面路由的白名单决定，这里只描述可承载的形状。
+ * 写请求负载的值类型：文字/数字/布尔、有序 ID 列表（图片）、有序扁平对象列表
+ * （配图预留的 `images[]`）与扁平对象（测速附件）。具体允许哪些键由宿主页面路由的
+ * 白名单决定，这里只描述可承载的形状，不引入第三层嵌套。
  */
 export type HubBodyValue = string | number | boolean
-  | readonly (string | Readonly<Record<string, string>>)[]
+  | readonly (string | Readonly<Record<string, string | number>>)[]
   | Readonly<Record<string, string | number>>
 
 export interface HubHttpRequest {

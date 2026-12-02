@@ -68,7 +68,7 @@ export function createCommunitySources(runtime: typeof hubCommunityRuntime): Com
     author: createHubCommunityAuthor(community),
     confirmations: createHubCommunityWriter({ client: community, identity, createActionKey }),
     hub: true,
-    // Hub 尚未交付帖子附件，带附件的提交必被 422 not_implemented 拒绝（T36 §4）。
+    // Hub 尚未交付随帖测速记录，带附件的提交必被 422 not_implemented 拒绝（T36 §4）；配图不在其中。
     scoreAttachmentNotice: scoreAttachmentUnpublishedNotice,
   }
 }

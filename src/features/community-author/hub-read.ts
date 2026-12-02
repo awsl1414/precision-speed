@@ -6,10 +6,10 @@ import { toReadError } from '../community/hub-read.ts'
 import { CommunityReadError } from '../community/index.ts'
 
 /**
- * R7 的作者投影没有图片、话题和测速记录。为了让迁移页面继续复用原有展示与
- * 草稿逻辑，这里把它们投影为空集合；Hub 交付这些字段前不得在页面里补造。
- * 特别注意 `imageCount` 必须与 `imageIds.length` 一致，否则旧组件会把空图片
- * 当成“有 N 张图但加载失败”。
+ * R7 的作者投影没有话题和测速记录，图片按 B3 只对有图版给 `imageIds`（待审与失败版）；
+ * 为了让迁移页面继续复用原有展示与草稿逻辑，话题与附件投影为空集合。
+ * `imageCount` 必须与 `imageIds.length` 一致，否则旧组件会把空图片当成
+ * “有 N 张图但加载失败”；没有 `imageIds` 的版（公开、下架）就是 0。
  */
 function toSummary(summary: AuthorSummary): AuthorPostSummary {
   return {
@@ -32,6 +32,7 @@ function toDetail(detail: AuthorDetail): AuthorPostDetail {
       state: 'takenDown',
     }
   }
+  const imageIds = detail.imageIds ?? []
   const base = {
     postId: detail.postId,
     title: detail.title,
@@ -39,8 +40,8 @@ function toDetail(detail: AuthorDetail): AuthorPostDetail {
     submittedAtMs: detail.submittedAtMs,
     category: detail.category,
     body: detail.body,
-    imageCount: 0,
-    imageIds: [] as readonly string[],
+    imageCount: imageIds.length,
+    imageIds,
     topics: [] as readonly never[],
   }
   if (detail.state === 'published') {
@@ -52,6 +53,7 @@ function toDetail(detail: AuthorDetail): AuthorPostDetail {
   }
   return {
     ...base,
+    // `pending`、`rejected` 与 `reviewUnavailable` 都按该版自己的图片投影。
     state: detail.state,
     issues: detail.issues ?? [],
     ...(detail.revisionDraft ? { revisionDraft: detail.revisionDraft } : {}),

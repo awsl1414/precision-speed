@@ -1,10 +1,11 @@
 import type { CommunityImageLease } from '../../src/features/community-media/contracts.ts'
-import type { CommunityMediaCloudRequest, CommunityMediaUploadProgress } from '../../src/features/community-media/platform.ts'
+import type { HubMediaHttpRequest, HubMediaSend } from '../../src/features/community-media/platform.ts'
 import type { WechatCommunityMediaStorageOptions, WechatCommunityMediaUploadHost } from '../../src/platform/wechat/community-media.ts'
 import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 项目使用 Node 自带运行器验证固定输入。
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
+import { communityMediaPath, communityMediaRoutes } from '../../src/features/community-media/hub-media-contract.ts'
 import { createCommunityMediaDraft } from '../../src/features/community-media/index.ts'
 import { createWechatCommunityMediaStorage } from '../../src/platform/wechat/community-media.ts'
 
@@ -12,16 +13,18 @@ type Upload = NonNullable<WechatCommunityMediaUploadHost['uploadFile']>
 type Listener = Parameters<ReturnType<Upload>['onProgressUpdate']>[0]
 type PendingLease = Extract<CommunityImageLease, { uploaded: false }>
 
-const origin = 'https://only-configured.invalid'
+// 可信目标由装配层固定：origin 只含 HTTPS 源，appPath 是 `/api/v1/apps/{app}`。
+const target = { origin: 'https://hub.example', appPath: '/api/v1/apps/precision-speed' }
 const context = { draftId: 'fixture-draft', sessionToken: 'fixture-session' }
 const reservation = { localImageId: 'local-a', sizeBytes: 70, mime: 'image/png' } as const
-const fields = { 'key': 'staging/random-asset', 'acl': 'default', 'policy': 'fixed-policy', 'q-signature': 'fixed-signature', 'success_action_status': '204' }
+const uploadPath = '/private-file-uploads/01890f2c-0000-4000-8000-000000000001'
+const fields = { uploadGrant: 'grant-1' }
 const offered = {
   localImageId: reservation.localImageId,
   imageId: 'image-a',
   expiresAtMs: 1000,
   uploaded: false,
-  uploadUrl: `${origin}/`,
+  uploadUrl: uploadPath,
   formFields: fields,
 } satisfies PendingLease
 
@@ -33,15 +36,20 @@ function deferred() {
   return { promise, resolve }
 }
 
+interface Sent {
+  request: HubMediaHttpRequest
+  aborted: number
+  respond: (status: number, body?: unknown) => void
+}
+
 function setup(options: WechatCommunityMediaStorageOptions = {}, synchronousStatus?: number) {
-  const requests: { payload: CommunityMediaCloudRequest, aborted: number, respond: (data: unknown) => void }[] = []
+  const sent: Sent[] = []
   const uploads: {
     options: Parameters<Upload>[0]
     listener?: Listener
     aborted: number
     detached: number
   }[] = []
-  const progress: CommunityMediaUploadProgress[] = []
   let now = 100
   let sequence = 0
   const host: WechatCommunityMediaUploadHost = {
@@ -66,188 +74,197 @@ function setup(options: WechatCommunityMediaStorageOptions = {}, synchronousStat
       }
     },
   }
+  const send: HubMediaSend = (request) => {
+    const response = deferred()
+    const item: Sent = {
+      request,
+      aborted: 0,
+      respond: (status, body) => response.resolve({ status, ...(body === undefined ? {} : { body }) }),
+    }
+    sent.push(item)
+    return {
+      promise: response.promise as ReturnType<HubMediaSend>['promise'],
+      abort: () => {
+        item.aborted++
+      },
+    }
+  }
   const defaults: WechatCommunityMediaStorageOptions = {
-    uploadOrigin: origin,
-    request(payload) {
-      const response = deferred()
-      const item = {
-        payload,
-        aborted: 0,
-        respond: (data: unknown) => response.resolve({ ok: true, requestId: 'transport-request', serverTimeMs: now, data }),
-        abort: () => {
-          item.aborted++
-        },
-      }
-      requests.push(item)
-      return { promise: response.promise, abort: item.abort }
-    },
-    createMutation: () => ({ requestId: `mutation-${++sequence}`, startedAtMs: now }),
+    target,
+    send,
+    createActionKey: () => `action-${++sequence}`,
     now: () => now,
-    onProgress: event => progress.push(event),
   }
   const storage = createWechatCommunityMediaStorage({ ...defaults, ...options }, host)
   return {
     storage,
-    requests,
+    sent,
     uploads,
-    progress,
     setTime(time: number) {
       now = time
     },
   }
 }
 
-test('私有上传传递固定表单，HTTP 204 后才允许原会话确认', async () => {
-  const { storage, requests, uploads, progress } = setup()
+test('预留 → 写字节到签发地址 → 完成三步都走 Hub，动作头齐全', async () => {
+  const { storage, sent, uploads } = setup()
   const pending = storage.reserve(context, reservation)
-  assert.deepEqual(requests[0].payload, {
-    v: 1,
-    op: 'community.reserveImages',
-    sessionToken: context.sessionToken,
-    mutation: { requestId: 'mutation-1', startedAtMs: 100 },
-    input: { draftId: context.draftId, images: [reservation] },
+  assert.deepEqual(sent[0].request, {
+    // 会话内核按社区根相对路径白名单校验，请求带完整前缀。
+    path: communityMediaPath(communityMediaRoutes.imageReservations(context.draftId)),
+    method: 'POST',
+    headers: {
+      'Cache-Control': 'no-store',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'action-1',
+      'X-Mutation-Started-At-Ms': '100',
+    },
+    body: { images: [reservation] },
   })
-  const serverFields = { ...fields }
-  requests[0].respond({ slots: [{ ...offered, formFields: serverFields }] })
+  sent[0].respond(200, { slots: [{ ...offered, formFields: fields }] })
   const lease = await pending.promise
   assert.equal(lease.uploaded, false)
-  serverFields.key = 'substituted-staging-key'
-  await assert.rejects(storage.upload({ ...lease }, 'wxfile://tmp_image').promise, { reason: 'invalid-request' })
-  await assert.rejects(storage.upload(lease, 'https://outside.invalid/image').promise, { reason: 'invalid-request' })
+  assert.equal(lease.uploaded === false && lease.uploadUrl, uploadPath)
+  // 未上传前不能声称封存。
   await assert.rejects(storage.complete(context, lease.imageId).promise, { reason: 'upload-unconfirmed' })
 
   const transfer = storage.upload(lease, 'wxfile://tmp_image')
   const [upload] = uploads
   const { url, filePath, name, formData } = upload.options
-  assert.deepEqual({ url, filePath, name, formData }, { url: `${origin}/`, filePath: 'wxfile://tmp_image', name: 'file', formData: fields })
-  assert.notEqual(formData, serverFields)
-  upload.listener!({ progress: 60, totalBytesSent: 120, totalBytesExpectedToSend: 200 })
-  upload.listener!({ progress: 50, totalBytesSent: 100, totalBytesExpectedToSend: 200 })
-  upload.listener!({ progress: 60, totalBytesSent: 120, totalBytesExpectedToSend: 200 })
-  upload.listener!({ progress: 100, totalBytesSent: 200, totalBytesExpectedToSend: 200 })
+  assert.deepEqual({ url, filePath, name, formData }, {
+    // 上传地址是应用根相对路径，只与可信 origin 拼接，不改写路径。
+    url: `${target.origin}${uploadPath}`,
+    filePath: 'wxfile://tmp_image',
+    name: 'file',
+    formData: fields,
+  })
+  assert.equal(upload.listener, undefined)
   await assert.rejects(storage.complete(context, lease.imageId).promise, { reason: 'upload-unconfirmed' })
-  assert.equal(requests.length, 1)
+  assert.equal(sent.length, 1)
   upload.options.success({ statusCode: 204 })
-  upload.options.fail()
   await transfer.promise
-  transfer.abort()
-  assert.equal(upload.aborted, 0)
-  assert.equal(upload.detached, 1)
-  assert.deepEqual(progress, [
-    { localImageId: 'local-a', imageId: 'image-a', percent: 60, bytesSent: 120, bytesExpected: 200 },
-    { localImageId: 'local-a', imageId: 'image-a', percent: 100, bytesSent: 200, bytesExpected: 200 },
-  ])
 
   await assert.rejects(storage.complete({ ...context, sessionToken: 'other-session' }, lease.imageId).promise, { reason: 'upload-unconfirmed' })
   const completed = storage.complete(context, lease.imageId)
-  assert.deepEqual(requests[1].payload, {
-    v: 1,
-    op: 'community.completeImage',
-    sessionToken: context.sessionToken,
-    mutation: { requestId: 'mutation-2', startedAtMs: 100 },
-    input: { draftId: context.draftId, imageId: 'image-a' },
+  assert.deepEqual(sent[1].request, {
+    path: communityMediaPath(communityMediaRoutes.imageCompletion(context.draftId, lease.imageId)),
+    method: 'POST',
+    headers: {
+      'Cache-Control': 'no-store',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'action-2',
+      'X-Mutation-Started-At-Ms': '100',
+    },
+    // 合同要求正文必须是 `{}`。
+    body: {},
   })
-  const ready = { imageId: 'image-a', state: 'ready', expiresAtMs: 2000 }
-  requests[1].respond(ready)
+  const ready = { imageId: lease.imageId, state: 'ready', expiresAtMs: 2000 }
+  sent[1].respond(200, ready)
   assert.deepEqual(await completed.promise, ready)
 })
 
-test('微信在返回任务前同步完成时，迟到回调和中止不改变结果', async () => {
-  const { storage, requests, uploads, progress } = setup({}, 204)
+test('批量取消回传服务端实际关闭的集合，按清单决定可复用项', async () => {
+  const { storage, sent } = setup()
   const reserve = storage.reserve(context, reservation)
-  requests[0].respond({ slots: [offered] })
-  const lease = await reserve.promise
-  assert.equal(lease.uploaded, false)
-  const transfer = storage.upload(lease, 'wxfile://tmp_image')
-  transfer.abort()
-  uploads[0].options.fail()
-  await transfer.promise
-  assert.deepEqual([uploads[0].aborted, uploads[0].detached, uploads[0].listener], [0, 0, undefined])
-  assert.deepEqual(progress, [])
+  sent[0].respond(200, { slots: [offered] })
+  await reserve.promise
+
+  const cancelled = storage.cancel(context, ['image-a'])
+  assert.deepEqual(sent[1].request.body, { imageIds: ['image-a'] })
+  sent[1].respond(200, { cancelledImageIds: ['image-a'] })
+  assert.deepEqual(await cancelled.promise, { cancelledImageIds: ['image-a'] })
+
+  // 被占用或异主槽位不会被静默跳过：服务端整单 409，客户端按冲突归因。
+  const blocked = storage.cancel(context, ['image-a'])
+  sent[2].respond(409, { code: 'conflict', message: '占用中', details: null })
+  await assert.rejects(blocked.promise, { reason: 'conflict' })
+
+  // 槽位截止已过时按 `upload_expired` 归因，提示重新预留。
+  const expired = storage.cancel(context, ['image-a'])
+  sent[3].respond(409, { code: 'upload_expired', message: '已过期', details: null })
+  await assert.rejects(expired.promise, { reason: 'expired' })
 })
 
-test('缺少媒体路由或认证 origin 时，所有入口保持关闭', async () => {
+test('缺少可信目标或会话出口时，所有入口保持关闭', async () => {
   for (const options of [
-    { request: undefined },
-    { createMutation: undefined },
-    { uploadOrigin: undefined },
-    { uploadOrigin: 'http://only-configured.invalid' },
-    { uploadOrigin: `${origin}/` },
-    { uploadOrigin: `${origin}\n` },
-    { uploadOrigin: 'https://fake.invalid@only-configured.invalid' },
+    { send: undefined },
+    { createActionKey: undefined },
+    { target: undefined },
+    { target: { origin: 'http://hub.example', appPath: target.appPath } },
+    { target: { origin: 'https://hub.example\n', appPath: target.appPath } },
+    { target: { origin: 'https://hub.example', appPath: '' } },
   ]) {
-    const { storage, requests, uploads } = setup(options)
+    const { storage, sent, uploads } = setup(options)
     await assert.rejects(storage.reserve(context, reservation).promise, { reason: 'not-configured' })
     await assert.rejects(storage.upload(offered, 'wxfile://tmp_image').promise, { reason: 'not-configured' })
     await assert.rejects(storage.complete(context, 'image-a').promise, { reason: 'not-configured' })
-    assert.deepEqual(requests, [])
+    await assert.rejects(storage.cancel(context, ['image-a']).promise, { reason: 'not-configured' })
+    assert.deepEqual(sent, [])
     assert.deepEqual(uploads, [])
   }
 })
 
-test('拒绝越界上传地址、重定向表单及过期预留，复用已封存槽位', async () => {
-  const { storage, requests, uploads, setTime } = setup()
+test('拒绝越界的签发地址与表单，过期预留不得再写字节', async () => {
+  const { storage, sent, uploads, setTime } = setup()
   for (const uploadUrl of [
-    'http://only-configured.invalid/',
-    'https://only-configured.invalid.attacker.invalid/',
-    'https://only-configured.invalid@outside.invalid/',
-    `${origin}//outside.invalid`,
-    `${origin}/?next=outside.invalid`,
-    `${origin}:443/`,
-    `${origin}/prefix`,
+    `https://outside.invalid${uploadPath}`,
+    `${uploadPath}?next=outside.invalid`,
+    `${uploadPath}#fragment`,
+    '/v1/community/upload',
   ]) {
     const reserve = storage.reserve(context, reservation)
-    requests.at(-1)!.respond({ slots: [{ ...offered, uploadUrl }] })
-    await assert.rejects(reserve.promise, { reason: 'invalid-endpoint' })
-  }
-  for (const formFields of [
-    { ...fields, success_action_redirect: 'https://outside.invalid/' },
-    { ...fields, success_action_status: '200' },
-    { ...fields, acl: 'public-read' },
-    { ...fields, 'x-cos-acl': 'public-read' },
-    { ...fields, file: 'override' },
-    { ...fields, Key: 'override' },
-  ]) {
-    const reserve = storage.reserve(context, reservation)
-    requests.at(-1)!.respond({ slots: [{ ...offered, formFields }] })
+    sent.at(-1)!.respond(200, { slots: [{ ...offered, uploadUrl }] })
     await assert.rejects(reserve.promise, { reason: 'invalid-response' })
   }
+  for (const formFields of [
+    { ...fields, file: 'override' },
+    { ...fields, 'bad key': 'x' },
+    { ...fields, uploadGrant: 3 },
+    {},
+  ]) {
+    const reserve = storage.reserve(context, reservation)
+    sent.at(-1)!.respond(200, { slots: [{ ...offered, formFields }] })
+    await assert.rejects(reserve.promise, { reason: 'invalid-response' })
+  }
+  // 已封存的槽只能复用：再带表单或地址就是协议违约。
+  const duplicated = storage.reserve(context, reservation)
+  sent.at(-1)!.respond(200, { slots: [{ ...offered, uploaded: true }] })
+  await assert.rejects(duplicated.promise, { reason: 'invalid-response' })
 
-  const reusable = { imageId: offered.imageId, localImageId: offered.localImageId, expiresAtMs: offered.expiresAtMs, uploaded: true }
+  const reusable = { localImageId: offered.localImageId, imageId: offered.imageId, expiresAtMs: offered.expiresAtMs, uploaded: true }
   const reserveReady = storage.reserve(context, reservation)
-  requests.at(-1)!.respond({ slots: [reusable] })
+  sent.at(-1)!.respond(200, { slots: [reusable] })
   assert.deepEqual(await reserveReady.promise, reusable)
 
-  const reserve = storage.reserve(context, reservation)
-  requests.at(-1)!.respond({ slots: [offered] })
-  const lease = await reserve.promise
+  const pending = storage.reserve(context, reservation)
+  sent.at(-1)!.respond(200, { slots: [offered] })
+  const lease = await pending.promise
   assert.equal(lease.uploaded, false)
   setTime(offered.expiresAtMs)
   await assert.rejects(storage.upload(lease, 'wxfile://tmp_image').promise, { reason: 'invalid-request' })
   assert.deepEqual(uploads, [])
 })
 
-test('取消云请求和上传后忽略迟到进度、204 与确认回执', async () => {
-  const { storage, requests, uploads, progress } = setup()
+test('取消预留和上传后忽略迟到进度、204 与完成回执', async () => {
+  const { storage, sent, uploads } = setup()
   const cancelledReserve = storage.reserve(context, reservation)
   cancelledReserve.abort()
   cancelledReserve.abort()
-  requests[0].respond({ slots: [offered] })
+  sent[0].respond(200, { slots: [offered] })
   await assert.rejects(cancelledReserve.promise, { reason: 'aborted' })
-  assert.equal(requests[0].aborted, 1)
+  assert.equal(sent[0].aborted, 1)
 
   const reserve = storage.reserve(context, reservation)
-  requests[1].respond({ slots: [offered] })
+  sent[1].respond(200, { slots: [offered] })
   const lease = await reserve.promise
   assert.equal(lease.uploaded, false)
   const cancelledUpload = storage.upload(lease, 'wxfile://tmp_image')
   cancelledUpload.abort()
   cancelledUpload.abort()
-  uploads[0].listener!({ progress: 40, totalBytesSent: 100, totalBytesExpectedToSend: 250 })
   uploads[0].options.success({ statusCode: 204 })
   await assert.rejects(cancelledUpload.promise, { reason: 'aborted' })
-  assert.deepEqual(progress, [])
-  assert.deepEqual([uploads[0].aborted, uploads[0].detached], [1, 1])
+  // 未订阅进度时没有需要摘下的监听器；中止只发生一次。
+  assert.deepEqual([uploads[0].aborted, uploads[0].detached], [1, 0])
   await assert.rejects(storage.complete(context, lease.imageId).promise, { reason: 'upload-unconfirmed' })
 
   const wrongStatus = storage.upload(lease, 'wxfile://tmp_image')
@@ -260,17 +277,16 @@ test('取消云请求和上传后忽略迟到进度、204 与确认回执', asyn
   await retry.promise
   const confirmation = storage.complete(context, lease.imageId)
   confirmation.abort()
-  const ready = { imageId: lease.imageId, state: 'ready', expiresAtMs: 2000 }
-  requests[2].respond(ready)
+  sent[2].respond(200, { imageId: lease.imageId, state: 'ready', expiresAtMs: 2000 })
   await assert.rejects(confirmation.promise, { reason: 'aborted' })
-  assert.equal(requests[2].aborted, 1)
+  assert.equal(sent[2].aborted, 1)
   const confirmAgain = storage.complete(context, lease.imageId)
-  requests[3].respond(ready)
-  assert.deepEqual(await confirmAgain.promise, ready)
+  sent[3].respond(200, { imageId: lease.imageId, state: 'ready', expiresAtMs: 2000 })
+  assert.deepEqual(await confirmAgain.promise, { imageId: lease.imageId, state: 'ready', expiresAtMs: 2000 })
 })
 
 test('草稿取消后保持本机图片，重试直到确认完成才交接图片 ID', async () => {
-  const { storage, requests, uploads } = setup()
+  const { storage, sent, uploads } = setup()
   const credential = { sessionToken: context.sessionToken, expiresAtMs: 10_000 }
   const draft = createCommunityMediaDraft({
     draftId: context.draftId,
@@ -288,30 +304,34 @@ test('草稿取消后保持本机图片，重试直到确认完成才交接图�
   const login = { status: 'ready', credential } as const
   const first = draft.confirmUpload(login, ids => handoff.push(ids))
   await setImmediate()
-  requests[0].respond({ slots: [offered] })
+  sent[0].respond(200, { slots: [offered] })
   await setImmediate()
   assert.equal(draft.cancelUpload(), true)
   uploads[0].options.success({ statusCode: 204 })
   assert.deepEqual(await first, { status: 'cancelled' })
   assert.equal(draft.getSnapshot().images[0].status, 'local')
-  assert.equal(requests.length, 2)
-  assert.equal(requests[1].payload.op, 'community.cancelImages')
-  assert.deepEqual(requests[1].payload.input, { draftId: context.draftId, imageIds: [offered.imageId] })
+  assert.equal(sent.length, 2)
+  assert.equal(sent[1].request.path, communityMediaPath(communityMediaRoutes.imageCancellations(context.draftId)))
+  assert.deepEqual(sent[1].request.body, { imageIds: [offered.imageId] })
   assert.deepEqual(handoff, [])
 
   const retry = draft.confirmUpload(login, ids => handoff.push(ids))
   await setImmediate()
-  assert.equal(requests.length, 2)
-  requests[1].respond({ cancelledImageIds: [offered.imageId] })
+  assert.equal(sent.length, 2)
+  sent[1].respond(200, { cancelledImageIds: [offered.imageId] })
   await setImmediate()
   const replacement = { ...offered, imageId: 'image-replacement' }
-  requests[2].respond({ slots: [replacement] })
+  // 服务端确认关闭后，重新预留同一本地图必须携带 `replacesImageId` 指明确切旧槽。
+  assert.deepEqual(sent[2].request.body, {
+    images: [{ ...reservation, replacesImageId: offered.imageId }],
+  })
+  sent[2].respond(200, { slots: [replacement] })
   await setImmediate()
   uploads[1].options.success({ statusCode: 204 })
   await setImmediate()
   assert.equal(draft.getSnapshot().uploadedCount, 0)
   assert.deepEqual(handoff, [])
-  requests[3].respond({ imageId: replacement.imageId, state: 'ready', expiresAtMs: 2000 })
+  sent[3].respond(200, { imageId: replacement.imageId, state: 'ready', expiresAtMs: 2000 })
   assert.deepEqual(await retry, { status: 'ready', imageIds: [replacement.imageId] })
   assert.equal(draft.getSnapshot().uploadedCount, 1)
   assert.deepEqual(handoff, [[replacement.imageId]])

@@ -1,4 +1,5 @@
 import { validateTopicName } from '../../../shared/community/topic-name.ts'
+import { hasCommunityImageCover, isCommunityImageIds } from '../community-media/image-projection.ts'
 
 type Guard<T> = (value: unknown) => value is T
 
@@ -47,11 +48,12 @@ export const string: Guard<string> = (value): value is string => typeof value ==
 export const text: Guard<string> = (value): value is string => string(value) && !!value.trim() && !value.includes('\0')
 export const id: Guard<string> = (value): value is string => text(value) && value !== '.' && value !== '..'
 export const category = members('networkExperience', 'broadbandPlan')
-const state = members('published', 'rejected', 'reviewUnavailable', 'takenDown')
+const state = members('published', 'pending', 'rejected', 'reviewUnavailable', 'takenDown')
 const yes: Guard<true> = (value): value is true => value === true
 const flag: Guard<boolean> = (value): value is boolean => typeof value === 'boolean'
-// `imageIds` 与 `scoreReport` 是 T36 定的拒绝字段：Hub 对未交付的帖子附件回 422 not_implemented，
-// 并在这两个字段上标 `unsupported`。读侧靠它们把「能力未交付」与「用户填错」分开。
+// `imageIds` 与 `scoreReport` 是用户可提交的富字段。配图已由 Hub 受理（见
+// `community-media/hub-media-contract.ts`）；测速附件仍被 `422 not_implemented` 拒绝，
+// 读侧靠 `unsupported` 把「能力未交付」与「用户填错」分开。
 const field = members('input', 'draftId', 'category', 'title', 'body', 'expectedRevision', 'unpublishedOnly', 'limit', 'idempotencyKey', 'mutationStartedAtMs', 'imageIds', 'scoreReport')
 const reason = members('invalid', 'unsupported', 'length', 'rejected', 'unavailable')
 
@@ -117,6 +119,8 @@ export interface PostSummary {
   readonly nickname: string
   readonly publishedAtMs: number
   readonly replyCount: number
+  readonly imageCount?: number
+  readonly coverImageId?: string
   readonly topics?: readonly TopicReference[]
   readonly remainingTopicCount?: number
   readonly mine?: true
@@ -124,10 +128,15 @@ export interface PostSummary {
 export interface PostDetail extends PostSummary {
   readonly body: string
   readonly revision: number
+  readonly imageIds?: readonly string[]
 }
 const publicFields = { postId: id, category, title: text, excerpt: text, nickname: text, publishedAtMs: integer, replyCount: integer }
-const summaryShape = shape<PostSummary>(publicFields, { mine: yes, topics: shownTopics, remainingTopicCount })
+// `imageCount`/`coverImageId` 是 B3 新增的概要字段：只接受成对一致的值，
+// 免得页面把「有 N 张图」当成「图都没加载出来」。
+const mediaSummary = { imageCount: integer, coverImageId: id }
+const summaryShape = shape<PostSummary>(publicFields, { mine: yes, topics: shownTopics, remainingTopicCount, ...mediaSummary })
 export const postSummary: Guard<PostSummary> = (value): value is PostSummary => summaryShape(value)
+  && (!('imageCount' in value) || hasCommunityImageCover(value.imageCount, value.coverImageId))
   // 概要有剩余项时必然已展示两项，否则剩余数无法解释。
   && ((value.remainingTopicCount ?? 0) === 0 || (value.topics?.length ?? 0) === 2)
 export const postDetail = shape<PostDetail>({ ...publicFields, body: text, revision: positive }, {
@@ -135,6 +144,8 @@ export const postDetail = shape<PostDetail>({ ...publicFields, body: text, revis
   topics: fullTopics,
   // 详情是全序投影，不存在剩余项。
   remainingTopicCount: (value): value is number => value === 0,
+  ...mediaSummary,
+  imageIds: isCommunityImageIds as Guard<readonly string[]>,
 })
 
 export interface Reply {
@@ -162,6 +173,7 @@ export interface AuthorContent extends AuthorSummary {
   readonly state: Exclude<PostState, 'takenDown'>
   readonly category: Category
   readonly body: string
+  readonly imageIds?: readonly string[]
   readonly publishedAtMs?: number
   readonly issues?: readonly Issue[]
   readonly revisionDraft?: { readonly draftId: string }
@@ -169,15 +181,19 @@ export interface AuthorContent extends AuthorSummary {
 export type AuthorDetail = (AuthorSummary & { readonly state: 'takenDown' }) | AuthorContent
 const authorFields = { postId: id, title: text, revision: positive, submittedAtMs: integer, state }
 export const authorSummary = shape<AuthorSummary>(authorFields)
-const authorContent = shape<AuthorContent>({ ...authorFields, state: members('published', 'rejected', 'reviewUnavailable'), category, body: text }, {
+const authorContent = shape<AuthorContent>({ ...authorFields, state: members('published', 'pending', 'rejected', 'reviewUnavailable'), category, body: text }, {
   publishedAtMs: integer,
   issues,
   revisionDraft: shape({ draftId: id }),
+  imageIds: isCommunityImageIds as Guard<readonly string[]>,
 })
 export const authorDetail: Guard<AuthorDetail> = (value): value is AuthorDetail =>
   (authorSummary(value) && value.state === 'takenDown')
   || (authorContent(value) && validPublicationTime(value)
-    && (value.state !== 'published' || (value.issues === undefined && value.revisionDraft === undefined)))
+    // 待审与失败版给该版的有序 `imageIds`；公开版不再回图片（避免当另一份发布资格缓存）。
+    && (value.state === 'published'
+      ? value.issues === undefined && value.revisionDraft === undefined && value.imageIds === undefined
+      : value.imageIds !== undefined))
 
 export interface Submission {
   readonly postId: string

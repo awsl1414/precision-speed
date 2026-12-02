@@ -1,4 +1,5 @@
 import type { TopicBinding } from '../../features/community-hashtags/public-runtime.ts'
+import type { HubMediaTarget } from '../../features/community-media/hub-media-contract.ts'
 import type {
   OwnResultsRequest,
   OwnResultsScope,
@@ -7,11 +8,13 @@ import type {
 import type { HubHistoryResultsBinding } from '../../features/history/hub-results-runtime.ts'
 import type { BoardRequest, BoardResponse, PublicBoardTransport } from '../../features/ranking/anonymous-board.ts'
 import type { ComparisonEvidence, ComparisonRequest, ComparisonTransport, ReadComparisonEvidence } from '../../features/ranking/anonymous-comparison.ts'
-import type { HubCommunityBinding, HubSessionSnapshot } from '../hub/community-port.ts'
+import type { HubCommunityBinding, HubCommunityPort, HubSessionSnapshot } from '../hub/community-port.ts'
 import type { HubResultsRequest, HubScopedResultsBinding } from '../hub/results-port.ts'
 import type { HubHttpRequest, HubHttpResponse, HubSessionHost, HubTask } from '../hub/transport.ts'
 import type { WechatRequest } from './request.ts'
 import { bindCommunityTopics } from '../../features/community-hashtags/public-runtime.ts'
+import { communityPathPrefix } from '../../features/community-media/hub-media-contract.ts'
+import { communityMediaAccess, communityMediaRequiresAction, createHubMediaSend } from '../../features/community-media/hub-media.ts'
 import { createHubR7Community } from '../../features/community/hub-r7-client.ts'
 import { bindHubHistoryResults } from '../../features/history/hub-results-runtime.ts'
 import { createHubModerationClient } from '../../features/moderation/hub-client.ts'
@@ -57,6 +60,16 @@ export interface HubCommunityAssembly {
   readonly createActionKey: () => string | undefined
   /** 登录只经这里显式发起，页面不持有凭据。 */
   readonly login: ReturnType<typeof createHubSessionClient>
+  /** 社区配图：写图与图票签发共用同一会话内核，字节只认图票。 */
+  readonly media: HubCommunityMedia | undefined
+}
+
+export interface HubCommunityMedia {
+  readonly target: HubMediaTarget
+  /** 已带唯一 Bearer 的配图请求出口；无会话出口时为 undefined。 */
+  readonly send: ReturnType<typeof createHubMediaSend>
+  readonly createActionKey: () => string | undefined
+  readonly now: () => number
 }
 
 export interface HubTrustedAssembly {
@@ -332,6 +345,28 @@ function createResultsSession(config: {
 }
 
 /**
+ * 社区配图与文字共用同一会话内核：写图与图票签发带唯一 Bearer，字节只认图票。
+ * 目标从可信配置拼成，不从页面、回包或旧媒体 origin 推导。
+ */
+function createCommunityMedia(
+  port: HubCommunityPort,
+  config: {
+    readonly origin: string
+    readonly app: string
+    readonly createActionKey: () => string | undefined
+  },
+): HubCommunityMedia {
+  const base = appBase(config.origin, config.app)!
+  const appPath = base.slice(config.origin.length)
+  return {
+    target: Object.freeze({ origin: config.origin, appPath }),
+    send: createHubMediaSend({ base, port }),
+    createActionKey: config.createActionKey,
+    now: Date.now,
+  }
+}
+
+/**
  * 社区文字／作者的读取和写入都经 R7 客户端，B6 出口只在这里交给组合层。
  * 读与写能力按同一可信装配开放。缺 B6 出口时仍返回一个全操作不可用的客户端，
  * 让页面显式闭锁，而不是回落到旧云或把空结果当成正常。
@@ -357,13 +392,15 @@ function createCommunityAgent(config: {
     moderation: createHubModerationClient(port),
     createActionKey: config.createActionKey,
     login: config.client,
+    media: port ? createCommunityMedia(port, config) : undefined,
   }
 }
 
 /**
  * 社区 R7 覆盖文字、作者与本人读写 12 个 method/path；举报与维护另走
- * `features/moderation/hub-client.ts`，路径在这里一并放行但仍是同一条会话出口。
- * 话题、媒体、测速记录不在 R7 内，这里不得为它们开放路径；扩展前先补 Hub 合同与页面迁移。
+ * `features/moderation/hub-client.ts`。社区配图的五条路由由
+ * `features/community-media/hub-media.ts` 单独判定，这里只做委派，
+ * 避免同一套路径在平台层再写一遍。
  */
 function createCommunityAccess(): HubCommunityBinding['access'] {
   const page = (query: string, keys: readonly string[]) => {
@@ -377,6 +414,10 @@ function createCommunityAccess(): HubCommunityBinding['access'] {
     return Object.keys(value).every(key => keys.includes(key))
   }
   return ({ method, path, query, body: payload }) => {
+    const media = communityMediaAccess({ method, path, query, body: payload })
+    if (media) {
+      return media
+    }
     if (method === 'GET') {
       if ((path === '/posts' && page(query, ['limit', 'cursor', 'category']))
         || (/^\/posts\/[^/]+$/.test(path) && !query)
@@ -529,7 +570,13 @@ export function createHubTrustedAssembly(
     createSessionHost({ request, login }),
     now,
     // 部署标识与社区路径前缀一起固定；替换绑定即销毁旧实例。
-    { environment, pathPrefix: '/precision-speed/community', access: createCommunityAccess() },
+    // 是否需要动作头也随绑定固定：图票签发是唯一不带动作头的写入口。
+    {
+      environment,
+      pathPrefix: communityPathPrefix,
+      access: createCommunityAccess(),
+      requiresAction: communityMediaRequiresAction,
+    },
     resultsBinding(),
   )
 

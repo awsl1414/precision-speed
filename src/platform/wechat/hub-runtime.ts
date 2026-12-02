@@ -33,6 +33,8 @@ export const hubCommunityRuntime = assembly && communityIdentity
       community: assembly.community.client,
       identity: communityIdentity,
       createActionKey: assembly.community.createActionKey,
+      // 配图与文字共用同一会话内核；缺出口时页面闭锁配图能力。
+      media: assembly.community.media,
     }
   : undefined
 

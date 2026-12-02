@@ -27,11 +27,15 @@ export interface CommunityImageReservation {
   readonly localImageId: string
   readonly sizeBytes: number
   readonly mime: CommunityImageMime
+  // 仅在服务端确认关闭了同一本地图的上一个槽位后携带，指向那个精确槽位（F1 替换）。
+  readonly replacesImageId?: string
 }
 
 export interface CommunityMediaContext {
   readonly draftId: string
   readonly sessionToken: string
+  // 已提交草稿的修订预留必须携带当前版本号；新草稿省略，Hub 对多余值回 409。
+  readonly expectedRevision?: number
 }
 
 export type CommunityImageLease = {
@@ -57,7 +61,12 @@ export interface CommunityMediaStorage {
     readonly state: 'ready'
     readonly expiresAtMs: number
   }>
-  readonly cancel?: (context: CommunityMediaContext, imageIds: readonly string[]) => CommunityMediaRequest<void>
+  // 返回服务端实际关闭的槽位清单；未被关闭的槽位仍归服务端，不能当作可复用。
+  readonly cancel: (context: CommunityMediaContext, imageIds: readonly string[]) => CommunityMediaRequest<CommunityImageCancellation>
+}
+
+export interface CommunityImageCancellation {
+  readonly cancelledImageIds: readonly string[]
 }
 
 export type CommunityImageSelectionFailure = 'too-large' | 'unsupported-format' | 'damaged' | 'processing-failed'
@@ -68,7 +77,10 @@ export type CommunityMediaSelection
 
 export type CommunityMediaUploadFailure = 'reserve' | 'upload' | 'complete' | 'expired'
 
-export type CommunityDraftImage = CommunityImageReservation & { readonly path: string } & (
+export type CommunityDraftImage = CommunityImageReservation & { readonly path: string } & {
+  // 服务端按有序 `imageIds` 的零基 `index` 指出某张图不合格时只标记该图，其余就绪项保留。
+  readonly issue?: true
+} & (
   | { readonly status: 'local' | 'uploading' | 'uploaded' }
   | { readonly status: 'failed', readonly reason: CommunityMediaUploadFailure }
 )
@@ -96,6 +108,8 @@ export type CommunityMediaUploadResult
 export interface CommunityMediaDependencies {
   readonly draftId: string
   readonly boundImages?: readonly CommunityBoundDraftImage[]
+  // 修订已提交草稿时传给预留，让服务端核对当前版本。
+  readonly expectedRevision?: number
   // 同一草稿重建控制器时也要分配新 ID，避免新文件复用旧文件的封存槽。
   readonly createLocalImageId: () => string
   readonly now: () => number
@@ -110,6 +124,8 @@ export interface CommunityMediaDraft {
   readonly select: (source: CommunityImageSource, replaceId?: string) => Promise<CommunityMediaSelection>
   readonly moveToCover: (localImageId: string) => boolean
   readonly remove: (localImageId: string) => boolean
+  // 提交被 `422` 按 `index` 拒绝时标记具体图片，不自动剥图，也不清其余已就绪项。
+  readonly markIssue: (imageIds: readonly string[]) => boolean
   // 发帖接入可在交接回调内同步发起当次提交。提交标识和已发出请求的状态查证由发帖流程持有。
   readonly confirmUpload: (confirmation: EnsureSessionResult, onReady?: (imageIds: readonly string[]) => void) => Promise<CommunityMediaUploadResult>
   readonly cancelUpload: () => boolean

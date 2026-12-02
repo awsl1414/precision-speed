@@ -27,6 +27,14 @@ export interface HubCommunityBinding {
     readonly query: string
     readonly body?: HubHttpRequest['body']
   }) => 'public' | 'member' | undefined
+  /**
+   * 该路由是否需要动作头（`Idempotency-Key` 与 `X-Mutation-Started-At-Ms`）。
+   * 省略时所有非 GET 都必须带；图票签发是唯一无动作头的写入口（每次都是新签发）。
+   */
+  readonly requiresAction?: (route: {
+    readonly method: HubHttpRequest['method']
+    readonly path: string
+  }) => boolean
 }
 
 function canonicalComponent(wire: string, segment: boolean): boolean {
@@ -42,13 +50,11 @@ export function validCommunityPrefix(prefix: unknown): prefix is string {
 }
 
 function snapshotRecord(input: unknown): Readonly<Record<string, unknown>> | undefined {
-  if (!input || typeof input !== 'object' || Object.getPrototypeOf(input) !== Object.prototype)
-    return
+  if (!input || typeof input !== 'object' || Object.getPrototypeOf(input) !== Object.prototype) { return }
   const fields: Record<string, unknown> = {}
   for (const key of Object.getOwnPropertyNames(input)) {
     const field = Object.getOwnPropertyDescriptor(input, key)
-    if (!field?.enumerable || !('value' in field) || key === '__proto__' || key === 'toJSON')
-      return
+    if (!field?.enumerable || !('value' in field) || key === '__proto__' || key === 'toJSON') { return }
     fields[key] = field.value
   }
   return Object.freeze(fields)
@@ -71,22 +77,24 @@ function flatRecord(input: unknown): Record<string, string | number> | undefined
   return Object.freeze(values)
 }
 
-function topicEntry(input: unknown): Readonly<Record<string, string>> | undefined {
+function topicEntry(input: unknown): Readonly<Record<string, string | number>> | undefined {
   const record = snapshotRecord(input)
-  if (!record) {
+  if (!record || !Object.keys(record).length) {
     return
   }
-  const keys = Object.keys(record)
-  const key = keys[0]
-  const value = keys.length === 1 ? record[key] : undefined
-  return (key === 'topicId' || key === 'name') && typeof value === 'string'
-    ? Object.freeze({ [key]: value })
-    : undefined
+  const values: Record<string, string | number> = {}
+  for (const [key, value] of Object.entries(record)) {
+    if (key === '__proto__' || key === 'toJSON' || !(typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)))) {
+      return
+    }
+    values[key] = value
+  }
+  return Object.freeze(values)
 }
 
 /**
- * 写请求负载的值形状：文字/数字、有序字符串列表（图片 ID）、话题项列表（每项只有
- * 一个 `topicId` 或 `name`）与扁平原件对象（测速附件）。数组与嵌套对象都复制并冻结，
+ * 写请求负载的值形状：文字/数字/布尔、有序标量或扁平对象列表（话题项、配图预留的
+ * `images[]`）与扁平原件对象（测速附件）。数组与嵌套对象都复制并冻结，
  * 避免在途请求读到调用方之后的修改。具体允许哪些键仍由宿主路由白名单决定。
  */
 function snapshotBodyValue(input: unknown): HubBodyValue | undefined {
@@ -94,7 +102,7 @@ function snapshotBodyValue(input: unknown): HubBodyValue | undefined {
     return input
   }
   if (Array.isArray(input)) {
-    const items: (string | Readonly<Record<string, string>>)[] = []
+    const items: (string | Readonly<Record<string, string | number>>)[] = []
     for (const item of input) {
       if (typeof item === 'string') {
         items.push(item)
@@ -132,15 +140,15 @@ function requestPath(tail: string): { path: string, query: string } | undefined 
   const split = tail.indexOf('?')
   const path = split < 0 ? tail : tail.slice(0, split)
   const query = split < 0 ? '' : tail.slice(split + 1)
-  if (!path.slice(1).split('/').every(segment => canonicalComponent(segment, true)))
-    return
+  if (!path.slice(1).split('/').every(segment => canonicalComponent(segment, true))) { return }
   if (split >= 0) {
     const keys = new Set<string>()
     for (const pair of query.split('&')) {
       const [key, value, extra] = pair.split('=')
       if (!/^[a-z][a-zA-Z0-9]*$/.test(key) || key.trim() !== key || keys.has(key)
-        || value === undefined || extra !== undefined || !canonicalComponent(value, false))
+        || value === undefined || extra !== undefined || !canonicalComponent(value, false)) {
         return
+      }
       keys.add(key)
     }
   }
@@ -150,33 +158,40 @@ function requestPath(tail: string): { path: string, query: string } | undefined 
 export function scopedRequest(
   base: string,
   prefix: string,
-  access: HubCommunityBinding['access'],
+  binding: Pick<HubCommunityBinding, 'access' | 'requiresAction'>,
   kind: 'guest' | 'member',
   input: HubHttpRequest,
 ): HubHttpRequest | undefined {
+  const { access } = binding
   const { url, method, headers, body, cache, redirect, retries, credentials } = input
   const root = `${base}${prefix}`
   if (typeof url !== 'string' || !url.startsWith(`${root}/`)
     || (method !== 'GET' && method !== 'POST' && method !== 'DELETE')
     || cache !== requestPolicy.cache || redirect !== requestPolicy.redirect
-    || retries !== requestPolicy.retries || credentials !== requestPolicy.credentials)
+    || retries !== requestPolicy.retries || credentials !== requestPolicy.credentials) {
     return
+  }
   const route = requestPath(url.slice(root.length))
-  if (!route)
-    return
+  if (!route) { return }
 
   const supplied = snapshotRecord(headers)
-  if (supplied?.['Cache-Control'] !== 'no-store')
-    return
+  if (supplied?.['Cache-Control'] !== 'no-store') { return }
   const output: Record<string, string> = { 'Cache-Control': 'no-store' }
   if (method !== 'GET') {
     const key = supplied['Idempotency-Key']
     const time = supplied['X-Mutation-Started-At-Ms']
-    if (kind !== 'member' || typeof key !== 'string' || !/^[!-~]{1,128}$/.test(key) || key.trim() !== key
-      || typeof time !== 'string' || !/^(?:0|[1-9]\d*)$/.test(time) || String(Number(time)) !== time || !Number.isSafeInteger(Number(time)))
-      return
-    output['Idempotency-Key'] = key
-    output['X-Mutation-Started-At-Ms'] = time
+    if (binding.requiresAction?.({ method, path: route.path }) === false) {
+      // 图票签发不带动作头，每次调用都是新签发；带了反而说明调用方弄错了路由。
+      if (key !== undefined || time !== undefined) { return }
+    }
+    else {
+      if (kind !== 'member' || typeof key !== 'string' || !/^[!-~]{1,128}$/.test(key) || key.trim() !== key
+        || typeof time !== 'string' || !/^(?:0|[1-9]\d*)$/.test(time) || String(Number(time)) !== time || !Number.isSafeInteger(Number(time))) {
+        return
+      }
+      output['Idempotency-Key'] = key
+      output['X-Mutation-Started-At-Ms'] = time
+    }
   }
   let json: HubHttpRequest['body']
   if (method === 'POST') {
@@ -190,9 +205,7 @@ export function scopedRequest(
   else if (body !== undefined) {
     return
   }
-  if (Object.keys(supplied).some(key => !Object.prototype.hasOwnProperty.call(output, key)))
-    return
+  if (Object.keys(supplied).some(key => !Object.hasOwn(output, key))) { return }
   const permitted = access(Object.freeze({ method, ...route, ...(json && { body: json }) }))
-  if (permitted === 'public' || (permitted === 'member' && kind === 'member'))
-    return { url, method, ...requestPolicy, headers: output, ...(json && { body: json }) }
+  if (permitted === 'public' || (permitted === 'member' && kind === 'member')) { return { url, method, ...requestPolicy, headers: output, ...(json && { body: json }) } }
 }

@@ -1,55 +1,55 @@
-import type { createWechatCloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
 import type { WechatCommunityMediaUploadHost } from '../../platform/wechat/community-media.ts'
 import type { CommunityBoundDraftImage, CommunityMediaSource } from './contracts.ts'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
-import { isCommunityCosUploadOrigin, isCommunityHttpsOrigin } from '../../platform/wechat/community-media-origin.ts'
+import type { HubMediaTarget } from './hub-media-contract.ts'
+import type { HubMediaSend } from './platform.ts'
 import { createWechatCommunityMediaSource, createWechatCommunityMediaStorage } from '../../platform/wechat/community-media.ts'
+import { hubCommunityRuntime } from '../../platform/wechat/hub-runtime.ts'
 import { newCommunityId } from '../community/write.ts'
+import { isHubMediaTarget } from './hub-media-contract.ts'
 import { createCommunityMediaDraft } from './index.ts'
 
-interface ComposeImageSupport {
-  readonly cloudEnv?: string
-  readonly imageOrigin?: string
-  readonly uploadOrigin?: string
+export interface ComposeImageOptions {
+  readonly target?: HubMediaTarget
+  readonly send?: HubMediaSend
+  readonly createActionKey?: () => string | undefined
+  readonly currentCredential?: () => import('../identity/contracts.ts').IdentityCredential | null
   readonly source?: CommunityMediaSource
   readonly uploadHost?: WechatCommunityMediaUploadHost
   readonly now?: () => number
 }
 
-export function createComposeImageFactory(
-  { call, identity }: ReturnType<typeof createWechatCloudRuntime>,
-  support: ComposeImageSupport = {},
-) {
-  const { cloudEnv, imageOrigin, uploadOrigin } = support
-  if (!cloudEnv?.trim() || !isCommunityHttpsOrigin(imageOrigin) || !isCommunityCosUploadOrigin(uploadOrigin)) {
+/**
+ * 配图草稿的唯一装配点：预留 → 写字节 → 完成都经 Hub，字节上传地址由预留回包签发。
+ * 缺少可信目标或会话出口时返回 undefined，页面据此关闭配图，不回落到旧云或 COS 直传。
+ */
+export function createComposeImageFactory(options: ComposeImageOptions = {}) {
+  const { target, send, createActionKey, currentCredential = () => null, now = Date.now } = options
+  if (!isHubMediaTarget(target) || !send || !createActionKey) {
     return
   }
-  const { source = createWechatCommunityMediaSource(), uploadHost, now = Date.now } = support
-  const storage = createWechatCommunityMediaStorage({
-    uploadOrigin,
-    now,
-    createMutation: () => ({ requestId: newCommunityId(), startedAtMs: now() }),
-    request: payload => ({
-      promise: call(payload, (value): value is unknown => typeof value === 'object' && value !== null),
-      // 云函数调用只返回 Promise，媒体适配器负责隔离中止后的回执。
-      abort() {},
-    }),
-  }, uploadHost)
-  return (draftId: string, boundImages?: readonly CommunityBoundDraftImage[]) => createCommunityMediaDraft({
-    draftId,
-    boundImages,
-    createLocalImageId: newCommunityId,
-    now,
-    currentCredential: identity.currentCredential,
-    media: source,
-    storage,
-  })
+  const source = options.source ?? createWechatCommunityMediaSource()
+  const storage = createWechatCommunityMediaStorage({ target, send, createActionKey, now }, options.uploadHost)
+  return (draftId: string, boundImages?: readonly CommunityBoundDraftImage[], expectedRevision?: number) =>
+    createCommunityMediaDraft({
+      draftId,
+      boundImages,
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      createLocalImageId: newCommunityId,
+      now,
+      currentCredential,
+      media: source,
+      storage,
+    })
 }
 
-export const createComposeImages = import.meta.env?.PLATFORM === 'weapp'
-  ? createComposeImageFactory(cloudRuntime, {
-      cloudEnv: import.meta.env.VITE_PRECISION_CLOUD_ENV,
-      imageOrigin: import.meta.env.VITE_PRECISION_COMMUNITY_IMAGE_ORIGIN,
-      uploadOrigin: import.meta.env.VITE_PRECISION_COMMUNITY_UPLOAD_ORIGIN,
+const media = hubCommunityRuntime?.media
+const identity = hubCommunityRuntime?.identity
+
+export const createComposeImages = import.meta.env?.PLATFORM === 'weapp' && media && identity
+  ? createComposeImageFactory({
+      target: media.target,
+      send: media.send,
+      createActionKey: media.createActionKey,
+      currentCredential: identity.currentCredential,
     })
   : undefined
