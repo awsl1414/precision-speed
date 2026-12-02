@@ -28,9 +28,11 @@ export interface Summary {
   readonly latencyMs: number
 }
 
-// Hub 新合同的保存正文只含 summary；旧 consentRevision 属未知字段，带之即 422。
+// Hub 合同的保存正文是 `{ summary, intent }`；`intent` 缺省 `auto`，`explicit` 只绕过部署开关。
+// 旧 consentRevision 属未知字段，带之即 422。
 export interface SaveBody {
   readonly summary: Summary
+  readonly intent: 'auto' | 'explicit'
 }
 
 function isWireId(value: unknown): value is string {
@@ -49,15 +51,22 @@ function isTime(value: unknown): value is number {
  * 严格校验即将发出的保存正文：字段集合只能是 `summary`，且摘要字段完整合规。
  * 旧版本会把 `consentRevision` 一并发出，Hub 现在按未知字段 422 拒绝，这里先拦在本端。
  */
+const SAVE_BODY_KEYS = new Set(['summary', 'intent'])
+
 export function isSaveBody(value: unknown): value is SaveBody {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false
   }
-  const keys = Object.keys(value)
-  if (keys.length !== 1 || keys[0] !== 'summary') {
+  const candidate = value as { readonly summary?: unknown, readonly intent?: unknown }
+  const keys = Object.keys(candidate)
+  // 允许的键集合只有 `summary` 与可选的 `intent`；其他旧同意字段一律拦在本端。
+  if (!keys.includes('summary') || keys.some(key => !SAVE_BODY_KEYS.has(key))) {
     return false
   }
-  const summary = (value as { readonly summary?: unknown }).summary
+  if (candidate.intent !== undefined && candidate.intent !== 'auto' && candidate.intent !== 'explicit') {
+    return false
+  }
+  const summary = candidate.summary
   if (typeof summary !== 'object' || summary === null || Array.isArray(summary)) {
     return false
   }
@@ -69,7 +78,7 @@ export function isSaveBody(value: unknown): value is SaveBody {
 
 export interface SaveReceipt {
   readonly resultId: string
-  readonly revision: string
+  readonly resultRevision: string
   readonly retainedUntilMs: number
   readonly comparisonKey: string
 }

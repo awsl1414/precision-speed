@@ -33,7 +33,7 @@ function privateResult(resultId = RESULT_ID, overrides: Data = {}) {
   return {
     resultId,
     roundId: 'd0000000-0000-4000-8000-000000000001',
-    revision: 'fixture-result-rev-3',
+    resultRevision: 'fixture-result-rev-3',
     summary: summary(),
     savedAtMs: COMPLETED_AT + 500,
     retainedUntilMs: COMPLETED_AT + 1209600000,
@@ -390,7 +390,7 @@ test('删除远端与本机独立：删除须确认并带私存版本，本机�
   assert.equal(detail.state('sheet'), 'delete-remote')
   detail.tap('history-publication-sheet', 'confirm')
   assert.equal(f.calls[2].request.method, 'DELETE')
-  assert.equal(f.calls[2].request.headers['X-Expected-Revision'], 'fixture-result-rev-3')
+  assert.equal(f.calls[2].request.headers['X-Expected-Result-Revision'], 'fixture-result-rev-3')
   f.calls[2].reply({ action: 'delete', key: ACTION_KEY, outcome: 'applied', appliedAtMs: NOW, result: { resultId: RESULT_ID } })
   await tick()
   assert.equal(detail.state('remoteStatus'), 'deleted')
@@ -419,7 +419,7 @@ test('认领只在双证作用域出现，预览与确认分开且不自动上�
     claimToken: 'fixture-claim-token-1',
     expiresAtMs: Date.now() + 60000,
     resultId: RESULT_ID,
-    revision: 'fixture-result-rev-3',
+    resultRevision: 'fixture-result-rev-3',
     summary: summary(),
     retainedUntilMs: COMPLETED_AT + 1209600000,
   }, 201)
@@ -434,7 +434,7 @@ test('认领只在双证作用域出现，预览与确认分开且不自动上�
     key: ACTION_KEY,
     outcome: 'applied',
     appliedAtMs: NOW,
-    result: { resultId: RESULT_ID, revision: 'fixture-result-rev-claimed', retainedUntilMs: COMPLETED_AT + 1209600000, comparisonKey: 'fixture-comparison-key' },
+    result: { resultId: RESULT_ID, resultRevision: 'fixture-result-rev-claimed', retainedUntilMs: COMPLETED_AT + 1209600000, comparisonKey: 'fixture-comparison-key' },
   })
   await tick()
   assert.equal(f.calls[4].request.method, 'GET')
@@ -487,7 +487,7 @@ test('公开状态待核对：未决动作显示「待核对」，核对后删�
   assert.equal(detail.state('sheet'), 'delete-remote')
   detail.tap('history-publication-sheet', 'confirm')
   assert.equal(f.calls[6].request.method, 'DELETE')
-  assert.equal(f.calls[6].request.headers['X-Expected-Revision'], 'fixture-result-rev-3')
+  assert.equal(f.calls[6].request.headers['X-Expected-Result-Revision'], 'fixture-result-rev-3')
   f.calls[6].reply({ action: 'delete', key: String(f.calls[6].request.headers['Idempotency-Key']), outcome: 'applied', appliedAtMs: NOW, result: { resultId: RESULT_ID } })
   await tick()
   assert.equal(detail.state('remoteStatus'), 'deleted')

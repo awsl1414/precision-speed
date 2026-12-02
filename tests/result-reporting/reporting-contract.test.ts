@@ -66,7 +66,7 @@ function harness(options: Partial<ReportingPorts> = {}) {
     key: ROUND_ID,
     outcome: 'applied',
     appliedAtMs: COMPLETED_AT,
-    result: { resultId: RESULT_ID, revision: 'fixture-result-1', retainedUntilMs: COMPLETED_AT + 86_400_000, comparisonKey: 'fixture-comparison-key' },
+    result: { resultId: RESULT_ID, resultRevision: 'fixture-result-1', retainedUntilMs: COMPLETED_AT + 86_400_000, comparisonKey: 'fixture-comparison-key' },
   }
   const reporter = createOriginalRoundReporting({
     now: () => now,
@@ -111,9 +111,12 @@ function harness(options: Partial<ReportingPorts> = {}) {
   }
 }
 
-test('保存正文严格只有 summary：旧 consentRevision 不再构造，也不会出站', async () => {
+test('保存正文只有 summary 与 intent：旧 consentRevision 不再构造，也不会出站', async () => {
+  assert.equal(isSaveBody({ summary: SUMMARY, intent: 'auto' }), true)
   assert.equal(isSaveBody({ summary: SUMMARY }), true)
-  // 旧合同正文必须被本端拒绝：字段集合只能是 summary。
+  assert.equal(isSaveBody({ summary: SUMMARY, intent: 'explicit' }), true)
+  // 非法 intent 与旧合同正文必须被本端拒绝。
+  assert.equal(isSaveBody({ summary: SUMMARY, intent: 'manual' }), false)
   assert.equal(isSaveBody({ summary: SUMMARY, consentRevision: 'fixture-consent-1' }), false)
   assert.equal(isSaveBody({ consentRevision: 'fixture-consent-1' }), false)
   assert.equal(isSaveBody({ summary: { ...SUMMARY, extra: 1 } }), false)
@@ -126,8 +129,9 @@ test('保存正文严格只有 summary：旧 consentRevision 不再构造，也�
   assert.equal(round.status().kind, 'ready')
   const writing = round.dispatch()
   assert.equal(h.writes.length, 1)
-  assert.deepEqual(h.writes[0]?.body, { summary: SUMMARY })
-  assert.deepEqual(Object.keys(h.writes[0]?.body ?? {}), ['summary'])
+  // 测速结束的自动上报固定用 `auto`；`explicit` 只用于历史里手动选择上传。
+  assert.deepEqual(h.writes[0]?.body, { summary: SUMMARY, intent: 'auto' })
+  assert.deepEqual(Object.keys(h.writes[0]?.body ?? {}), ['summary', 'intent'])
   h.response.resolve({ scope: h.authorization.scope, status: 201, body: h.receipt })
   await writing
   assert.equal(round.status().kind, 'confirmed')

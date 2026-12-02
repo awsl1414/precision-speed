@@ -1,4 +1,5 @@
 import type { HubBodyValue, HubHttpRequest, HubHttpResponse, HubTask } from './transport.ts'
+import { isPrintableActionKey } from './contract.ts'
 import { requestPolicy } from './transport.ts'
 
 export type HubSessionSnapshot = { readonly generation: number, readonly kind: 'guest' | 'unavailable' }
@@ -28,8 +29,9 @@ export interface HubCommunityBinding {
     readonly body?: HubHttpRequest['body']
   }) => 'public' | 'member' | undefined
   /**
-   * 该路由是否需要动作头（`Idempotency-Key` 与 `X-Mutation-Started-At-Ms`）。
-   * 省略时所有非 GET 都必须带；图票签发是唯一无动作头的写入口（每次都是新签发）。
+   * 该路由是否需要动作键 `Idempotency-Key`。省略时所有非 GET 都必须带；
+   * 图票签发是唯一无动作键的写入口（每次都是新签发）。
+   * 契约已删除客户端动作时间头，这里不再校验或转发 `X-Mutation-Started-At-Ms`。
    */
   readonly requiresAction?: (route: {
     readonly method: HubHttpRequest['method']
@@ -37,9 +39,19 @@ export interface HubCommunityBinding {
   }) => boolean
 }
 
+function hasControlCharacters(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index)
+    if (code < 0x20 || code === 0x7F) {
+      return true
+    }
+  }
+  return false
+}
+
 function canonicalComponent(wire: string, segment: boolean): boolean {
   const value = decodeURIComponent(wire)
-  return !!value && encodeURIComponent(value) === wire && !/[\x00-\x1F\x7F]/.test(value)
+  return !!value && encodeURIComponent(value) === wire && !hasControlCharacters(value)
     // 拒绝二次解码和路径归一化歧义，同时保留 R7 按段编码的普通 ID。
     && (!segment || (!/\\|%[0-9a-f]{2}/i.test(value) && !value.split('/').some(part => part === '.' || part === '..')))
 }
@@ -50,11 +62,15 @@ export function validCommunityPrefix(prefix: unknown): prefix is string {
 }
 
 function snapshotRecord(input: unknown): Readonly<Record<string, unknown>> | undefined {
-  if (!input || typeof input !== 'object' || Object.getPrototypeOf(input) !== Object.prototype) { return }
+  if (!input || typeof input !== 'object' || Object.getPrototypeOf(input) !== Object.prototype) {
+    return
+  }
   const fields: Record<string, unknown> = {}
   for (const key of Object.getOwnPropertyNames(input)) {
     const field = Object.getOwnPropertyDescriptor(input, key)
-    if (!field?.enumerable || !('value' in field) || key === '__proto__' || key === 'toJSON') { return }
+    if (!field?.enumerable || !('value' in field) || key === '__proto__' || key === 'toJSON') {
+      return
+    }
     fields[key] = field.value
   }
   return Object.freeze(fields)
@@ -140,7 +156,9 @@ function requestPath(tail: string): { path: string, query: string } | undefined 
   const split = tail.indexOf('?')
   const path = split < 0 ? tail : tail.slice(0, split)
   const query = split < 0 ? '' : tail.slice(split + 1)
-  if (!path.slice(1).split('/').every(segment => canonicalComponent(segment, true))) { return }
+  if (!path.slice(1).split('/').every(segment => canonicalComponent(segment, true))) {
+    return
+  }
   if (split >= 0) {
     const keys = new Set<string>()
     for (const pair of query.split('&')) {
@@ -172,25 +190,29 @@ export function scopedRequest(
     return
   }
   const route = requestPath(url.slice(root.length))
-  if (!route) { return }
+  if (!route) {
+    return
+  }
 
   const supplied = snapshotRecord(headers)
-  if (supplied?.['Cache-Control'] !== 'no-store') { return }
+  if (supplied?.['Cache-Control'] !== 'no-store') {
+    return
+  }
   const output: Record<string, string> = { 'Cache-Control': 'no-store' }
   if (method !== 'GET') {
     const key = supplied['Idempotency-Key']
-    const time = supplied['X-Mutation-Started-At-Ms']
     if (binding.requiresAction?.({ method, path: route.path }) === false) {
-      // 图票签发不带动作头，每次调用都是新签发；带了反而说明调用方弄错了路由。
-      if (key !== undefined || time !== undefined) { return }
+      // 图票签发不带动作键，每次调用都是新签发；带了反而说明调用方弄错了路由。
+      if (key !== undefined) {
+        return
+      }
     }
     else {
-      if (kind !== 'member' || typeof key !== 'string' || !/^[!-~]{1,128}$/.test(key) || key.trim() !== key
-        || typeof time !== 'string' || !/^(?:0|[1-9]\d*)$/.test(time) || String(Number(time)) !== time || !Number.isSafeInteger(Number(time))) {
+      // 动作键由 `createActionKey` 铸成规范小写 UUID v4；这里只把形状白名单收敛到可打印 ASCII。
+      if (kind !== 'member' || !isPrintableActionKey(key)) {
         return
       }
       output['Idempotency-Key'] = key
-      output['X-Mutation-Started-At-Ms'] = time
     }
   }
   let json: HubHttpRequest['body']
@@ -205,7 +227,11 @@ export function scopedRequest(
   else if (body !== undefined) {
     return
   }
-  if (Object.keys(supplied).some(key => !Object.hasOwn(output, key))) { return }
+  if (Object.keys(supplied).some(key => !Object.keys(output).includes(key))) {
+    return
+  }
   const permitted = access(Object.freeze({ method, ...route, ...(json && { body: json }) }))
-  if (permitted === 'public' || (permitted === 'member' && kind === 'member')) { return { url, method, ...requestPolicy, headers: output, ...(json && { body: json }) } }
+  if (permitted === 'public' || (permitted === 'member' && kind === 'member')) {
+    return { url, method, ...requestPolicy, headers: output, ...(json && { body: json }) }
+  }
 }

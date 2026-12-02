@@ -53,7 +53,7 @@ export interface OwnResultPublication {
 export interface OwnPrivateResult {
   readonly resultId: string
   readonly roundId: string
-  readonly revision: string
+  readonly resultRevision: string
   readonly summary: OwnResultSummary
   readonly savedAtMs: number
   readonly retainedUntilMs: number
@@ -99,19 +99,20 @@ export interface OwnClaimPreview {
   readonly claimToken: string
   readonly expiresAtMs: number
   readonly resultId: string
-  readonly revision: string
+  readonly resultRevision: string
   readonly summary: OwnResultSummary
   readonly retainedUntilMs: number
 }
 
 export interface OwnClaimApplied {
   readonly resultId: string
-  readonly revision: string
+  readonly resultRevision: string
   readonly retainedUntilMs: number
   readonly comparisonKey: string
 }
 
-export type OwnReceiptAction = 'save' | 'reporting' | 'delete' | 'claim' | 'publish' | 'unpublish'
+// 成绩域写操作的回执动作闭集；`reporting` 等已作废动作按 422 拒绝，不再保留分支。
+export type OwnReceiptAction = 'save' | 'delete' | 'claim' | 'publish' | 'unpublish'
 
 export interface OwnResultAppliedReceipt {
   readonly action: OwnReceiptAction
@@ -141,7 +142,7 @@ export function isUuidV4(value: unknown): value is string {
   return typeof value === 'string' && value.length === 36 && uuidV4.test(value)
 }
 
-// 私存 revision 与 publicationRevision 是 1-128 字节的不透明 ASCII 令牌，不是正安全整数。
+// 私存 resultRevision 与 publicationRevision 是 1-128 字节的不透明 ASCII 令牌，不是正安全整数。
 export function isOpaqueToken(value: unknown): value is string {
   return typeof value === 'string' && wireId.test(value)
 }
@@ -282,7 +283,7 @@ function readPublication(value: unknown, summary: OwnResultSummary, now: number)
 }
 
 export function readPrivateResult(value: unknown, now: number): OwnPrivateResult | undefined {
-  if (!record(value) || !isUuidV4(value.resultId) || !isUuidV4(value.roundId) || !isOpaqueToken(value.revision)
+  if (!record(value) || !isUuidV4(value.resultId) || !isUuidV4(value.roundId) || !isOpaqueToken(value.resultRevision)
     || !isTime(value.savedAtMs) || !isTime(value.retainedUntilMs) || !isOpaqueToken(value.comparisonKey)) {
     return
   }
@@ -298,7 +299,7 @@ export function readPrivateResult(value: unknown, now: number): OwnPrivateResult
   return {
     resultId: value.resultId,
     roundId: value.roundId,
-    revision: value.revision,
+    resultRevision: value.resultRevision,
     summary,
     savedAtMs: value.savedAtMs,
     retainedUntilMs: value.retainedUntilMs,
@@ -403,7 +404,7 @@ export function readPublicationChange(value: unknown, resultId: string, now: num
 }
 
 export function readClaimPreview(value: unknown, resultId: string, now: number): OwnClaimPreview | undefined {
-  if (!record(value) || value.resultId !== resultId || !isOpaqueToken(value.revision)
+  if (!record(value) || value.resultId !== resultId || !isOpaqueToken(value.resultRevision)
     || typeof value.claimToken !== 'string' || !value.claimToken || value.claimToken.length > 4096
     || !isTime(value.expiresAtMs) || value.expiresAtMs <= now
     || !isTime(value.retainedUntilMs) || value.retainedUntilMs <= now) {
@@ -417,23 +418,67 @@ export function readClaimPreview(value: unknown, resultId: string, now: number):
     claimToken: value.claimToken,
     expiresAtMs: value.expiresAtMs,
     resultId,
-    revision: value.revision,
+    resultRevision: value.resultRevision,
     summary,
     retainedUntilMs: value.retainedUntilMs,
   }
 }
 
 export function readClaimApplied(value: unknown, resultId: string, now: number): OwnClaimApplied | undefined {
-  if (!record(value) || value.resultId !== resultId || !isOpaqueToken(value.revision)
+  if (!record(value) || value.resultId !== resultId || !isOpaqueToken(value.resultRevision)
     || !isTime(value.retainedUntilMs) || value.retainedUntilMs <= now || !isOpaqueToken(value.comparisonKey)) {
     return
   }
   return {
     resultId,
-    revision: value.revision,
+    resultRevision: value.resultRevision,
     retainedUntilMs: value.retainedUntilMs,
     comparisonKey: value.comparisonKey,
   }
+}
+
+// 保存回执：`disabled` 表示部署未接收本轮上报，未写入任何行；`applied` 的 `result`
+// 可能为 null（原主体已无权查看时脉敏），客户端 MUST NOT 把 null 当失败。
+export interface OwnSaveReceipt {
+  readonly resultId: string
+  readonly resultRevision: string
+  readonly retainedUntilMs: number
+  readonly comparisonKey: string
+}
+
+export type OwnSaveOutcome
+  = | { readonly outcome: 'applied', readonly result: OwnSaveReceipt | null }
+    | { readonly outcome: 'disabled' }
+
+function readSaveReceipt(value: unknown, resultId: string, now: number): OwnSaveReceipt | undefined {
+  if (!record(value) || value.resultId !== resultId || !isOpaqueToken(value.resultRevision)
+    || !isTime(value.retainedUntilMs) || value.retainedUntilMs <= now || !isOpaqueToken(value.comparisonKey)) {
+    return
+  }
+  return {
+    resultId,
+    resultRevision: value.resultRevision,
+    retainedUntilMs: value.retainedUntilMs,
+    comparisonKey: value.comparisonKey,
+  }
+}
+
+export function readSaveOutcome(value: unknown, resultId: string, now: number): OwnSaveOutcome | undefined {
+  if (!record(value)) {
+    return
+  }
+  if (value.outcome === 'disabled') {
+    return value.action === 'save' && value.key === resultId ? { outcome: 'disabled' } : undefined
+  }
+  const receipt = readReceipt(value, 'save', resultId)
+  if (!receipt || receipt.outcome !== 'applied') {
+    return
+  }
+  if (receipt.result === null) {
+    return { outcome: 'applied', result: null }
+  }
+  const result = readSaveReceipt(receipt.result, resultId, now)
+  return result ? { outcome: 'applied', result } : undefined
 }
 
 // 回执只认原动作与原键；`unresolved` 不证明未提交，普通 404 也不解释为确定失败。
@@ -458,7 +503,7 @@ export function readDeleteReceiptResult(value: unknown, resultId: string): { rea
 }
 
 export function isReceiptAction(value: unknown): value is OwnReceiptAction {
-  return value === 'save' || value === 'reporting' || value === 'delete'
+  return value === 'save' || value === 'delete'
     || value === 'claim' || value === 'publish' || value === 'unpublish'
 }
 

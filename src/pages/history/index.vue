@@ -85,10 +85,10 @@ function resetRemote() {
   remoteStatus.value = 'unavailable'
 }
 
-function toView(asOfMs: number, record: { resultId: string, revision: string, summary: HistoryOwnResultView['summary'], retainedUntilMs: number, publication: HistoryOwnResultView['publication'] }): HistoryOwnResultView {
+function toView(asOfMs: number, record: { resultId: string, resultRevision: string, summary: HistoryOwnResultView['summary'], retainedUntilMs: number, publication: HistoryOwnResultView['publication'] }): HistoryOwnResultView {
   return {
     resultId: record.resultId,
-    revision: record.revision,
+    resultRevision: record.resultRevision,
     summary: record.summary,
     completedAtMs: record.summary.completedAtMs,
     retainedUntilMs: record.retainedUntilMs,

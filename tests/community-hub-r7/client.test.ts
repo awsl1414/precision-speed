@@ -191,7 +191,8 @@ test('五项写操作只发送锁定形状；两种作者重提分别发保存�
     ['DELETE', '/replies/r1', 'remove-reply', undefined],
   ])
   for (const write of writes) {
-    assert.equal(write.headers['X-Mutation-Started-At-Ms'], String(time))
+    // 契约已删除客户端动作时间头。
+    assert.equal(write.headers['X-Mutation-Started-At-Ms'], undefined)
     assert.equal(write.headers['Content-Type'], write.method === 'POST' ? 'application/json' : undefined)
     assert.equal(Object.hasOwn(write, 'body'), write.method === 'POST')
   }

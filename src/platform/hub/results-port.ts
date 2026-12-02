@@ -1,5 +1,6 @@
 import type { HubSessionSnapshot } from './community-port.ts'
 import type { HubHttpRequest, HubHttpResponse, HubTask } from './transport.ts'
+import { isCanonicalIdempotencyKey, PUBLICATION_REVISION_HEADER, RESULT_REVISION_HEADER } from './contract.ts'
 import { requestPolicy } from './transport.ts'
 
 // 本人成绩出口与社区出口共用会话内核和唯一 Bearer，但路径、方法与头策略独立。
@@ -16,12 +17,15 @@ export interface HubScopedResultsBinding {
 
 // 对齐 features/history/hub-results-client.ts 的 OwnResultsRequest：path 是含应用根的完整 URL，
 // query 是未编码的键值对。平台层只在这里把它转成单一 URL，避免业务层拼接查询串。
+// 保存正文的 `summary` 是扁平原件对象，所以正文值允许一层扁平对象，其余写动作仍是标量。
+export type HubResultsBodyValue = string | number | boolean | Readonly<Record<string, string | number>>
+
 export interface HubResultsRequest {
   readonly method: 'GET' | 'POST' | 'PUT' | 'DELETE'
   readonly path: string
   readonly query?: readonly (readonly [string, string])[]
   readonly headers?: Readonly<Record<string, string>>
-  readonly body?: Readonly<Record<string, string | number | boolean>>
+  readonly body?: Readonly<Record<string, HubResultsBodyValue>>
 }
 
 export interface HubResultsPort {
@@ -125,7 +129,27 @@ function validBody(body: unknown): body is HubHttpRequest['body'] {
     || (typeof value === 'number' && Number.isFinite(value)))
 }
 
-type RouteKind = 'list' | 'item' | 'publication-preview' | 'publication' | 'claim-previews' | 'claim' | 'receipt'
+const SAVE_BODY_KEYS = new Set(['summary', 'intent'])
+
+/**
+ * 保存正文只允许 `summary`（扁平、全标量）与可选的 `intent`。
+ * 旧同意字段是未知字段，带之即 422，所以在出站前先拦。
+ */
+function validSaveBody(body: unknown): body is Readonly<Record<string, HubResultsBodyValue>> {
+  if (!record(body) || !Object.keys(body).includes('summary')
+    || Object.keys(body).some(key => !SAVE_BODY_KEYS.has(key))) {
+    return false
+  }
+  const intent = body.intent
+  if (intent !== undefined && intent !== 'auto' && intent !== 'explicit') {
+    return false
+  }
+  const summary = body.summary
+  return record(summary) && Object.values(summary).every(value => typeof value === 'string'
+    || (typeof value === 'number' && Number.isFinite(value)))
+}
+
+type RouteKind = 'list' | 'item' | 'save' | 'publication-preview' | 'publication' | 'claim-previews' | 'claim' | 'receipt'
 
 function resultRoute(path: string, method: HubResultsRequest['method']): RouteKind | undefined {
   const segments = path.split('/')
@@ -147,7 +171,11 @@ function resultRoute(path: string, method: HubResultsRequest['method']): RouteKi
     return
   }
   if (tail.length === 1) {
-    return method === 'GET' || method === 'DELETE' ? 'item' : undefined
+    if (method === 'GET' || method === 'DELETE') {
+      return 'item'
+    }
+    // 保存用路径上的 resultId 作幂等键，不带 `Idempotency-Key`。
+    return method === 'PUT' ? 'save' : undefined
   }
   if (tail.length !== 2) {
     return
@@ -206,43 +234,56 @@ export function scopedResultsRequest(
   const output: Record<string, string> = { 'Cache-Control': 'no-store' }
   let json: HubHttpRequest['body']
   if (method === 'DELETE') {
-    const revision = supplied['X-Expected-Revision']
-    const publicationRevision = supplied['X-Expected-Publication-Revision']
+    const resultRevision = supplied[RESULT_REVISION_HEADER]
+    const publicationRevision = supplied[PUBLICATION_REVISION_HEADER]
     // 删除要么按私存版本，要么按公开版本，二者不能同时出现；两者都必须带动作键。
-    if ((revision === undefined) === (publicationRevision === undefined)) {
+    if ((resultRevision === undefined) === (publicationRevision === undefined)) {
       return
     }
     const key = supplied['Idempotency-Key']
-    if (typeof key !== 'string' || !OPAQUE.test(key)) {
+    if (!isCanonicalIdempotencyKey(key)) {
       return
     }
     output['Idempotency-Key'] = key
-    if (revision !== undefined) {
-      if (!OPAQUE.test(revision)) {
+    if (resultRevision !== undefined) {
+      if (!OPAQUE.test(resultRevision)) {
         return
       }
-      output['X-Expected-Revision'] = revision
+      output[RESULT_REVISION_HEADER] = resultRevision
     }
     if (publicationRevision !== undefined) {
       if (!OPAQUE.test(publicationRevision)) {
         return
       }
-      output['X-Expected-Publication-Revision'] = publicationRevision
+      output[PUBLICATION_REVISION_HEADER] = publicationRevision
     }
   }
-  if (method === 'POST' || method === 'PUT') {
-    const key = supplied['Idempotency-Key']
-    if (typeof key !== 'string' || !OPAQUE.test(key)) {
+  else if (route === 'save') {
+    // 契约 3.3：保存正文是 `{ summary, intent }`；幂等键是路径上的 resultId，
+    // 因此不要求也不接受 `Idempotency-Key`。
+    if (supplied['Idempotency-Key'] !== undefined) {
       return
     }
-    output['Idempotency-Key'] = key
-    // 认领预览是空体 POST；其余写动作必须带 JSON 正文。
+    if (supplied['Content-Type'] !== 'application/json' || !validSaveBody(body)) {
+      return
+    }
+    json = Object.freeze({ ...body })
+    output['Content-Type'] = 'application/json'
+  }
+  else if (method === 'POST' || method === 'PUT') {
+    // 契约 1.6：只签发能力令牌的 POST（认领预览）是安全动作，
+    // 不得携带 `Idempotency-Key`；其余写动作必须带。
     if (route === 'claim-previews') {
-      if (body !== undefined || supplied['Content-Type'] !== undefined) {
+      if (body !== undefined || supplied['Content-Type'] !== undefined || supplied['Idempotency-Key'] !== undefined) {
         return
       }
     }
     else {
+      const key = supplied['Idempotency-Key']
+      if (!isCanonicalIdempotencyKey(key)) {
+        return
+      }
+      output['Idempotency-Key'] = key
       if (supplied['Content-Type'] !== 'application/json' || !validBody(body)) {
         return
       }

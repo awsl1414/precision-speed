@@ -18,7 +18,7 @@ import { failure, ok, PUBLICATION_WINDOW_MS } from './hub-results-contract.ts'
 
 export interface HistoryOwnResultView {
   readonly resultId: string
-  readonly revision: string
+  readonly resultRevision: string
   readonly summary: OwnResultSummary
   readonly completedAtMs: number
   readonly retainedUntilMs: number
@@ -54,7 +54,7 @@ export interface DeleteReview {
   readonly kind: 'delete-review'
   readonly reviewId: string
   readonly resultId: string
-  readonly expectedRevision: string
+  readonly expectedResultRevision: string
   readonly retainedUntilMs: number
   readonly reviewedAtMs: number
 }
@@ -63,7 +63,7 @@ export interface ClaimReview {
   readonly kind: 'claim-review'
   readonly reviewId: string
   readonly resultId: string
-  readonly claimedRevision: string
+  readonly resultRevision: string
   readonly claimToken: string
   readonly summary: OwnResultSummary
   readonly expiresAtMs: number
@@ -145,7 +145,7 @@ export function createHistoryPublicationFlows(deps: {
   function view(record: OwnPrivateResult, claimable: boolean, asOfMs: number): HistoryOwnResultView {
     return {
       resultId: record.resultId,
-      revision: record.revision,
+      resultRevision: record.resultRevision,
       summary: record.summary,
       completedAtMs: record.summary.completedAtMs,
       retainedUntilMs: record.retainedUntilMs,
@@ -272,7 +272,7 @@ export function createHistoryPublicationFlows(deps: {
           return ok(issue({
             kind: 'delete-review' as const,
             resultId,
-            expectedRevision: result.value.revision,
+            expectedResultRevision: result.value.resultRevision,
             retainedUntilMs: result.value.retainedUntilMs,
             reviewedAtMs: now(),
           }))
@@ -290,7 +290,7 @@ export function createHistoryPublicationFlows(deps: {
         return delivered(failure('UNAVAILABLE'))
       }
       pending.set(review.resultId, { action: 'delete', key: actionKey })
-      const task = deps.results.remove(review.resultId, { revision: review.expectedRevision, actionKey })
+      const task = deps.results.remove(review.resultId, { resultRevision: review.expectedResultRevision, actionKey })
       return {
         cancel: task.cancel,
         result: task.result.then(result => settle(review.resultId, result)),
@@ -316,7 +316,7 @@ export function createHistoryPublicationFlows(deps: {
           return ok(issue({
             kind: 'claim-review' as const,
             resultId,
-            claimedRevision: preview.revision,
+            resultRevision: preview.resultRevision,
             claimToken: preview.claimToken,
             summary: preview.summary,
             expiresAtMs: preview.expiresAtMs,

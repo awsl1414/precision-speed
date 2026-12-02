@@ -62,7 +62,7 @@ export function privateResult(overrides: Record<string, unknown> = {}) {
   return {
     resultId: RESULT_ID,
     roundId: ROUND_ID,
-    revision: REVISION,
+    resultRevision: REVISION,
     summary: summary(),
     savedAtMs: COMPLETED_AT + 500,
     retainedUntilMs: COMPLETED_AT + RETENTION_MS,
@@ -130,7 +130,7 @@ export function claimReceipt(key = ACTION_KEY) {
     appliedAtMs: NOW,
     result: {
       resultId: RESULT_ID,
-      revision: 'fixture-result-rev-claimed',
+      resultRevision: 'fixture-result-rev-claimed',
       retainedUntilMs: COMPLETED_AT + RETENTION_MS,
       comparisonKey: 'fixture-comparison-key',
     },
@@ -142,7 +142,7 @@ export function claimPreview(overrides: Record<string, unknown> = {}) {
     claimToken: CLAIM_TOKEN,
     expiresAtMs: NOW + 60000,
     resultId: RESULT_ID,
-    revision: REVISION,
+    resultRevision: REVISION,
     summary: summary(),
     retainedUntilMs: COMPLETED_AT + RETENTION_MS,
     ...overrides,

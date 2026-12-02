@@ -233,7 +233,7 @@ test('远端删除先重读当前私存版本，版本冲突定义为终态并�
   const task = flows.remove((review as { ok: true, value: DeleteReview }).value)
   const [call] = host.calls.slice(1)
   assert.equal(call.request.method, 'DELETE')
-  assert.equal(call.request.headers?.['X-Expected-Revision'], privateResult().revision)
+  assert.equal(call.request.headers?.['X-Expected-Result-Revision'], privateResult().resultRevision)
   assert.equal(call.request.headers?.['Idempotency-Key'], ACTION_KEY)
   call.reply(errorBody('revision_conflict'), 409)
   const result = await task.result
@@ -297,7 +297,7 @@ test('认领是两段独立确认：claim-previews 之后才提交 claim', async
   assert.equal(host.calls[1].request.headers?.['Idempotency-Key'], ACTION_KEY)
   host.calls[1].reply(claimReceipt())
   const applied = await task.result
-  assert.equal(applied.ok && applied.value.revision, 'fixture-result-rev-claimed')
+  assert.equal(applied.ok && applied.value.resultRevision, 'fixture-result-rev-claimed')
 })
 
 test('认领失败保留原状态与待核，不替换账号或重放', async (t) => {
@@ -348,7 +348,7 @@ test('换号或退出清掉待核回执，迟到成功回执不改判为已上�
 test('页面操作矩阵按状态、待核与截止决定，不把本机记录当本人状态', () => {
   const base = {
     resultId: RESULT_ID,
-    revision: 'rev-1',
+    resultRevision: 'rev-1',
     summary: privateResult().summary,
     completedAtMs: COMPLETED_AT,
     retainedUntilMs: COMPLETED_AT + 1209600000,

@@ -117,7 +117,6 @@ test('预留 → 写字节到签发地址 → 完成三步都走 Hub，动作头
       'Cache-Control': 'no-store',
       'Content-Type': 'application/json',
       'Idempotency-Key': 'action-1',
-      'X-Mutation-Started-At-Ms': '100',
     },
     body: { images: [reservation] },
   })
@@ -153,7 +152,6 @@ test('预留 → 写字节到签发地址 → 完成三步都走 Hub，动作头
       'Cache-Control': 'no-store',
       'Content-Type': 'application/json',
       'Idempotency-Key': 'action-2',
-      'X-Mutation-Started-At-Ms': '100',
     },
     // 合同要求正文必须是 `{}`。
     body: {},

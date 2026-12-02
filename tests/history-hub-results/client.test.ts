@@ -10,17 +10,22 @@ import {
   APP_KEY,
   claimPreview,
   claimReceipt,
+  COMPLETED_AT,
   createHost,
   deleteReceipt,
   ENVIRONMENT,
   errorBody,
+  NOW,
   ORIGIN,
   privateResult,
   publicationPreview,
   publicationReceipt,
   RESULT_ID,
   resultsPage,
+  RETENTION_MS,
+  REVISION,
   SECOND_ACTION_KEY,
+  summary,
   tick,
 } from './fixture.ts'
 
@@ -78,7 +83,7 @@ test('列表使用 limit 默认 20、no-store 与编码游标，响应经过严�
   assert.equal((await second.result).ok, true)
 
   const broken = instance.list(scopeOf(host))
-  host.calls[2].reply({ items: [{ ...privateResult(), revision: '' }], nextCursor: null, asOfMs: 1796083200000 })
+  host.calls[2].reply({ items: [{ ...privateResult(), resultRevision: '' }], nextCursor: null, asOfMs: 1796083200000 })
   const failed = await broken.result
   assert.equal(failed.ok, false)
   assert.equal((failed as { error: { code: string } }).error.code, 'PROTOCOL')
@@ -93,8 +98,8 @@ test('非法入参在发出请求前就拒绝：resultId、limit、游标与令�
     instance.list(scope, { limit: 51 }),
     instance.list(scope, { cursor: '' }),
     instance.get(scope, 'not-a-uuid'),
-    instance.remove(scope, RESULT_ID, { revision: '', actionKey: ACTION_KEY }),
-    instance.remove(scope, RESULT_ID, { revision: 'rev-1', actionKey: 'not-a-key' }),
+    instance.remove(scope, RESULT_ID, { resultRevision: '', actionKey: ACTION_KEY }),
+    instance.remove(scope, RESULT_ID, { resultRevision: 'rev-1', actionKey: 'not-a-key' }),
     instance.publish(scope, RESULT_ID, { publicationRevision: 'rev-1', actionKey: 'x' }),
     instance.receipt(scope, 'delete', ''),
   ]) {
@@ -127,22 +132,22 @@ test('详情 404 与 503 分开报告；404 不降为不存在以外的任何状
   assert.equal((await malformed.result).ok, false)
 })
 
-test('远端删除带 X-Expected-Revision 与动作键，回执必须绑定同一结果与原键', async () => {
+test('远端删除带 X-Expected-Result-Revision 与动作键，回执必须绑定同一结果与原键', async () => {
   const host = createHost()
   const instance = client(host)
-  const task = instance.remove(scopeOf(host), RESULT_ID, { revision: privateResult().revision, actionKey: ACTION_KEY })
+  const task = instance.remove(scopeOf(host), RESULT_ID, { resultRevision: privateResult().resultRevision, actionKey: ACTION_KEY })
   const [call] = host.calls
   assert.equal(call.request.method, 'DELETE')
-  assert.equal(call.request.headers?.['X-Expected-Revision'], privateResult().revision)
+  assert.equal(call.request.headers?.['X-Expected-Result-Revision'], privateResult().resultRevision)
   assert.equal(call.request.headers?.['Idempotency-Key'], ACTION_KEY)
   call.reply(deleteReceipt())
   assert.deepEqual(await task.result, { ok: true, value: { resultId: RESULT_ID } })
 
-  const mismatched = instance.remove(scopeOf(host), RESULT_ID, { revision: privateResult().revision, actionKey: ACTION_KEY })
+  const mismatched = instance.remove(scopeOf(host), RESULT_ID, { resultRevision: privateResult().resultRevision, actionKey: ACTION_KEY })
   host.calls[1].reply({ ...deleteReceipt(), key: SECOND_ACTION_KEY })
   assert.equal((await mismatched.result).ok, false)
 
-  const unresolved = instance.remove(scopeOf(host), RESULT_ID, { revision: privateResult().revision, actionKey: ACTION_KEY })
+  const unresolved = instance.remove(scopeOf(host), RESULT_ID, { resultRevision: privateResult().resultRevision, actionKey: ACTION_KEY })
   host.calls[2].reply({ action: 'delete', key: ACTION_KEY, outcome: 'unresolved' })
   assert.equal((await unresolved.result).ok, false)
 })
@@ -205,7 +210,7 @@ test('认领预览与确认分别走 claim-previews 和 claim，且只发一条'
   assert.deepEqual(host.calls[1].request.body, { claimToken: 'fixture-claim-token-1' })
   host.calls[1].reply(claimReceipt())
   const applied = await claim.result
-  assert.equal(applied.ok && applied.value.revision, 'fixture-result-rev-claimed')
+  assert.equal(applied.ok && applied.value.resultRevision, 'fixture-result-rev-claimed')
 })
 
 test('回执只在原动作与原键内查询；unresolved 原样返回', async () => {
@@ -329,4 +334,58 @@ test('动作键只接受宿主安全随机源签发的规范小写 UUID v4', () 
   })
   assert.equal(hubHistoryResults.createActionKey(), undefined)
   unbindCrash()
+})
+
+test('保存用路径上的 resultId 作幂等键，正文带 intent，成功解析成 applied 回执', async () => {
+  const host = createHost()
+  const instance = client(host)
+  const scope = scopeOf(host)
+  const task = instance.save(scope, RESULT_ID, { summary: summary(), intent: 'auto' })
+  const [call] = host.calls
+  assert.equal(call.request.method, 'PUT')
+  assert.equal(call.request.path, `${ORIGIN}/api/v1/apps/${APP_KEY}/precision-speed/me/results/${RESULT_ID}`)
+  assert.equal(call.request.headers?.['Content-Type'], 'application/json')
+  // 保存不要求也不携带 Idempotency-Key：路径上的 resultId 就是幂等键。
+  assert.equal(call.request.headers?.['Idempotency-Key'], undefined)
+  assert.deepEqual(call.request.body, { summary: summary(), intent: 'auto' })
+  call.reply({
+    outcome: 'applied',
+    action: 'save',
+    key: RESULT_ID,
+    appliedAtMs: NOW,
+    result: {
+      resultId: RESULT_ID,
+      resultRevision: REVISION,
+      retainedUntilMs: COMPLETED_AT + RETENTION_MS,
+      comparisonKey: 'fixture-comparison-key',
+    },
+  })
+  const saved = await task.result
+  assert.equal(saved.ok, true)
+  assert.deepEqual(saved.ok && saved.value, {
+    outcome: 'applied',
+    result: {
+      resultId: RESULT_ID,
+      resultRevision: REVISION,
+      retainedUntilMs: COMPLETED_AT + RETENTION_MS,
+      comparisonKey: 'fixture-comparison-key',
+    },
+  })
+})
+
+test('保存 disabled 是部署未接收本轮上报，不是失败；非法 intent 与坏正文零流量', async () => {
+  const host = createHost()
+  const instance = client(host)
+  const scope = scopeOf(host)
+  const task = instance.save(scope, RESULT_ID, { summary: summary(), intent: 'explicit' })
+  const [call] = host.calls
+  assert.deepEqual(call.request.body, { summary: summary(), intent: 'explicit' })
+  call.reply({ outcome: 'disabled', action: 'save', key: RESULT_ID })
+  assert.deepEqual(await task.result, { ok: true, value: { outcome: 'disabled' } })
+
+  const count = host.calls.length
+  const invalid = await instance.save(scope, RESULT_ID, { summary: summary(), intent: 'manual' as never }).result
+  assert.equal(invalid.ok, false)
+  assert.equal((invalid as { error: { code: string } }).error.code, 'INVALID')
+  assert.equal(host.calls.length, count)
 })

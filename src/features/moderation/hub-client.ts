@@ -184,8 +184,8 @@ export function createHubModerationClient(input: HubCommunityPort | undefined): 
     }
     const headers: Record<string, string> = { 'Cache-Control': 'no-store' }
     if (write) {
+      // 契约已删除客户端动作时间头；动作窗口由服务端时钟与 `receipt_ttl_ms` 决定。
       headers['Idempotency-Key'] = write.action.key
-      headers['X-Mutation-Started-At-Ms'] = String(write.action.startedAtMs)
     }
     if (write?.body !== undefined) {
       headers['Content-Type'] = 'application/json'

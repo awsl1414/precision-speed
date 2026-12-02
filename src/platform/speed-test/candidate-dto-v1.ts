@@ -2,14 +2,14 @@ import type { CandidateBudget, CandidateEndpoint, RoundCandidate } from '../../f
 
 export const CANDIDATE_BODY_MAX_BYTES = 32 * 1024
 
-// 预算由 Hub 按 settings.products.precision_speed.budget 下发（默认每方向 10 秒、下载 1 GiB、
-// 上传 100 MiB），客户端不写死这组值，只校验它落在宿主能观测的范围内：
+// 预算由 Hub 按 settings.products.precision_speed.budget 下发，客户端不写死这组值，只校验它落在宿主能观测的范围内：
 // - 时间上界 60_000ms：wx.request 单次请求的 timeout 默认上限为 60 秒，更长的窗口无法在一次
 //   请求内观测完；超出的值按整条候选拒绝，不截断成上界。
-// - 字节上界 8 GiB（2^33）：预算只约束一次请求的字节数，超过它既没有宿主能承载，派生的速率
-//   也失去实际意义；该上界仍远低于 Number.MAX_SAFE_INTEGER，字节与速率计算保持精确。
+// - 字节上界取契约 1.8 声明的合计预算上限（11,000,000,000 B，即下载 10 GB + 上传 1 GB）。
+//   这不是前端执行的上限：执行只看候选下发的 `budget`；它只是解析时的安全边界，防止异常发布
+//   把派生速率推出可精确表示的范围。低于契约默认值会让合法发布被整条拒绝。
 export const CANDIDATE_BUDGET_MAX_MS = 60_000
-export const CANDIDATE_BUDGET_MAX_BYTES = 8 * 1024 ** 3
+export const CANDIDATE_BUDGET_MAX_BYTES = 11_000_000_000
 
 const TOKEN = /^[\w.-]{1,128}$/
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
