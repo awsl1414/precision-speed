@@ -101,11 +101,11 @@ test('七个读取入口，游客与本人投影分离，路径按段编码', as
   assert.ok(requests.every(r => !('Authorization' in r.headers) && !('Idempotency-Key' in r.headers)))
   f.change('member')
   assert.equal(requests.length, 3)
-  queue.push(response(200, page([author])), response(200, author), response(200, { post: null }), response(200, { nickname: null, canModerate: false }))
+  queue.push(response(200, page([author])), response(200, author), response(200, { post: null }), response(200, { nickname: null, canModerate: true }))
   assert.deepEqual(success(await client.mine().result).items, [author])
   assert.deepEqual(success(await client.myPost('p1').result), author)
   assert.equal(success(await client.draftStatus(caption.draftId).result).post, null)
-  assert.deepEqual(success(await client.context().result), { nickname: null, canModerate: false })
+  assert.deepEqual(success(await client.context().result), { nickname: null, canModerate: true }, '维护权限为真时如实读出，不能当成协议违约')
   assert.deepEqual(requests.map(r => `${r.method} ${r.url.slice(root.length)}`), [
     'GET /posts?category=networkExperience&limit=1',
     'GET /posts/p1',
@@ -153,7 +153,7 @@ test('拒绝旧信封、伪造字段、文字待审、坏时间、下架内容�
     queue.push(response(200, body))
     failed(await client.myPost('p1').result, 'PROTOCOL')
   }
-  queue.push(response(200, { nickname: null, canModerate: true }), response(200, { post: { ...published, publishedAtMs: time - 1 } }))
+  queue.push(response(200, { nickname: null, canModerate: 'true' }), response(200, { post: { ...published, publishedAtMs: time - 1 } }))
   failed(await client.context().result, 'PROTOCOL')
   failed(await client.draftStatus(caption.draftId).result, 'PROTOCOL')
   f.change('guest')

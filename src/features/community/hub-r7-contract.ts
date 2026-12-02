@@ -7,10 +7,12 @@ export function record(value: unknown): value is Record<string, unknown> {
 }
 
 export function shape<T>(required: { [K in keyof T]: Guard<T[K]> }): Guard<T>
+// eslint-disable-next-line ts/no-empty-object-type -- `{}` 是条件类型里「该键可省略」的判据，不是可赋值类型。
 export function shape<T extends object>(required: { [K in keyof T as {} extends Pick<T, K> ? never : K]: Guard<T[K]> }, optional: Record<string, Guard<unknown>>): Guard<T>
 export function shape(required: Record<string, Guard<unknown>>, optional: Record<string, Guard<unknown>> = {}): Guard<unknown> {
   // 小程序运行时没有 `Object.hasOwn`（ES2022）；这里只能用 ES5 的 hasOwnProperty。
   // 类型上 `value` 是 unknown，`Object.hasOwn` 也会因此报错。
+  // eslint-disable-next-line e18e/prefer-object-has-own -- 目标运行时不提供 Object.hasOwn。
   const owns = (value: unknown, key: string) => Object.prototype.hasOwnProperty.call(value, key)
   return (value): value is unknown => record(value)
     && Object.keys(required).every(key => owns(value, key) && required[key](value[key]))
@@ -47,7 +49,7 @@ export const id: Guard<string> = (value): value is string => text(value) && valu
 export const category = members('networkExperience', 'broadbandPlan')
 const state = members('published', 'rejected', 'reviewUnavailable', 'takenDown')
 const yes: Guard<true> = (value): value is true => value === true
-const no: Guard<false> = (value): value is false => value === false
+const flag: Guard<boolean> = (value): value is boolean => typeof value === 'boolean'
 // `imageIds` 与 `scoreReport` 是 T36 定的拒绝字段：Hub 对未交付的帖子附件回 422 not_implemented，
 // 并在这两个字段上标 `unsupported`。读侧靠它们把「能力未交付」与「用户填错」分开。
 const field = members('input', 'draftId', 'category', 'title', 'body', 'expectedRevision', 'unpublishedOnly', 'limit', 'idempotencyKey', 'mutationStartedAtMs', 'imageIds', 'scoreReport')
@@ -145,7 +147,9 @@ export interface Reply {
 export const reply = shape<Reply>({ replyId: id, nickname: text, body: text, publishedAtMs: integer }, { mine: yes })
 export const replyReceipt = shape({ reply: (value): value is Reply & { readonly mine: true } => reply(value) && value.mine === true, replyCount: positive })
 export const removed = shape({ removed: yes })
-export const context = shape({ nickname: nullable(text), canModerate: no })
+// `canModerate` 是布尔结论，两种取值都必须接受：Hub 读当前应用的维护角色表（T44），
+// 只有非布尔值才算协议违约，不能把有权限的维护者当成坏响应拒掉。
+export const context = shape({ nickname: nullable(text), canModerate: flag })
 
 export interface AuthorSummary {
   readonly postId: string
