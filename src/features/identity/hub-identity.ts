@@ -6,7 +6,7 @@ import { identityDescriptions } from './index.ts'
 
 /**
  * 页面身份从 Hub 会话投影，而不是旧云身份。昵称和维护能力取 `community/me/context`：
- * Hub 当前对维护能力恒返回 false，这里如实投影，页面不得自行推断。
+ * Hub 读当前应用的维护角色表（T44 起反映真实权限），这里如实投影，页面不得自行推断。
  *
  * `IdentityCredential.sessionToken` 在这里只是“代次 + 主体”的本地句柄，用于页面判断
  * 归属和清理私有视图，不承载真实 Bearer；真实令牌由 B6 内核持有，不离开平台层。

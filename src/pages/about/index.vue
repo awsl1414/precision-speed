@@ -3,6 +3,7 @@ import { onHide, onResize, onShow, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
+import { useModerationEntry } from '../../features/moderation/use-moderation-entry'
 import { openPage, syncTabBar, takeAboutTarget } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
@@ -50,6 +51,8 @@ const layout = ref(readWindowLayout())
 const expanded = ref<QuestionId>()
 const scrollTarget = ref('')
 const openingModeration = ref(false)
+// 举报处理入口只在身份已确认维护能力后出现：游客与上下文未加载时都不显示，不占位也不闪。
+const moderationEntry = useModerationEntry()
 const {
   enabled: adEnabled,
   adUnitIds,
@@ -144,7 +147,7 @@ async function openModeration() {
           :scroll-selector="scrollSelector"
           @layoutchange="restoreScroll"
         />
-        <view class="faq__item">
+        <view v-if="moderationEntry" class="faq__item">
           <button class="faq__question" :disabled="openingModeration" hover-class="faq__question--pressed" @tap="openModeration">
             <text class="faq__label">举报处理</text>
             <image class="faq__chevron faq__chevron--link" src="/assets/shell/chevron-down.png" mode="aspectFit" :aria-hidden="true" />
