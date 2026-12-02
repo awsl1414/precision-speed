@@ -110,11 +110,11 @@ test('确认前不发写请求，登录后回到同一草稿并再次确认才�
   assert.equal(f.draft.post.revision, 1)
 })
 
-test('旧部署拒绝非空话题时保留草稿，不会静默剥离话题并发布', async () => {
+test('服务端拒绝非空话题时保留草稿，不会静默剥离话题并发布', async () => {
   const f = fixture()
   await f.switchAccount(accountA)
   f.draft.topics = addDraftTopic([], { name: '晚高峰掉速' }).topics
-  assert.match(await f.submit(), /暂未开放话题发布/)
+  assert.match(await f.submit(), /请检查话题的填写内容/)
   assert.deepEqual(f.operations(), ['community.submitPost'])
   assert.deepEqual(f.writes()[0].input, { draftId: f.draft.draftId, category: 'networkExperience', title: '网络记录', body: '晚高峰测速', imageIds: [], topics: [{ name: '晚高峰掉速' }] })
   assert.equal(f.draft.topics.length, 1)
@@ -192,7 +192,7 @@ test('现有云业务明确拒绝测速记录并保留草稿，只有手动移�
   const f = fixture()
   f.draft.scoreAttachment = scoreAttachment
   await f.switchAccount(accountA)
-  assert.match(await f.submit(), /暂未开放附加测速记录/)
+  assert.match(await f.submit(), /这条测速记录无法使用/)
   assert.match(f.draft.scoreIssue!, /移除测速记录/)
   assert.equal(f.draft.scoreAttachment, scoreAttachment)
   assert.equal(f.draft.post, undefined)

@@ -3,11 +3,19 @@ export interface HubTask<T> {
   cancel: () => void
 }
 
+/**
+ * 写请求负载的值类型：文字字段、有序 ID 列表（图片）、话题项列表和扁平附件对象。
+ * 具体允许哪些键由宿主页面路由的白名单决定，这里只描述可承载的形状。
+ */
+export type HubBodyValue = string | number | boolean
+  | readonly (string | Readonly<Record<string, string>>)[]
+  | Readonly<Record<string, string | number>>
+
 export interface HubHttpRequest {
   readonly url: string
   readonly method: 'POST' | 'GET' | 'PUT' | 'DELETE'
   readonly headers: Readonly<Record<string, string>>
-  readonly body?: Readonly<Record<string, string | number | boolean>>
+  readonly body?: Readonly<Record<string, HubBodyValue>>
   readonly cache: 'no-store'
   readonly redirect: 'error'
   readonly retries: 0

@@ -1,7 +1,7 @@
 import type { DraftTopicSelection, ExistingTopicSelection } from '../../src/features/community-hashtags/draft-topics.ts'
 import type { HubSessionSnapshot } from '../../src/platform/hub/community-port.ts'
 import type { HubHttpRequest, HubHttpResponse } from '../../src/platform/hub/transport.ts'
-import { createAuthorDraft, createAuthorDraftSubmission } from '../../src/features/community-author/draft.ts'
+import { createAuthorDraft, prepareAuthorDraft } from '../../src/features/community-author/draft.ts'
 import { addDraftTopic, prefillDraftTopic, setPrimaryDraftTopic } from '../../src/features/community-hashtags/draft-topics.ts'
 import { bindCommunityTopics, resolveTopicComposePrefill } from '../../src/features/community-hashtags/public-runtime.ts'
 
@@ -73,26 +73,19 @@ export function installTopicFixture(host: {
     draft.value.text.title = '示例标题'
     draft.value.text.body = '原来的本机草稿内容'
     draft.value.images = { getSnapshot: host.forbidden, upload: host.forbidden } as never
-    if (prefilled) {
-      draft.value.attempt = {
-        get command() {
-          return host.forbidden()
-        },
-      } as never
-    }
     const original = addDraftTopic([], { name: '旧选择' }).topics
     draft.value.topics = prefilled
       ? prefillDraftTopic(original, selection as ExistingTopicSelection).topics
       : addDraftTopic(original, selection).topics
     draft.value.topics = setPrimaryDraftTopic(draft.value.topics.map(item => ({ ...item })), 1)
-    const submission = createAuthorDraftSubmission({
-      identity: new Proxy({}, { get: host.forbidden }) as never,
-      author: { draftStatus: host.forbidden, myPost: host.forbidden },
-      confirmation: { confirm: host.forbidden },
-      retain: host.forbidden,
-    })
-    const message = await submission.submit(draft.value)
-    return { topics: draft.value.topics, body: draft.value.text.body, message }
+    // Hub 话题与旧云话题形状一致，起草不再因来源拒绝；这里只看组装出的投稿项。
+    const prepared = prepareAuthorDraft(draft.value)
+    return {
+      topics: draft.value.topics,
+      body: draft.value.text.body,
+      message: 'error' in prepared ? prepared.error : '',
+      submitted: 'input' in prepared ? prepared.input.topics : undefined,
+    }
   }
   host.expose({ change, bind, permitPrefill, resolveTopicComposePrefill, checkDraft })
   bind()

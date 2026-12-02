@@ -90,13 +90,8 @@ export function setPrimaryDraftTopic(topics: DraftTopics, index: number): DraftT
   return index === 0 || topic === undefined ? topics : [topic, ...removeDraftTopic(topics, index)]
 }
 
-export function hasHubDraftTopics(topics: DraftTopics | undefined): boolean {
-  return topics?.some(topic => 'hubTopicSource' in topic) ?? false
-}
-
+// Hub 与旧云的话题项形状一致：已登记用 ID，新候选只用规范化名称。
+// 来源标记（hubTopicSource）只用于区分部署与去重，不影响投稿项本身。
 export function toTopicSubmissions(topics: DraftTopics): TopicSubmission[] {
-  if (hasHubDraftTopics(topics)) {
-    throw new Error('Hub 话题不能转换为旧投稿请求。')
-  }
   return topics.map(topic => topic.topicId === undefined ? { name: topic.displayName } : { topicId: topic.topicId })
 }

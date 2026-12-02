@@ -42,8 +42,7 @@ const categories = Object.keys(categoryLabels) as CommunityCategory[]
 const layout = ref(readWindowLayout())
 const sheetTopInset = computed(() => layout.value.statusBarHeight + layout.value.navigationBarHeight)
 const { identity } = communitySources
-// Hub 模式不含图片上传；不构造旧云媒体草稿，避免入口隐藏后仍有旧云副作用。
-const current = ref(createAuthorDraft(undefined, communitySources.hub ? undefined : createComposeImages))
+const current = ref(createAuthorDraft(undefined, createComposeImages))
 const draft = computed(() => current.value.text)
 const titleLimitLabel = computed(() => formatTextLimitHint(draft.value.title, textLimits.title))
 const bodyLimitLabel = computed(() => formatTextLimitHint(draft.value.body, textLimits.post))
@@ -263,7 +262,7 @@ async function loadRevision(owner: string | undefined, token: string | undefined
       continuationMessage.value = '请使用原微信账号重新登录。'
       return
     }
-    const saved = canContinueAuthorPost(post, legacy) && restoreAuthorRevision(post, owner, token, communitySources.hub ? undefined : createComposeImages, legacy)
+    const saved = canContinueAuthorPost(post, legacy) && restoreAuthorRevision(post, owner, token, createComposeImages, legacy)
     if (!saved) {
       continuationMessage.value = '暂时无法恢复原草稿，请稍后重试。'
       return
@@ -308,8 +307,7 @@ async function resume() {
 }
 
 async function prefill() {
-  // 话题不在 R7 内；Hub 模式不预填，避免把无法提交的话题带进纯文字草稿。
-  if (communitySources.hub || !prefillTopicId || prefillPending.value) {
+  if (!prefillTopicId || prefillPending.value) {
     return
   }
   if (topicsFull.value) {
@@ -924,7 +922,7 @@ async function back() {
         />
         <text class="compose-form__hint compose-form__limit">{{ bodyLimitLabel }}</text>
 
-        <view v-if="!communitySources.hub" class="compose-topics">
+        <view class="compose-topics">
           <view class="compose-topics__header">
             <text class="compose-form__label">话题</text>
             <text class="compose-topics__count">{{ topicCountLabel }}</text>
@@ -963,7 +961,7 @@ async function back() {
           </view>
         </view>
 
-        <view v-if="!communitySources.hub && imageSnapshot" id="compose-image-section">
+        <view v-if="imageSnapshot" id="compose-image-section">
           <ComposeImages
             :snapshot="imageSnapshot"
             :disabled="formLocked"
@@ -975,7 +973,7 @@ async function back() {
           />
           <text v-if="failedImages" class="compose-images-retained">草稿已保留。</text>
         </view>
-        <view v-if="!communitySources.hub" id="compose-score-section" class="compose-score">
+        <view id="compose-score-section" class="compose-score">
           <button v-if="!hasConfirmedAttachment" class="compose-score__entry" :disabled="formLocked" @tap="openScoreAttachment">
             <text>{{ selectedScore ? '测速记录' : '添加测速记录' }}</text>
             <text class="compose-score__entry-hint">{{ selectedScore ? '查看' : '选填' }} ›</text>

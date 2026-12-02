@@ -100,13 +100,6 @@ const contentActionReply = computed(() => {
 const contentActionDelete = computed(() => contentActionTarget.value?.targetType === 'post'
   ? canDeletePost.value
   : ownershipAvailable.value && contentActionReply.value?.mine === true)
-// 举报不在 R7 内；Hub 模式下 ⋯ 只对本人可删内容展示，避免打开无法完成的举报流程。
-function canActOnPost() {
-  return !communitySources.hub || canDeletePost.value
-}
-function canActOnReply(reply: ReplyItem) {
-  return !communitySources.hub || (ownershipAvailable.value && reply.mine === true)
-}
 const contentActionName = computed(() => contentActionTarget.value?.targetType === 'reply' ? '回复' : '帖子')
 const contentStyle = computed(() => ({ paddingBottom: `${24 + (postStatus.value === 'ready' ? 0 : layout.value.bottomInset)}px` }))
 const deleteTitle = computed(() => deleteKind.value === 'post' ? '删除帖子' : '删除回复')
@@ -553,7 +546,7 @@ async function openTopic(topicId: string) {
             <text class="community-detail__title">{{ post.title }}</text>
             <view class="community-detail__byline">
               <text class="community-detail__meta">{{ post.nickname }} · <text v-if="canDeletePost">我发布的 · </text>{{ formatCommunityTime(post.publishedAtMs) }}</text>
-              <button v-if="canActOnPost()" class="community-detail__more" aria-label="帖子操作" @tap="openContentActions('post', post.postId)">⋯</button>
+              <button class="community-detail__more" aria-label="帖子操作" @tap="openContentActions('post', post.postId)">⋯</button>
             </view>
           </view>
           <text class="community-detail__body">{{ post.body }}</text>
@@ -585,7 +578,6 @@ async function openTopic(topicId: string) {
             <view class="community-detail__byline">
               <text class="community-detail__meta">{{ ownershipAvailable && reply.mine ? '我' : reply.nickname }} · {{ formatCommunityTime(reply.publishedAtMs) }}</text>
               <button
-                v-if="canActOnReply(reply)"
                 class="community-detail__more community-detail__more--reply"
                 aria-label="回复操作"
                 @tap="openContentActions('reply', reply.replyId)"
@@ -703,8 +695,7 @@ async function openTopic(topicId: string) {
       <text v-if="deleteFeedback" class="community-write-error" role="alert">{{ deleteFeedback }}</text>
     </ActionOverlay>
     <IdentityLogin :prompt="prompt" @login="confirmation.login" @cancel="confirmation.cancelLogin" />
-    <!-- 举报不在 R7 内；Hub 模式不挂载旧云举报流程，避免入口隐式退役。 -->
-    <ReportPrompt v-if="!communitySources.hub" :target="reportTarget" :bottom-inset="layout.bottomInset" :top-inset="sheetTopInset" @close="closeReport" />
+    <ReportPrompt :target="reportTarget" :bottom-inset="layout.bottomInset" :top-inset="sheetTopInset" @close="closeReport" />
   </view>
 </template>
 

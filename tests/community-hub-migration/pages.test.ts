@@ -1,6 +1,7 @@
 /* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器，无需额外依赖。 */
 import type { WechatRequest } from '../../src/platform/wechat/request.ts'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { createCommunitySources } from '../../src/features/community-author/sources.ts'
 import { createHubCommunityIdentity } from '../../src/features/identity/hub-identity.ts'
@@ -139,7 +140,7 @@ test('无会话时成员读取返回不可用，且不回落到旧云请求', as
   await rejection
 })
 
-test('迁移后的写入只经 R7 发送锁定形状，富内容显式拒绝而非剥离', async () => {
+test('迁移后的写入经 R7 发送页面字段：话题透传，图片与附件原样发出并存缺口', async () => {
   const fake = fakeRequest()
   const built = assembly(fake)
   const identity = createHubCommunityIdentity(built.community)
@@ -161,18 +162,95 @@ test('迁移后的写入只经 R7 发送锁定形状，富内容显式拒绝而�
   call.reply(201, { reply: { replyId: 'r1', nickname: '合成甲', body: '回复', publishedAtMs: 1, mine: true }, replyCount: 1 })
   assert.equal((await first).status, 'saved')
 
-  // 富内容不在 R7 内：带图命令显式失败，而不是剥离图片继续发。
-  const rich = await confirmation.confirm({ op: 'community.submitPost', input: {
+  // 话题在 Hub 已实现：前端不判断“是否启用”，直接按顺序透传。
+  const post = confirmation.confirm({ op: 'community.submitPost', input: {
     draftId: 'd1',
     category: 'networkExperience',
     title: '题',
     body: '正文',
-    imageIds: ['i1'],
-    topics: [],
+    imageIds: [],
+    topics: [{ topicId: 'tag-a' }, { name: '新话题' }],
   } })
-  assert.equal(rich.status, 'failed')
-  assert.match(rich.status === 'failed' ? rich.message : '', /带图/)
+  await settle()
+  const topicCall = fake.calls.at(-1)!
+  assert.equal(topicCall.url, `${ROOT}/posts`)
+  assert.deepEqual(JSON.parse(decoder.decode(topicCall.data!)), {
+    draftId: 'd1',
+    category: 'networkExperience',
+    title: '题',
+    body: '正文',
+    topics: [{ topicId: 'tag-a' }, { name: '新话题' }],
+  })
+  topicCall.reply(201, { postId: 'p2', revision: 1, submittedAtMs: 2, state: 'published', publishedAtMs: 2 })
+  assert.equal((await post).status, 'saved')
+
+  // Hub 的 CreatePost 还没有图片与测速记录字段：请求体照页面 DTO 发出，被拒后如实失败。
+  const rich = confirmation.confirm({ op: 'community.submitPost', input: {
+    draftId: 'd3',
+    category: 'networkExperience',
+    title: '题',
+    body: '正文',
+    imageIds: ['img-1'],
+    scoreReport: { v: 1, roundId: 'round-1', nodeId: 'n1', methodId: 'm1', finishedAtMs: 1, downloadBps: 100, uploadBps: 20, latencyMs: 12, networkType: 'wifi' },
+  } })
+  await settle()
+  const richCall = fake.calls.at(-1)!
+  const richBody = JSON.parse(decoder.decode(richCall.data!))
+  assert.deepEqual(richBody.imageIds, ['img-1'])
+  assert.equal(richBody.scoreReport.roundId, 'round-1')
+  richCall.reply(422, { code: 'invalid_input', message: 'unknown field', details: null })
+  const richOutcome = await rich
+  assert.equal(richOutcome.status, 'failed')
+  assert.ok(richOutcome.status === 'failed' && richOutcome.message.length > 0)
   confirmation.dispose()
+})
+
+test('公开读取把 Hub 话题投影成页面字段，缺字段降级空集合', async () => {
+  const fake = fakeRequest()
+  const built = assembly(fake)
+  const sources = sourcesFor(built)
+  assert.equal(built.session.confirmGuest(built.session.community!.current()), true)
+  const pending = sources.reads.list({ limit: 20 })
+  await settle()
+  const base = { postId: 'p1', category: 'networkExperience', title: '题', excerpt: '摘要', nickname: '合成甲', publishedAtMs: 1, replyCount: 0 }
+  fake.calls.at(-1)!.reply(200, {
+    items: [
+      { ...base, topics: [{ topicId: 'tag-a', name: '宽带' }, { topicId: 'tag-b', name: '路由' }], remainingTopicCount: 2 },
+      base,
+    ],
+    nextCursor: null,
+    asOfMs: 3,
+  })
+  const page = await pending
+  assert.deepEqual(page.items[0].topics, [{ topicId: 'tag-a', name: '宽带' }, { topicId: 'tag-b', name: '路由' }])
+  assert.equal(page.items[0].moreTopics, 2)
+  assert.deepEqual(page.items[1].topics, [])
+  assert.equal(page.items[1].moreTopics, false)
+
+  const detail = sources.reads.post({ postId: 'p1' })
+  await settle()
+  fake.calls.at(-1)!.reply(200, {
+    ...base,
+    body: '正文',
+    revision: 1,
+    topics: [{ topicId: 'tag-a', name: '宽带' }, { topicId: 'tag-b', name: '路由' }, { topicId: 'tag-c', name: '光猫' }],
+    remainingTopicCount: 0,
+  })
+  const post = await detail
+  assert.equal(post.topics.length, 3)
+  assert.equal(post.moreTopics, false)
+})
+
+test('页面入口不按数据来源隐藏话题、图片、测速记录与举报', () => {
+  const compose = readFileSync('src/pages/community/compose.vue', 'utf8')
+  const detail = readFileSync('src/pages/community/detail.vue', 'utf8')
+  // 这些是产品的直接功能：展示与否只看页面状态，不看后端来源。
+  assert.doesNotMatch(compose, /communitySources\.hub/)
+  assert.doesNotMatch(detail, /v-if="[^"]*communitySources\.hub/)
+  assert.match(compose, /<view class="compose-topics">/)
+  assert.match(compose, /<view v-if="imageSnapshot" id="compose-image-section">/)
+  assert.match(compose, /<view id="compose-score-section" class="compose-score">/)
+  assert.match(detail, /<ReportPrompt :target="reportTarget"/)
 })
 
 test('R7 未覆盖的操作不经本来源暴露', () => {
@@ -208,7 +286,11 @@ test('B6 出口只开放 R7 的 12 个标准路径，富内容与会话外部路
   assert.equal((await list.result).status, 200)
   // 成员路径与 R7 未覆盖路径都被出口拒绝。
   await assert.rejects(community.requestOnce(guest, request('/me/posts')).result)
-  for (const path of ['/reports', '/media', '/moderation/reports', '/topics/t1/posts', '/posts/p1/images']) {
+  // 话题聚合读取已由宿主放行，仍是只读公开路径。
+  const topics = community.requestOnce(guest, request('/topics/t1/posts?limit=20'))
+  fake.calls.at(-1)!.reply(200, { items: [], nextCursor: null, asOfMs: 1, topic: { topicId: 't1', name: '宽带', publicPostCount: 0 } })
+  assert.equal((await topics.result).status, 200)
+  for (const path of ['/reports', '/media', '/moderation/reports', '/posts/p1/images']) {
     await assert.rejects(community.requestOnce(guest, request(path)).result)
   }
 })

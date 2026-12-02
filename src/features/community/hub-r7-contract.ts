@@ -1,3 +1,5 @@
+import { validateTopicName } from '../../../shared/community/topic-name.ts'
+
 type Guard<T> = (value: unknown) => value is T
 
 export function record(value: unknown): value is Record<string, unknown> {
@@ -7,6 +9,8 @@ export function record(value: unknown): value is Record<string, unknown> {
 export function shape<T>(required: { [K in keyof T]: Guard<T[K]> }): Guard<T>
 export function shape<T extends object>(required: { [K in keyof T as {} extends Pick<T, K> ? never : K]: Guard<T[K]> }, optional: Record<string, Guard<unknown>>): Guard<T>
 export function shape(required: Record<string, Guard<unknown>>, optional: Record<string, Guard<unknown>> = {}): Guard<unknown> {
+  // 小程序运行时没有 `Object.hasOwn`（ES2022）；这里只能用 ES5 的 hasOwnProperty。
+  // 类型上 `value` 是 unknown，`Object.hasOwn` 也会因此报错。
   const owns = (value: unknown, key: string) => Object.prototype.hasOwnProperty.call(value, key)
   return (value): value is unknown => record(value)
     && Object.keys(required).every(key => owns(value, key) && required[key](value[key]))
@@ -14,16 +18,18 @@ export function shape(required: Record<string, Guard<unknown>>, optional: Record
 }
 
 function members<const T extends readonly string[]>(...values: T): Guard<T[number]> {
-  return (value): value is T[number] => typeof value === 'string' && values.some(item => item === value)
+  return (value): value is T[number] => typeof value === 'string' && values.includes(value)
 }
 
 export function arrayOf<T>(item: Guard<T>): Guard<readonly T[]> {
   return (value): value is readonly T[] => {
-    if (!Array.isArray(value))
+    if (!Array.isArray(value)) {
       return false
+    }
     for (const element of value) {
-      if (!item(element))
+      if (!item(element)) {
         return false
+      }
     }
     return true
   }
@@ -56,6 +62,49 @@ export interface Issue {
 }
 export const issues = arrayOf(shape<Issue>({ field, reason }, { index: integer }))
 
+const canonicalTopicName: Guard<string> = (value): value is string => {
+  if (typeof value !== 'string') {
+    return false
+  }
+  const name = validateTopicName(value)
+  return name.ok && name.displayName === value
+}
+
+export interface TopicReference {
+  readonly topicId: string
+  readonly name: string
+}
+const topicReference = shape<TopicReference>({ topicId: id, name: canonicalTopicName })
+
+/** 写请求的话题项：已登记用 ID，新候选只用规范化名称，二者互斥。 */
+export type TopicChoice = { readonly topicId: string } | { readonly name: string }
+export const topicChoice: Guard<TopicChoice> = (value): value is TopicChoice => {
+  if (!record(value)) {
+    return false
+  }
+  const keys = Object.keys(value)
+  return keys.length === 1
+    && (keys[0] === 'topicId' ? id(value.topicId) : keys[0] === 'name' && canonicalTopicName(value.name))
+}
+
+/** 有序、互斥、至多 `max` 项；顺序即展示顺序，写请求按原顺序透传。 */
+export function topicChoices(max: number): Guard<readonly TopicChoice[]> {
+  return (value): value is readonly TopicChoice[] => arrayOf(topicChoice)(value)
+    && value.length <= max
+    && new Set(value.map(choice => 'topicId' in choice ? `topicId:${choice.topicId}` : `name:${choice.name}`)).size === value.length
+}
+
+function topicList(max: number): Guard<readonly TopicReference[]> {
+  return (value): value is readonly TopicReference[] => arrayOf(topicReference)(value)
+    && value.length <= max
+    && new Set(value.map(topic => topic.topicId)).size === value.length
+}
+
+// 概要只展示前两项；详情保留全序。字段缺失视为 Hub 未投影话题，由读取侧补空集合。
+const shownTopics = topicList(2)
+const fullTopics = topicList(5)
+const remainingTopicCount: Guard<number> = (value): value is number => integer(value) && value <= 3
+
 export interface PostSummary {
   readonly postId: string
   readonly category: Category
@@ -64,6 +113,8 @@ export interface PostSummary {
   readonly nickname: string
   readonly publishedAtMs: number
   readonly replyCount: number
+  readonly topics?: readonly TopicReference[]
+  readonly remainingTopicCount?: number
   readonly mine?: true
 }
 export interface PostDetail extends PostSummary {
@@ -71,8 +122,16 @@ export interface PostDetail extends PostSummary {
   readonly revision: number
 }
 const publicFields = { postId: id, category, title: text, excerpt: text, nickname: text, publishedAtMs: integer, replyCount: integer }
-export const postSummary = shape<PostSummary>(publicFields, { mine: yes })
-export const postDetail = shape<PostDetail>({ ...publicFields, body: text, revision: positive }, { mine: yes })
+const summaryShape = shape<PostSummary>(publicFields, { mine: yes, topics: shownTopics, remainingTopicCount })
+export const postSummary: Guard<PostSummary> = (value): value is PostSummary => summaryShape(value)
+  // 概要有剩余项时必然已展示两项，否则剩余数无法解释。
+  && ((value.remainingTopicCount ?? 0) === 0 || (value.topics?.length ?? 0) === 2)
+export const postDetail = shape<PostDetail>({ ...publicFields, body: text, revision: positive }, {
+  mine: yes,
+  topics: fullTopics,
+  // 详情是全序投影，不存在剩余项。
+  remainingTopicCount: (value): value is number => value === 0,
+})
 
 export interface Reply {
   readonly replyId: string

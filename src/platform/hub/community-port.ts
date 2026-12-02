@@ -1,4 +1,4 @@
-import type { HubHttpRequest, HubHttpResponse, HubTask } from './transport.ts'
+import type { HubBodyValue, HubHttpRequest, HubHttpResponse, HubTask } from './transport.ts'
 import { requestPolicy } from './transport.ts'
 
 export type HubSessionSnapshot = { readonly generation: number, readonly kind: 'guest' | 'unavailable' }
@@ -54,6 +54,80 @@ function snapshotRecord(input: unknown): Readonly<Record<string, unknown>> | und
   return Object.freeze(fields)
 }
 
+function flatRecord(input: unknown): Record<string, string | number> | undefined {
+  const record = snapshotRecord(input)
+  if (!record) {
+    return
+  }
+  const values: Record<string, string | number> = {}
+  for (const [key, value] of Object.entries(record)) {
+    if (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))) {
+      values[key] = value
+    }
+    else {
+      return
+    }
+  }
+  return Object.freeze(values)
+}
+
+function topicEntry(input: unknown): Readonly<Record<string, string>> | undefined {
+  const record = snapshotRecord(input)
+  if (!record) {
+    return
+  }
+  const keys = Object.keys(record)
+  const key = keys[0]
+  const value = keys.length === 1 ? record[key] : undefined
+  return (key === 'topicId' || key === 'name') && typeof value === 'string'
+    ? Object.freeze({ [key]: value })
+    : undefined
+}
+
+/**
+ * 写请求负载的值形状：文字/数字、有序字符串列表（图片 ID）、话题项列表（每项只有
+ * 一个 `topicId` 或 `name`）与扁平原件对象（测速附件）。数组与嵌套对象都复制并冻结，
+ * 避免在途请求读到调用方之后的修改。具体允许哪些键仍由宿主路由白名单决定。
+ */
+function snapshotBodyValue(input: unknown): HubBodyValue | undefined {
+  if (typeof input === 'string' || (typeof input === 'number' && Number.isFinite(input))) {
+    return input
+  }
+  if (Array.isArray(input)) {
+    const items: (string | Readonly<Record<string, string>>)[] = []
+    for (const item of input) {
+      if (typeof item === 'string') {
+        items.push(item)
+        continue
+      }
+      const entry = topicEntry(item)
+      if (!entry) {
+        return
+      }
+      items.push(entry)
+    }
+    return Object.freeze(items)
+  }
+  const flat = flatRecord(input)
+  return flat ? Object.freeze(flat) : undefined
+}
+
+function snapshotBody(input: unknown): HubHttpRequest['body'] | undefined {
+  const record = snapshotRecord(input)
+  if (!record) {
+    return
+  }
+  const body: Record<string, HubBodyValue> = {}
+  for (const [key, value] of Object.entries(record)) {
+    const snapshot = snapshotBodyValue(value)
+    if (snapshot === undefined) {
+      return
+    }
+    body[key] = snapshot
+  }
+  return Object.freeze(body)
+}
+
 function requestPath(tail: string): { path: string, query: string } | undefined {
   const split = tail.indexOf('?')
   const path = split < 0 ? tail : tail.slice(0, split)
@@ -106,11 +180,11 @@ export function scopedRequest(
   }
   let json: HubHttpRequest['body']
   if (method === 'POST') {
-    const data = snapshotRecord(body)
-    if (supplied['Content-Type'] !== 'application/json' || !data
-      || !Object.values(data).every(value => typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))))
+    const data = snapshotBody(body)
+    if (supplied['Content-Type'] !== 'application/json' || !data) {
       return
-    json = data as HubHttpRequest['body']
+    }
+    json = data
     output['Content-Type'] = 'application/json'
   }
   else if (body !== undefined) {

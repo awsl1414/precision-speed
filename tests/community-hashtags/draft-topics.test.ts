@@ -65,7 +65,7 @@ test('话题页预填已知 ID 为主话题，空话题页无需公开帖子', (
   assert.deepEqual(prefillDraftTopic(full, origin), { status: 'selected', topics: full })
 })
 
-test('Hub 来源复制后仍阻止旧编码，同名旧选择和跨作用域预填不能洗掉标记', () => {
+test('Hub 来源复制后保留来源标记，同名旧选择和跨作用域预填不能洗掉标记', () => {
   const old = { topicId: 'shared', name: '光纤套餐' }
   const source = { appBase: 'https://fixture.invalid/api/v1/apps/topic-app', environment: 'first' }
   const initial = addDraftTopic([], old).topics
@@ -79,6 +79,7 @@ test('Hub 来源复制后仍阻止旧编码，同名旧选择和跨作用域预�
     topics: copied,
     reason: 'scope',
   })
-  assert.throws(() => toTopicSubmissions(copied), /不能转换为旧投稿/)
+  // 投稿项形状与旧云一致：来源标记只用于部署与去重，不阻止投稿。
+  assert.deepEqual(toTopicSubmissions(copied), [{ topicId: 'shared' }])
   assert.deepEqual(toTopicSubmissions(removeDraftTopic(copied, 0)), [])
 })

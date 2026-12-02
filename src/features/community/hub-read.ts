@@ -6,9 +6,9 @@ import type { CommunityFailure } from './hub-r7-response.ts'
 import { CommunityReadError } from './index.ts'
 
 /**
- * R7 只交付文字字段，不含话题、图片、测速记录。这里把它们投影为空集合，
- * 是为了让迁移页面复用原有展示组件而不伪造数据；Hub 一旦交付这些字段，
- * 应在 R7 合同与这里同步补上，而不是在页面里自行猜测。
+ * R7 只交付文字字段，话题由 B2 投影（概要前两项加剩余数、详情全序）；图片与测速记录尚未在 Hub 实现。
+ * 缺失的话题字段补空集合是为了让迁移页面复用原有展示组件，不代表 Hub 已交付；
+ * Hub 一旦交付图片/附件，应在这里同步映射，而不是在页面里自行猜测。
  */
 function toSummary(summary: HubPostSummary): PostSummary {
   return {
@@ -19,8 +19,9 @@ function toSummary(summary: HubPostSummary): PostSummary {
     nickname: summary.nickname,
     publishedAtMs: summary.publishedAtMs,
     replyCount: summary.replyCount,
-    topics: [],
-    moreTopics: false,
+    topics: (summary.topics ?? []).map(({ topicId, name }) => ({ topicId, name })),
+    // 页面用 `false` 表示没有更多话题，Hub 用 0；这里做一次性归一，不伪造缺项。
+    moreTopics: summary.remainingTopicCount ? summary.remainingTopicCount : false,
     imageCount: 0,
     ...(summary.mine === true ? { mine: true } : {}),
   }
