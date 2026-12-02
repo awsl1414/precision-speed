@@ -28,11 +28,11 @@ const connectionIcon = computed(() => {
 })
 const publicIpLabels = {
   disabled: '暂不可用',
-  checking: '检查连接中…',
-  ready: '待查询',
-  offline: '离线时无法查询',
+  checking: '获取中…',
+  pending: '获取中…',
+  offline: '离线时不可用',
   paused: '测速中暂停',
-  loading: '查询中…',
+  loading: '获取中…',
   unavailable: '暂不可用',
 }
 const addresses = computed(() => {
@@ -51,18 +51,6 @@ const addresses = computed(() => {
       canCopy: localIp.status === 'available',
     },
   ]
-})
-const publicIpAction = computed(() => {
-  switch (details.value.publicIp.status) {
-    case 'disabled': return { label: '查询公网出口 IP', disabled: true }
-    case 'checking': return { label: '检查连接中…', disabled: true }
-    case 'offline': return { label: '联网后可查询', disabled: true }
-    case 'loading': return { label: '查询中…', disabled: true }
-    case 'paused': return { label: '测速结束后可查询', disabled: true }
-    case 'ready': return { label: '查询公网出口 IP', disabled: false }
-    case 'unavailable': return { label: '重试公网出口查询', disabled: false }
-    case 'available': return { label: '重新查询公网出口 IP', disabled: false }
-  }
 })
 const loading = computed(() => {
   const { localIp, summary: { connection, signal } } = details.value
@@ -108,10 +96,6 @@ onResize(() => {
 
 function refresh() {
   networkInformation.refresh()
-}
-
-function refreshPublicIp() {
-  void networkInformation.refreshPublicIp()
 }
 
 async function copyAddress(event: WechatMiniprogram.BaseEvent) {
@@ -194,18 +178,10 @@ async function viewSignalHelp() {
             {{ address.text }}
           </text>
         </view>
-        <text class="network-info__ip-help">点按查询后，Precision Speed 的 Hub 服务将看到本次连接的公网出口 IP。返回的公网出口 IP 仅在本页显示，可手动复制。</text>
+        <text class="network-info__ip-help">配置了 Hub 服务时，进入本页会自动获取本次连接的公网出口 IP，该服务因此会看到这个地址；返回的地址仅在本页显示，可手动复制。</text>
         <text v-if="details.publicIp.status === 'unavailable'" class="network-info__ip-failure" aria-live="polite">
-          本次未取得公网出口 IP，请稍后重试。
+          本次未取得公网出口 IP，可点「刷新」重试。
         </text>
-        <button
-          class="network-info__button network-info__query"
-          hover-class="network-info__button--pressed"
-          :disabled="publicIpAction.disabled"
-          @tap="refreshPublicIp"
-        >
-          {{ publicIpAction.label }}
-        </button>
         <button
           class="network-info__button network-info__refresh"
           hover-class="network-info__button--pressed"
@@ -410,27 +386,8 @@ async function viewSignalHelp() {
   padding-left: 8px;
 }
 
-.network-info__query,
 .network-info__refresh {
   width: 100%;
-}
-
-.network-info__query {
-  margin-top: 28px;
-  font-size: 13px;
-}
-
-.network-info__ip-failure + .network-info__query {
-  margin-top: 12px;
-}
-
-.network-info__query[disabled] {
-  color: var(--ps-color-accent);
-  background: var(--ps-color-surface);
-  opacity: 0.55;
-}
-
-.network-info__refresh {
   min-height: 47px;
   margin-top: 14px;
 }

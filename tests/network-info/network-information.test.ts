@@ -50,35 +50,40 @@ function settled() {
   return new Promise<void>(resolve => setImmediate(resolve))
 }
 
-test('类型读取未返回时 IP 独立更新，公网和信号失败后已取得的局域网地址仍可用', async () => {
+test('类型读取未返回时不发公网查询，连接确定后自动查询，失败不影响局域网地址', async () => {
   const connection = deferred<ConnectionType>()
   const publicIp = deferred<string>()
   const localIp = deferred<string>()
+  let publicReads = 0
   const session = fixture({
     readConnection: () => connection.promise,
     readLocalIp: () => localIp.promise,
     readSignal: async () => {
       throw new Error('无 Wi-Fi 权限')
     },
-  }, () => ({ promise: publicIp.promise, abort() {} }))
+  }, () => {
+    publicReads++
+    return { promise: publicIp.promise, abort() {} }
+  })
 
   session.openDetails()
-  await session.refreshPublicIp()
+  await settled()
   localIp.resolve('192.168.1.23')
   await settled()
   assert.deepEqual(session.details().localIp, { status: 'available', value: '192.168.1.23' })
   assert.deepEqual(formatNetworkSummary(session.details().summary), { connection: '读取中', signal: '读取中', publicIp: '暂不可用' })
   assert.deepEqual(session.details().publicIp, { status: 'checking' })
+  assert.equal(publicReads, 0)
 
   connection.reject(new Error('获取网络类型失败'))
   await settled()
-  const query = session.refreshPublicIp()
+  assert.equal(publicReads, 1, '连接类型确定后无需点按即自动查询')
   publicIp.reject(new Error('公网查询失败'))
-  await query
   await settled()
   assert.deepEqual(formatNetworkSummary(session.details().summary), { connection: '未知', signal: '暂不可用', publicIp: '暂不可用' })
   assert.equal(session.details().localIp.status, 'available')
   assert.deepEqual(session.details().publicIp, { status: 'unavailable' })
+  assert.equal(publicReads, 1, '失败后不自动重发，等刷新或切网')
 })
 
 test('主页只读取摘要，进入详情才读取局域网地址，关掉最后一个订阅后停止监听', async () => {
@@ -101,17 +106,19 @@ test('主页只读取摘要，进入详情才读取局域网地址，关掉最�
   const closeDetails = session.openDetails()
   await settled()
   assert.equal(localReads, 1)
-  assert.deepEqual(session.details().publicIp, { status: 'disabled' })
-  await session.refreshPublicIp()
+  assert.deepEqual(session.details().publicIp, { status: 'disabled' }, '没有合格 Hub 来源时不查询公网出口')
+  session.refresh()
+  await settled()
+  assert.equal(localReads, 2)
   assert.deepEqual(session.details().publicIp, { status: 'disabled' })
   closeDetails()
   session.refresh()
-  assert.equal(localReads, 1)
+  assert.equal(localReads, 2)
   closeSummary()
   assert.equal(session.isListening(), false)
 })
 
-test('同为 Wi-Fi 的连接事件和连续手动刷新废弃旧信号及旧地址', async () => {
+test('同为 Wi-Fi 的连接事件和连续刷新废弃旧信号及旧地址', async () => {
   const signals = Array.from({ length: 3 }, () => deferred<SignalStrength>())
   const publicIps = Array.from({ length: 3 }, () => deferred<string>())
   const localIps = Array.from({ length: 3 }, () => deferred<string>())
@@ -126,21 +133,19 @@ test('同为 Wi-Fi 的连接事件和连续手动刷新废弃旧信号及旧地�
 
   session.openDetails()
   await settled()
-  const first = session.refreshPublicIp()
-  await session.refreshPublicIp()
-  assert.equal(publicReads, 1)
+  assert.equal(publicReads, 1, '进入详情自动查询一次')
+  assert.equal(session.details().publicIp.status, 'loading')
   const firstRevision = session.details().revision
   session.networkChanged('wifi')
   assert.ok(session.details().revision > firstRevision)
   assert.deepEqual(formatNetworkSummary(session.details().summary), { connection: 'Wi-Fi', signal: '读取中', publicIp: '暂不可用' })
-  assert.equal(session.details().publicIp.status, 'ready')
-  assert.equal(publicReads, 1)
-  const second = session.refreshPublicIp()
+  assert.equal(session.details().publicIp.status, 'loading', '切网清除旧地址并自动重新查询')
+  assert.equal(publicReads, 2)
+  assert.equal(aborts, 1)
   session.refresh()
-  await session.refreshPublicIp()
   assert.equal(aborts, 2)
   await settled()
-  const third = session.refreshPublicIp()
+  assert.equal(publicReads, 3)
   signals[2]!.resolve({ value: 53, unit: '%' })
   publicIps[2]!.resolve('2606:4700:0020::71')
   localIps[2]!.resolve('fd12:3456:789a:1:1234:5678:9abc:def0')
@@ -153,7 +158,6 @@ test('同为 Wi-Fi 的连接事件和连续手动刷新废弃旧信号及旧地�
   publicIps[1]!.reject(new Error('旧的请求失败'))
   localIps[0]!.resolve('192.168.10.2')
   localIps[1]!.resolve('192.168.10.3')
-  await Promise.all([first, second, third])
   await settled()
   assert.strictEqual(session.details(), latest)
   assert.deepEqual(formatNetworkSummary(latest.summary), { connection: 'Wi-Fi', signal: '53%', publicIp: '暂不可用' })
@@ -169,25 +173,22 @@ test('断网立即清空全部旧字段，重连时迟到的类型和地址回�
     readSignal: async type => type === '5g' ? { value: -94, unit: 'dBm' } : null,
   }, () => ({ promise: ++publicReads === 1 ? firstIp.promise : Promise.resolve('2001:db8::48'), abort() {} }))
   session.openDetails()
-  await session.refreshPublicIp()
-  assert.equal(publicReads, 0)
+  await settled()
+  assert.equal(publicReads, 0, '连接类型未确定前不查询')
   session.networkChanged('wifi')
-  const firstQuery = session.refreshPublicIp()
+  assert.equal(publicReads, 1, '连接确定后自动查询')
+  assert.equal(session.details().publicIp.status, 'loading')
   session.networkChanged('offline')
-  assert.equal(publicReads, 1)
   assert.equal(session.details().publicIp.status, 'offline')
-  await session.refreshPublicIp()
   assert.deepEqual(formatNetworkSummary(session.details().summary), { connection: '离线', signal: '暂不可用', publicIp: '暂不可用' })
   assert.equal(session.details().localIp.status, 'unavailable')
   session.networkChanged('5g')
   firstConnection.resolve('wifi')
   firstIp.resolve('8.8.4.4')
-  await firstQuery
   await settled()
-  assert.equal(publicReads, 1)
+  assert.equal(publicReads, 2, '重新联网后自动重新查询')
   assert.deepEqual(formatNetworkSummary(session.details().summary), { connection: '5G', signal: '-94 dBm', publicIp: '暂不可用' })
-  await session.refreshPublicIp()
-  assert.equal(session.details().publicIp.status, 'unavailable')
+  assert.deepEqual(session.details().publicIp, { status: 'unavailable' })
   assert.equal(await session.copyAddress('publicIp'), 'unavailable')
 })
 
@@ -228,7 +229,6 @@ test('可分别复制完整 IPv4 与 IPv6，复制失败可重试且不影响其
   assert.equal(await session.copyAddress('localIp'), 'unavailable')
   await settled()
   assert.equal(await session.copyAddress('localIp'), 'failed')
-  await session.refreshPublicIp()
   assert.equal(await session.copyAddress('publicIp'), 'copied')
   assert.equal(await session.copyAddress('localIp'), 'copied')
   assert.deepEqual(copied, [longIp, '8.8.4.4', longIp])

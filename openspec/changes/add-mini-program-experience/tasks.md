@@ -3,6 +3,7 @@
 ## 1. 一级入口和基础工具
 
 - [ ] 1.2 保留本机网络详情，迁公网显式自查到同一 Hub，保持超时、测速互斥、切网和离页作废；只在本仓替身验不自动查、不串归属、IPv4/IPv6 完整复制及不可用。实际目标 AppID 与可信入站待另验。
+- [x] 1.3 公网出口 IP 默认展示（D-07）：进入详情即自动查询并展示，移除「查询公网出口 IP」按钮与对应状态，保留一句常驻第三方可见性说明；切网、刷新和测速结束后自动重查，失败后由页面既有「刷新」重试，不自动重发。规格、设计、产品文档与传输说明同步；证据：`tests/network-info/network-information.test.ts`、`tests/network-info/public-egress.test.ts`、`tests/speed-test-home/release-runtime.test.ts` 及编译页回归。真实微信宿主复验待另验。
 
 ## 2. 成绩与排行
 
