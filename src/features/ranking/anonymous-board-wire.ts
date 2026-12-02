@@ -3,8 +3,6 @@ export const BOARD_MAX_BYTES = 64 * 1024
 
 export interface PublicBoardItem {
   readonly publicationId: string
-  readonly nodeId: string
-  readonly nodeLabel: string
   readonly methodId: string
   readonly completedAtMs: number
   readonly downloadBps: number
@@ -36,7 +34,7 @@ export type BoardFailure
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const TOKEN = /^[\w.-]{1,128}$/
 const ENVELOPE_KEYS = new Set(['items', 'nextCursor', 'asOfMs'])
-const ITEM_KEYS = new Set(['publicationId', 'nodeId', 'nodeLabel', 'methodId', 'completedAtMs', 'downloadBps', 'uploadBps', 'latencyMs', 'publishedAtMs', 'expiresAtMs', 'source'])
+const ITEM_KEYS = new Set(['publicationId', 'methodId', 'completedAtMs', 'downloadBps', 'uploadBps', 'latencyMs', 'publishedAtMs', 'expiresAtMs', 'source'])
 const ERROR_KEYS = new Set(['code', 'message', 'details'])
 const PRIVATE_KEY = /mine|owner|user|open.?id|union.?id|subject|account|device|model|network|ssid|^ip|ipaddress|rawip|localip|publicip|round|result|revision|consent|retention|retained|comparison|token|credential|identity|session|authorization|cookie|guest|wechat|^summary$|^publication$|^state$|^savedatms$|^attachment$|^recordid$|^private|^personal|^isown|^constructor$|^prototype$/
 
@@ -138,19 +136,14 @@ function readItem(value: unknown, asOfMs: number): PublicBoardItem | undefined {
   if (!record(value) || !compatible(value, ITEM_KEYS)) {
     return
   }
-  const { publicationId, nodeId, nodeLabel, methodId, completedAtMs, downloadBps, uploadBps, latencyMs, publishedAtMs, expiresAtMs, source } = value
-  if (!exact(UUID_V4, publicationId) || !exact(TOKEN, nodeId) || !exact(TOKEN, methodId)
-    || typeof nodeLabel !== 'string' || !nodeLabel.trim() || nodeLabel.length > 256
-    || [...nodeLabel].some((char) => {
-      const code = char.charCodeAt(0)
-      return code <= 31 || (code >= 127 && code <= 159) || /[\u202A-\u202E\u2066-\u2069]/.test(char)
-    })
+  const { publicationId, methodId, completedAtMs, downloadBps, uploadBps, latencyMs, publishedAtMs, expiresAtMs, source } = value
+  if (!exact(UUID_V4, publicationId) || !exact(TOKEN, methodId)
     || !metric(downloadBps, 1) || !metric(uploadBps, 1) || !metric(latencyMs, 0)
     || !epoch(completedAtMs) || !epoch(publishedAtMs) || !epoch(expiresAtMs)
     || publishedAtMs > asOfMs || expiresAtMs <= asOfMs || expiresAtMs !== completedAtMs + BOARD_WINDOW_MS || source !== 'userShare') {
     return
   }
-  return Object.freeze({ publicationId, nodeId, nodeLabel, methodId, completedAtMs, downloadBps, uploadBps, latencyMs, publishedAtMs, expiresAtMs, source })
+  return Object.freeze({ publicationId, methodId, completedAtMs, downloadBps, uploadBps, latencyMs, publishedAtMs, expiresAtMs, source })
 }
 
 export function boardOrder(a: PublicBoardItem, b: PublicBoardItem): number {

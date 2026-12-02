@@ -68,8 +68,6 @@ export interface OwnResultsPage {
 
 export interface OwnPublicItem {
   readonly publicationId: string
-  readonly nodeId: string
-  readonly nodeLabel: string
   readonly methodId: string
   readonly completedAtMs: number
   readonly downloadBps: number
@@ -325,8 +323,7 @@ export function readResultsPage(value: unknown, now: number): OwnResultsPage | u
 }
 
 export function readPublicItem(value: unknown, now: number): OwnPublicItem | undefined {
-  if (!record(value) || !isUuidV4(value.publicationId) || !isWireId(value.nodeId)
-    || typeof value.nodeLabel !== 'string' || value.nodeLabel.trim() !== value.nodeLabel || !value.nodeLabel
+  if (!record(value) || !isUuidV4(value.publicationId)
     || !isWireId(value.methodId) || !isTime(value.completedAtMs) || !isPositiveInteger(value.downloadBps)
     || !isPositiveInteger(value.uploadBps) || !isTime(value.latencyMs) || !isTime(value.publishedAtMs)
     || !isTime(value.expiresAtMs) || value.source !== 'userShare') {
@@ -337,8 +334,6 @@ export function readPublicItem(value: unknown, now: number): OwnPublicItem | und
   }
   return {
     publicationId: value.publicationId,
-    nodeId: value.nodeId,
-    nodeLabel: value.nodeLabel,
     methodId: value.methodId,
     completedAtMs: value.completedAtMs,
     downloadBps: value.downloadBps,

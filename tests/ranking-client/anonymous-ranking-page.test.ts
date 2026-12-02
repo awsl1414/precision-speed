@@ -92,10 +92,12 @@ function harness({ ports = true, onlyComparison = false, origin = ORIGIN }: { po
 
 function item(id: string, completedAtMs: number) {
   return {
-    ...summary,
     publicationId: `d0000000-0000-4000-8000-00000000000${id}`,
-    nodeLabel: '合成站 A',
+    methodId: summary.methodId,
     completedAtMs,
+    downloadBps: summary.downloadBps,
+    uploadBps: summary.uploadBps,
+    latencyMs: summary.latencyMs,
     expiresAtMs: completedAtMs + BOARD_WINDOW_MS,
     publishedAtMs: NOW - 1,
     source: 'userShare',

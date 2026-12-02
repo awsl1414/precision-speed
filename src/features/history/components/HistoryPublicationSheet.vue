@@ -6,7 +6,6 @@ import { formatLatency, formatSpeed } from '../../speed-units/index'
 import { formatHistoryTime } from '../format'
 
 export interface HistorySheetPreview {
-  readonly nodeLabel: string
   readonly completedAtMs: number
   readonly downloadBps: number
   readonly uploadBps: number
@@ -99,7 +98,6 @@ const fields = computed(() => {
   }
   const rows = [
     { label: '测速时间', value: formatHistoryTime(preview.completedAtMs) },
-    { label: '测速节点', value: preview.nodeLabel },
   ]
   if (props.action === 'publish' || props.action === 'claim') {
     rows.push({ label: '成绩来源', value: '用户分享 · 设备读数未经独立验证' })

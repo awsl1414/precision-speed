@@ -79,8 +79,6 @@ export function resultsPage(items: unknown[] = [privateResult()], nextCursor: st
 export function publicItem(overrides: Record<string, unknown> = {}) {
   return {
     publicationId: PUBLICATION_ID,
-    nodeId: 'fixture-site-a',
-    nodeLabel: '合成节点',
     methodId: 'fixture-method-a',
     completedAtMs: COMPLETED_AT,
     downloadBps: 10000000,

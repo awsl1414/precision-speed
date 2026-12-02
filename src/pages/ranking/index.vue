@@ -68,14 +68,12 @@ const rows = computed(() => list.value.items
   .filter(item => !withdrawnIds.value.includes(item.publicationId))
   .map(item => ({
     key: item.publicationId,
-    node: item.nodeLabel,
     time: formatRankingTime(item.completedAtMs),
     expires: formatRankingTime(item.expiresAtMs),
     metrics: formatRankingMetrics(item, unit.value),
     // 只有 Hub 投影出的公开标识匹配时才算本人行，不按昵称或时间推断。
     own: ownPublicationIds.value.has(item.publicationId),
     preview: {
-      nodeLabel: item.nodeLabel,
       completedAtMs: item.completedAtMs,
       downloadBps: item.downloadBps,
       uploadBps: item.uploadBps,
@@ -234,7 +232,7 @@ async function navigate(destination: 'speed' | 'history') {
               <view class="ranking-row__head">
                 <text class="ranking-row__time">{{ row.time }}</text>
                 <view class="ranking-row__byline">
-                  <text class="ranking-row__node">{{ row.node }} · 用户分享</text>
+                  <text class="ranking-row__source">用户分享</text>
                   <text v-if="row.own" class="ranking-row__badge">本人</text>
                 </view>
                 <text class="ranking-row__deadline">截止 {{ row.expires }}</text>
@@ -428,7 +426,7 @@ async function navigate(destination: 'speed' | 'history') {
   overflow-wrap: anywhere;
 }
 
-.ranking-row__node {
+.ranking-row__source {
   font-size: 12px;
   line-height: 18px;
   color: var(--ps-color-text);
