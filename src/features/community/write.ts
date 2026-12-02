@@ -121,7 +121,8 @@ export function describeWriteError(error: WriteFailure, op: Operation): string {
         return notImplemented(unsupported)
       }
       return fields ? `请检查${fields}的填写内容。` : '提交内容有误，请检查后重试。'
-    case 'NOT_IMPLEMENTED': return notImplemented(unsupported || '图片或测速记录')
+    // 配图已由 Hub 受理；`not_implemented` 现在只剩随帖测速记录这类未交付能力。
+    case 'NOT_IMPLEMENTED': return notImplemented(unsupported || '随帖测速记录')
     case 'CONTENT_REJECTED': return `${fields || '内容'}未通过审核，请修改后重新确认。`
     case 'REVIEW_UNAVAILABLE': return `${fields || '内容'}暂时无法审核，已保留草稿。请稍后重试。`
     case 'AUTH_REQUIRED': return '登录已失效。请再次确认并重新登录。'

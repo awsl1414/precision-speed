@@ -172,15 +172,13 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
       return
     }
     post.value = detail
-    // Hub 模式无图片能力：R7 投影为空图片集，不把 Hub 句柄交给旧云图读取。
-    if (!communitySources.hub) {
-      images.setSource({
-        postId,
-        revision: detail.revision,
-        imageIds: detail.imageIds,
-        scope: detail.mine && ownScope ? { view: 'mine', sessionToken } : { view: 'public' },
-      })
-    }
+    // 公开详情的有序 `imageIds` 就是取图依据：图票按 view 分级，本人页才用 `mine`。
+    images.setSource({
+      postId,
+      revision: detail.revision,
+      imageIds: detail.imageIds,
+      scope: detail.mine && ownScope ? { view: 'mine', sessionToken } : { view: 'public' },
+    })
     postStatus.value = 'ready'
     ownershipAvailable.value = ownScope
 

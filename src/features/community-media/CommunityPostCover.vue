@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ImageReadScope } from './read.ts'
 import { computed, onDetached, onHide, onShow, watch } from 'wevu'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
+import { hubCommunityRuntime } from '../../platform/wechat/hub-runtime.ts'
 import { useCommunityImageGroup } from './read-runtime.ts'
 
 const props = defineProps<{
@@ -16,9 +16,10 @@ const emit = defineEmits<{ open: [postId: string] }>()
 const group = useCommunityImageGroup()
 const tile = computed(() => group.tiles.value[0])
 let visible = true
-const { identity } = cloudRuntime
-const ownerToken = props.mine ? identity.currentCredential()?.sessionToken : undefined
-const unsubscribe = props.mine && identity.subscribe(() => {
+// 本人封面与取图共用同一身份实例；没有可信装配时本人封面不加载，与图票能力一致。
+const identity = hubCommunityRuntime?.identity
+const ownerToken = props.mine ? identity?.currentCredential()?.sessionToken : undefined
+const unsubscribe = props.mine && identity?.subscribe(() => {
   if (identity.currentCredential()?.sessionToken !== ownerToken) {
     group.leave()
   }
@@ -27,7 +28,7 @@ const unsubscribe = props.mine && identity.subscribe(() => {
 function load() {
   const { postId, imageId, revision, mine, paused } = props
   const scope: ImageReadScope | undefined = mine
-    ? (ownerToken && identity.currentCredential()?.sessionToken === ownerToken ? { view: 'mine', sessionToken: ownerToken } : undefined)
+    ? (ownerToken && identity?.currentCredential()?.sessionToken === ownerToken ? { view: 'mine', sessionToken: ownerToken } : undefined)
     : { view: 'public' }
   group.setSource(visible && !paused && imageId && scope ? { postId, imageIds: [imageId], revision, scope } : undefined)
 }

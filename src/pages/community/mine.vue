@@ -89,9 +89,12 @@ async function load() {
       const post = await communitySources.author.myPost(postId, sessionToken)
       if (isCurrent()) {
         detail.value = post
-        // Hub 模式无图片能力；不把 Hub 身份句柄交给旧云图读取，避免发出旧媒体请求。
-        if (!communitySources.hub && post.state !== 'takenDown') {
+        // 待审、驳回与审核不可用版按该版自己的有序 `imageIds` 取图；下架版不给作者配图。
+        if (post.state !== 'takenDown' && post.imageIds.length) {
           images.setSource({ postId, revision: post.revision, imageIds: post.imageIds, scope: { view: 'mine', sessionToken } })
+        }
+        else {
+          images.setSource()
         }
         mayContinue.value = canContinueAuthorPost(post, authorDrafts.forPost(authorAccount(identity), postId, post.revision, sessionToken))
         view.value = 'ready'

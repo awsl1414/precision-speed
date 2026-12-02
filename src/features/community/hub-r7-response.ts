@@ -52,7 +52,7 @@ export function decode<T>(response: HubHttpResponse, allowed: readonly number[],
     if (seconds && /^\d+$/.test(seconds) && positive(Number(seconds))) { return fail('RATE_LIMITED', { status, retryAfterSeconds: Number(seconds) }) }
   }
   const safeIssues = issueDetails(details) ? details.issues : undefined
-  // Hub 尚未交付的帖子附件（图片、测速记录）固定回 422 not_implemented 并附 issues。
+  // Hub 尚未交付的随帖能力（现为测速记录）固定回 422 not_implemented 并附 issues。配图已受理。
   // 这是平台能力缺失而不是依赖故障：若落到 PROTOCOL 会被上层当作可重试的不可用，
   // 用户重试多少次也发不出去，所以单列一个不可重试码。
   if (pair === '422/not_implemented' && (details === null || safeIssues)) {

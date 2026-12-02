@@ -6,9 +6,9 @@ import type { CommunityFailure } from './hub-r7-response.ts'
 import { CommunityReadError } from './index.ts'
 
 /**
- * R7 只交付文字字段，话题由 B2 投影（概要前两项加剩余数、详情全序）；图片与测速记录尚未在 Hub 实现。
- * 缺失的话题字段补空集合是为了让迁移页面复用原有展示组件，不代表 Hub 已交付；
- * Hub 一旦交付图片/附件，应在这里同步映射，而不是在页面里自行猜测。
+ * R7 只交付文字字段，话题由 B2 投影（概要前两项加剩余数、详情全序），图片由 B3 投影
+ * （概要 `imageCount`/`coverImageId`、公开详情有序 `imageIds`）。缺字段只是没交付，
+ * 不在这里补造：概要用 0 表示无图，详情用空集合。
  */
 function toSummary(summary: HubPostSummary): PostSummary {
   return {
@@ -22,13 +22,14 @@ function toSummary(summary: HubPostSummary): PostSummary {
     topics: (summary.topics ?? []).map(({ topicId, name }) => ({ topicId, name })),
     // 页面用 `false` 表示没有更多话题，Hub 用 0；这里做一次性归一，不伪造缺项。
     moreTopics: summary.remainingTopicCount ? summary.remainingTopicCount : false,
-    imageCount: 0,
+    imageCount: summary.imageCount ?? 0,
+    ...(summary.coverImageId === undefined ? {} : { coverImageId: summary.coverImageId }),
     ...(summary.mine === true ? { mine: true } : {}),
   }
 }
 
 function toDetail(detail: HubPostDetail): PostDetail {
-  return { ...toSummary(detail), body: detail.body, imageIds: [], revision: detail.revision }
+  return { ...toSummary(detail), body: detail.body, imageIds: detail.imageIds ?? [], revision: detail.revision }
 }
 
 function toReply(reply: HubReply): ReplyItem {

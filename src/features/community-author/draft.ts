@@ -17,7 +17,7 @@ import { authorStateLabels, isReviewFailure } from './contracts.ts'
 type Input = PostSubmissionInput
 type Command = ReturnType<typeof communityCommand<'community.submitPost'>>
 type RevisionDetail = Extract<AuthorPostDetail, { state: 'rejected' | 'reviewUnavailable' }>
-type CreateImages = (draftId: string, boundImages?: readonly CommunityBoundDraftImage[]) => CommunityMediaDraft
+type CreateImages = (draftId: string, boundImages?: readonly CommunityBoundDraftImage[], expectedRevision?: number) => CommunityMediaDraft
 
 interface DraftAttempt {
   command: Command
@@ -203,7 +203,7 @@ export function restoreAuthorRevision(
     confirmedAttachment: detail.attachment,
     boundImageIds: imageIds,
     rejectedImageIds,
-    images: createImages?.(draftId, boundImages),
+    images: createImages?.(draftId, boundImages, detail.revision),
   }
   if (state === 'rejected') {
     draft.rejectedInput = input
@@ -254,6 +254,11 @@ export function prepareAuthorDraft(draft: AuthorDraft): { input: Input } | { err
     return { error: `帖子${authorStateLabels[post.state]}。` }
   }
   const rejectedImages = draft.rejectedImageIds
+  // 服务端按有序 `imageIds` 的零基 `index` 判不合格时只标那一张；其余已就绪项必须保留，
+  // 所以这里要求用户先替换或移除被标的图，不自动剥图重发。
+  if (draft.images?.getSnapshot().images.some(image => image.issue === true && image.status !== 'bound')) {
+    return { error: '请先移除或更换未通过审核的图片。' }
+  }
   if (rejectedImages?.length && draft.images?.getSnapshot().images.some(image =>
     image.status === 'bound' && rejectedImages.includes(image.imageId))) {
     return { error: '请先移除或更换未通过审核的图片。' }
@@ -492,11 +497,23 @@ export function createAuthorDraftSubmission({
         draft.scoreIssue = scoreIssue
         return scoreIssue
       }
-      // 附件能力未交付（T36 定的 422 not_implemented）是已确定的拒绝，不是待查结果：
+      // 随帖测速记录未交付（T36 定的 422 not_implemented）是已确定的拒绝，不是待查结果：
       // 清掉原动作，避免页面停在「确认提交状态」上反复查询；文案由 describeWriteError 给出。
       if (code === 'NOT_IMPLEMENTED') {
         draft.attempt = undefined
         return result.message
+      }
+      // 配图被 `422 invalid_input` 按零基 `index` 拒绕时，只标记那一张，其余已就绪项保留。
+      const orderedImageIds = command.input.imageIds
+      const flaggedImages = code === 'BAD_REQUEST'
+        ? issues.flatMap(({ field, index }) => field === 'imageIds' && index !== undefined
+            ? [orderedImageIds[index]]
+            : []).filter((imageId): imageId is string => !!imageId && imageId.length > 0)
+        : []
+      if (flaggedImages.length) {
+        draft.attempt = undefined
+        draft.images?.markIssue(flaggedImages)
+        return `第 ${issues.find(({ field }) => field === 'imageIds')!.index! + 1} 张图片未通过校验，请移除或更换后重新确认。`
       }
       const reviewFailed = code === 'CONTENT_REJECTED' || code === 'REVIEW_UNAVAILABLE'
       if (reviewFailed || code === 'CONFLICT' || code === 'NOT_FOUND' || code === 'REQUEST_EXPIRED') {

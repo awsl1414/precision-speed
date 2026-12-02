@@ -1,6 +1,13 @@
-import type { CloudMutationV1 } from '../../../shared/cloud/index.ts'
-import type { CommunityImageLease, CommunityMediaContext, CommunityMediaRequest, CommunityMediaStorage } from '../../features/community-media/contracts.ts'
-import type { CommunityMediaCloudRequest, CommunityMediaCloudRoute, CommunityMediaUploadProgress } from '../../features/community-media/platform.ts'
+import type {
+  CommunityImageCancellation,
+  CommunityImageLease,
+  CommunityMediaContext,
+  CommunityMediaRequest,
+  CommunityMediaStorage,
+} from '../../features/community-media/contracts.ts'
+import type { CommunityImageCompletion, CommunityImageSlot, HubMediaTarget } from '../../features/community-media/hub-media-contract.ts'
+import type { CommunityMediaUploadProgress, HubMediaSend } from '../../features/community-media/platform.ts'
+import { communityMediaPath, communityMediaRoutes, privateUploadsPrefix, readCancelledImages, readImageCompletion, readImageSlots } from '../../features/community-media/hub-media-contract.ts'
 import { COMMUNITY_MAX_IMAGE_BYTES, COMMUNITY_MAX_IMAGES } from '../../features/community-media/selection.ts'
 import { isCommunityHttpsOrigin } from './community-media-origin.ts'
 import { isWechatLocalMediaPath } from './community-media-source.ts'
@@ -9,11 +16,11 @@ export { createWechatCommunityMediaSource } from './community-media-source.ts'
 export type { WechatCommunityMediaSourceHost } from './community-media-source.ts'
 
 type PendingLease = Extract<CommunityImageLease, { uploaded: false }>
-type CompletedImage = Awaited<ReturnType<CommunityMediaStorage['complete']>['promise']>
 type UploadProgress = WechatMiniprogram.UploadTaskOnProgressUpdateListenerResult
 type ProgressListener = (progress: UploadProgress) => void
-type ErrorReason = 'not-configured' | 'invalid-request' | 'invalid-response' | 'cloud-rejected'
+type ErrorReason = 'not-configured' | 'invalid-request' | 'invalid-response'
   | 'invalid-endpoint' | 'upload-unconfirmed' | 'transport' | 'unexpected-status' | 'aborted'
+  | 'conflict' | 'expired' | 'auth-required'
 
 export interface WechatCommunityMediaUploadHost {
   uploadFile?: (options: {
@@ -31,9 +38,10 @@ export interface WechatCommunityMediaUploadHost {
 }
 
 export interface WechatCommunityMediaStorageOptions {
-  readonly uploadOrigin?: string
-  readonly request?: CommunityMediaCloudRoute
-  readonly createMutation?: () => CloudMutationV1
+  /** 可信 Hub 目标；缺任一项则整体关闭。 */
+  readonly target?: HubMediaTarget
+  readonly send?: HubMediaSend
+  readonly createActionKey?: () => string | undefined
   readonly now?: () => number
   readonly onProgress?: (progress: CommunityMediaUploadProgress) => void
 }
@@ -109,10 +117,6 @@ function openRequest<T>(start: (request: PendingRequest<T>) => HostTask | void):
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 function isText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
@@ -121,76 +125,68 @@ function isByteCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
-function readFormFields(value: unknown): Readonly<Record<string, string>> | undefined {
-  if (!isRecord(value)) {
-    return
+/** 4xx/5xx 按合同码归因：过期与冲突要能与普通失败区分，否则前端只能笼统重试。 */
+function rejectStatus({ status, body }: { status: number, body?: unknown }): ErrorReason {
+  const code = typeof body === 'object' && body !== null && 'code' in body ? (body as { code?: unknown }).code : undefined
+  if (status === 401) {
+    return 'auth-required'
   }
-  const fields: Record<string, string> = {}
-  const names = new Set<string>()
-  for (const [key, field] of Object.entries(value)) {
-    const name = key.toLowerCase()
-    // COS 的签名表单通过 acl=default 继承已配置私有桶的权限，改写字段会使签名失效。
-    const unsafeAcl = (name === 'acl' || name === 'x-cos-acl')
-      && field !== 'private' && !(name === 'acl' && field === 'default')
-    if (!/^[a-z][\w-]*$/i.test(key) || key.trim() !== key || typeof field !== 'string' || names.has(name)
-      || ['file', 'success_action_redirect', 'constructor', 'prototype'].includes(name)
-      || name.startsWith('x-cos-grant-') || unsafeAcl) {
-      return
-    }
-    names.add(name)
-    fields[key] = field
+  if (status === 409) {
+    return code === 'upload_expired' ? 'expired' : 'conflict'
   }
-  if (isText(fields.key) && isText(fields.policy) && fields.success_action_status === '204') {
-    return Object.freeze(fields)
+  if (status === 413 || status === 415 || status === 422) {
+    return 'invalid-request'
   }
-}
-
-function readLease(input: unknown, localImageId: string, uploadOrigin: string, now: number): CommunityImageLease {
-  if (!isRecord(input) || !Array.isArray(input.slots) || input.slots.length !== 1) {
-    throw new WechatCommunityMediaError('invalid-response')
+  if (status === 400) {
+    return 'invalid-request'
   }
-  const slot: unknown = input.slots[0]
-  if (!isRecord(slot) || slot.localImageId !== localImageId || !isText(slot.imageId) || !isByteCount(slot.expiresAtMs) || slot.expiresAtMs <= now) {
-    throw new WechatCommunityMediaError('invalid-response')
-  }
-  const { imageId, expiresAtMs, uploaded, uploadUrl } = slot
-  if (uploaded === true && slot.formFields === undefined && uploadUrl === undefined) {
-    return Object.freeze({ localImageId, imageId, expiresAtMs, uploaded })
-  }
-  if (uploadUrl !== uploadOrigin && uploadUrl !== `${uploadOrigin}/`) {
-    throw new WechatCommunityMediaError('invalid-endpoint')
-  }
-  const formFields = readFormFields(slot.formFields)
-  if (uploaded !== false || !formFields) {
-    throw new WechatCommunityMediaError('invalid-response')
-  }
-  return Object.freeze({ localImageId, imageId, expiresAtMs, uploaded, uploadUrl, formFields })
-}
-
-function readComplete(value: unknown, imageId: string, now: number): CompletedImage {
-  if (!isRecord(value) || value.imageId !== imageId || value.state !== 'ready' || !isByteCount(value.expiresAtMs) || value.expiresAtMs <= now) {
-    throw new WechatCommunityMediaError('invalid-response')
-  }
-  return { imageId, state: 'ready', expiresAtMs: value.expiresAtMs }
+  return 'transport'
 }
 
 export function createWechatCommunityMediaStorage(
-  { uploadOrigin, request, createMutation, now = Date.now, onProgress }: WechatCommunityMediaStorageOptions = {},
+  options: WechatCommunityMediaStorageOptions = {},
   host: WechatCommunityMediaUploadHost | undefined = typeof wx === 'undefined' ? undefined : wx,
 ): CommunityMediaStorage {
-  const origin = isCommunityHttpsOrigin(uploadOrigin) ? uploadOrigin : undefined
+  const { send, createActionKey, now = Date.now, onProgress } = options
+  const origin = isCommunityHttpsOrigin(options.target?.origin) ? options.target?.origin : undefined
+  const appPath = options.target?.appPath
+  const uploadFile = host?.uploadFile
   const leases = new WeakMap<PendingLease, UploadAuthorization>()
   const receipts = new Map<string, UploadAuthorization>()
 
-  function mutation(context: CommunityMediaContext): { v: 1, sessionToken: string, mutation: CloudMutationV1 } {
-    if (!isText(context.draftId) || !isText(context.sessionToken)) {
+  function configured(): boolean {
+    return !!origin && !!appPath && !!send && !!uploadFile && !!createActionKey
+  }
+  // 合同要求键为 1–128 个无空白可打印 ASCII 字符（U+0021–U+007E）。
+  const ACTION_KEY = /^[\u0021-\u007E]{1,128}$/
+
+  function action(): { readonly key: string, readonly startedAtMs: number } {
+    const key = createActionKey?.()
+    const startedAtMs = now()
+    if (!key || !ACTION_KEY.test(key) || !isByteCount(startedAtMs)) {
+      throw new WechatCommunityMediaError('not-configured')
+    }
+    return { key, startedAtMs }
+  }
+
+  function writeHeaders(): Readonly<Record<string, string>> {
+    const { key, startedAtMs } = action()
+    return Object.freeze({
+      'Cache-Control': 'no-store',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': key,
+      'X-Mutation-Started-At-Ms': String(startedAtMs),
+    })
+  }
+
+  function contextOf(context: CommunityMediaContext): Record<string, unknown> {
+    if (!isText(context.draftId) || !context.draftId.trim() || context.draftId.trim() !== context.draftId) {
       throw new WechatCommunityMediaError('invalid-request')
     }
-    const identifier = createMutation?.()
-    if (!identifier || !isText(identifier.requestId) || !isByteCount(identifier.startedAtMs)) {
+    if (context.expectedRevision !== undefined && (!isByteCount(context.expectedRevision) || context.expectedRevision < 1)) {
       throw new WechatCommunityMediaError('invalid-request')
     }
-    return { v: 1, sessionToken: context.sessionToken, mutation: identifier }
+    return context.expectedRevision === undefined ? {} : { expectedRevision: context.expectedRevision }
   }
 
   function collectExpiredReceipts(): void {
@@ -201,49 +197,73 @@ export function createWechatCommunityMediaStorage(
     }
   }
 
-  function call<T>(pending: PendingRequest<T>, payload: CommunityMediaCloudRequest, read: (value: unknown) => T): HostTask {
-    const cloudTask = request!(payload)
-    void cloudTask.promise.then((response) => {
+  /**
+   * 发出一次写入并按合同校验回包。回包缺失、多字段或形状不符都按协议异常处理，
+   * 不把「少一张也算成功」的情况当作可交接。
+   */
+  function write<T>(pending: PendingRequest<T>, request: Parameters<HubMediaSend>[0], status: number, read: (body: unknown) => T | undefined): HostTask {
+    const task = send!(request)
+    void task.promise.then((response) => {
       if (!pending.active()) {
         return
       }
-      if (!isRecord(response) || !isText(response.requestId) || !isByteCount(response.serverTimeMs)) {
+      if (response.status !== status) {
+        pending.reject(rejectStatus(response))
+        return
+      }
+      const value = read(response.body)
+      if (value === undefined) {
         pending.reject('invalid-response')
+        return
       }
-      else if (response.ok === false) {
-        pending.reject('cloud-rejected')
-      }
-      else if (response.ok === true) {
-        pending.resolve(read(response.data))
-      }
-      else {
-        pending.reject('invalid-response')
-      }
+      pending.resolve(value)
     }).catch((error: unknown) => pending.reject(error instanceof WechatCommunityMediaError ? error.reason : 'transport'))
-    return { abort: () => cloudTask.abort() }
+    return { abort: () => task.abort() }
   }
 
   return {
     reserve(context, image) {
       return openRequest<CommunityImageLease>((pending) => {
-        if (!origin || !request || !host?.uploadFile || !createMutation) {
+        if (!configured()) {
           throw new WechatCommunityMediaError('not-configured')
         }
-        if (!isText(image.localImageId) || !isByteCount(image.sizeBytes) || image.sizeBytes < 1 || image.sizeBytes > COMMUNITY_MAX_IMAGE_BYTES
-          || !['image/jpeg', 'image/png', 'image/webp'].includes(image.mime)) {
+        const extra = contextOf(context)
+        const { localImageId, sizeBytes, mime, replacesImageId } = image
+        if (!isText(localImageId) || localImageId.trim() !== localImageId || !isByteCount(sizeBytes)
+          || sizeBytes < 1 || sizeBytes > COMMUNITY_MAX_IMAGE_BYTES
+          || !['image/jpeg', 'image/png', 'image/webp'].includes(mime)
+          || (replacesImageId !== undefined && (!isText(replacesImageId) || !/^[\w-]{1,128}$/.test(replacesImageId)))) {
           throw new WechatCommunityMediaError('invalid-request')
         }
         collectExpiredReceipts()
-        const { draftId, sessionToken } = context
-        const { localImageId, sizeBytes, mime } = image
-        return call(pending, {
-          ...mutation(context),
-          op: 'community.reserveImages',
-          input: { draftId, images: [{ localImageId, sizeBytes, mime }] },
-        }, (value) => {
-          const lease = readLease(value, localImageId, origin, now())
+        const { draftId } = context
+        const input = {
+          images: [{ localImageId, sizeBytes, mime, ...(replacesImageId === undefined ? {} : { replacesImageId }) }],
+          ...extra,
+        }
+        return write(pending, {
+          path: communityMediaPath(communityMediaRoutes.imageReservations(draftId)),
+          method: 'POST',
+          headers: writeHeaders(),
+          body: input,
+        }, 200, (body) => {
+          const slots = readImageSlots(body, [image], now())
+          const slot = slots[0]
+          if (!slot) {
+            return
+          }
+          const lease: CommunityImageLease = slot.uploaded
+            ? { localImageId, imageId: slot.imageId, expiresAtMs: slot.expiresAtMs, uploaded: true }
+            : {
+                localImageId,
+                imageId: slot.imageId,
+                expiresAtMs: slot.expiresAtMs,
+                uploaded: false,
+                uploadUrl: slot.uploadUrl!,
+                formFields: slot.formFields!,
+              }
           if (!lease.uploaded) {
-            leases.set(lease, { context: { draftId, sessionToken }, lease, transferring: false })
+            leases.set(lease, { context: { draftId, sessionToken: context.sessionToken }, lease, transferring: false })
           }
           return lease
         })
@@ -251,15 +271,23 @@ export function createWechatCommunityMediaStorage(
     },
     upload(lease, path) {
       return openRequest<void>((pending) => {
-        if (!origin || !request || !host?.uploadFile || !createMutation) {
+        if (!configured()) {
           throw new WechatCommunityMediaError('not-configured')
         }
         const authorization = leases.get(lease)
         if (!authorization || authorization.transferring || lease.expiresAtMs <= now() || !isWechatLocalMediaPath(path)) {
           throw new WechatCommunityMediaError('invalid-request')
         }
+        // 上传地址由 Hub 签发且只含应用根相对的私有入口；客户端只拼可信 origin，不改写路径。
+        if (!lease.uploadUrl.startsWith(privateUploadsPrefix)
+          || lease.uploadUrl.includes('?') || lease.uploadUrl.includes('#') || lease.uploadUrl.includes('//')) {
+          throw new WechatCommunityMediaError('invalid-endpoint')
+        }
         authorization.transferring = true
-        const { localImageId, imageId, uploadUrl, formFields } = lease
+        const { localImageId, imageId, formFields } = lease
+        if (!origin || !uploadFile) {
+          throw new WechatCommunityMediaError('not-configured')
+        }
         let percent = -1
         let bytesSent = -1
         const progress: ProgressListener = (event) => {
@@ -272,8 +300,8 @@ export function createWechatCommunityMediaStorage(
           }
         }
         try {
-          const transfer = host.uploadFile({
-            url: uploadUrl,
+          const transfer = uploadFile({
+            url: `${origin}${lease.uploadUrl}`,
             filePath: path,
             name: 'file',
             formData: { ...formFields },
@@ -322,21 +350,27 @@ export function createWechatCommunityMediaStorage(
       })
     },
     complete(context, imageId) {
-      return openRequest<CompletedImage>((pending) => {
-        if (!request || !origin || !createMutation) {
+      return openRequest<CommunityImageCompletion>((pending) => {
+        if (!configured()) {
           throw new WechatCommunityMediaError('not-configured')
         }
+        if (!isText(imageId) || !/^[\w-]{1,128}$/.test(imageId)) {
+          throw new WechatCommunityMediaError('invalid-request')
+        }
+        contextOf(context)
         collectExpiredReceipts()
         const receipt = receipts.get(imageId)
         if (!receipt || receipt.context.draftId !== context.draftId || receipt.context.sessionToken !== context.sessionToken) {
           throw new WechatCommunityMediaError('upload-unconfirmed')
         }
-        return call(pending, {
-          ...mutation(context),
-          op: 'community.completeImage',
-          input: { draftId: context.draftId, imageId },
-        }, (value) => {
-          const image = readComplete(value, imageId, now())
+        return write(pending, {
+          path: communityMediaPath(communityMediaRoutes.imageCompletion(context.draftId, imageId)),
+          method: 'POST',
+          headers: writeHeaders(),
+          // 合同要求正文必须是 `{}`：空正文与带成员的正文分别对应 400 与 422。
+          body: {},
+        }, 200, (body) => {
+          const image = readImageCompletion(body, imageId, now())
           if (receipts.get(imageId) === receipt) {
             receipts.delete(imageId)
           }
@@ -345,30 +379,34 @@ export function createWechatCommunityMediaStorage(
       })
     },
     cancel(context, imageIds) {
-      return openRequest<void>((pending) => {
-        if (!request || !origin || !createMutation) {
+      return openRequest<CommunityImageCancellation>((pending) => {
+        if (!configured()) {
           throw new WechatCommunityMediaError('not-configured')
         }
-        const ids = new Set(imageIds)
-        if (!ids.size || ids.size > COMMUNITY_MAX_IMAGES || ids.size !== imageIds.length
-          || !Array.from(ids).every(id => /^[\w-]{1,128}$/.test(id))) {
+        contextOf(context)
+        const ids = Array.from(new Set(imageIds))
+        if (!ids.length || ids.length > COMMUNITY_MAX_IMAGES || ids.length !== imageIds.length
+          || !ids.every(id => /^[\w-]{1,128}$/.test(id))) {
           throw new WechatCommunityMediaError('invalid-request')
         }
-        return call(pending, {
-          ...mutation(context),
-          op: 'community.cancelImages',
-          input: { draftId: context.draftId, imageIds: [...ids] },
-        }, (value) => {
-          const cancelled = isRecord(value) && value.cancelledImageIds
-          if (!Array.isArray(cancelled) || new Set(cancelled).size !== cancelled.length
-            || !Array.from(cancelled).every(id => ids.has(id))) {
-            throw new WechatCommunityMediaError('invalid-response')
+        return write(pending, {
+          path: communityMediaPath(communityMediaRoutes.imageCancellations(context.draftId)),
+          method: 'POST',
+          headers: writeHeaders(),
+          body: { imageIds: ids },
+        }, 200, (body) => {
+          const cancelled = readCancelledImages(body, ids)
+          if (!cancelled) {
+            return
           }
           for (const id of cancelled) {
             receipts.delete(id)
           }
+          return { cancelledImageIds: cancelled }
         })
       })
     },
   }
 }
+
+export type { CommunityImageSlot }

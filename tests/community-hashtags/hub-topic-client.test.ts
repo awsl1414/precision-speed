@@ -177,7 +177,8 @@ test('先验 B2 投影再把仅去除两字段的核心交给注入的 R7 guard'
   assert.deepEqual(seen, [{ ...core, mine: true }, { ...core, postId: 'post-0', category: 'broadbandPlan' }])
   const bad = [core, { ...post, topics: [...post.topics, post.topics[0]] }, { ...post, remainingTopicCount: 4 },
     { ...post, topics: [], remainingTopicCount: 1 }, { ...post, topics: [post.topics[0], post.topics[0]] },
-    { ...post, remainingTopicCount: 0.5 }, { ...post, moreTopics: false }, { ...post, imageCount: 0 }, { ...post, title: '' }]
+    { ...post, remainingTopicCount: 0.5 }, { ...post, moreTopics: false }, // 有图数却没有首图是配图投影的违约形状。
+    { ...post, imageCount: 1 }, { ...post, title: '' }]
   for (const [index, item] of bad.entries()) {
     const task = f.client.topicPosts(topic.topicId)
     f.posts[index + 1].reply(page([item]))

@@ -166,7 +166,8 @@ test('同批较早的封存过期时保留较晚的成功图，移除过期图�
   assert.equal(draft.remove('local-1'), true)
   assert.deepEqual(await draft.confirmUpload(auth, handoff), { status: 'ready', imageIds: ['asset-local-2'] })
   assert.deepEqual(handoffs, [['asset-local-2']])
-  assert.deepEqual(order, ['reserve:local-1', 'reserve:local-2'])
+  // 移除配图改调批量取消：只把服务端确认关闭的槽位当作可复用。
+  assert.deepEqual(order, ['reserve:local-1', 'reserve:local-2', 'cancel:asset-local-1'])
 })
 
 test('上传期间会话失效时停止后续请求，换号后通过服务端重新核对资产', async () => {

@@ -72,7 +72,12 @@ export function installTopicFixture(host: {
     draft.value.text.category = 'networkExperience'
     draft.value.text.title = '示例标题'
     draft.value.text.body = '原来的本机草稿内容'
-    draft.value.images = { getSnapshot: host.forbidden, upload: host.forbidden } as never
+    // `getSnapshot` 只是本机状态读取（提交前检查问题图），不算旧上传路径；
+    // 真正会写远端的上传/撤销仍由 forbidden 哨兵拦截。
+    draft.value.images = {
+      getSnapshot: () => ({ images: [], remaining: 9, uploadedCount: 0, status: 'idle' as const }),
+      upload: host.forbidden,
+    } as never
     const original = addDraftTopic([], { name: '旧选择' }).topics
     draft.value.topics = prefilled
       ? prefillDraftTopic(original, selection as ExistingTopicSelection).topics

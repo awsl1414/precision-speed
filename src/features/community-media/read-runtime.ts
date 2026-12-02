@@ -1,20 +1,25 @@
 import type { ImageTile } from './read.ts'
 import { onUnload, shallowRef } from 'wevu'
-import { cloudRuntime } from '../../platform/wechat/cloud-runtime.ts'
 import { createWechatCommunityImageReader } from '../../platform/wechat/community-image-read.ts'
+import { hubCommunityRuntime } from '../../platform/wechat/hub-runtime.ts'
 import { createCommunityImageGroup } from './read.ts'
 
-const { call, identity } = cloudRuntime
-const imageReader = createWechatCommunityImageReader({
-  origin: import.meta.env?.VITE_PRECISION_COMMUNITY_IMAGE_ORIGIN,
-  call,
-  invalidateSession: identity.invalidateSession,
-  hasSession(token, report) {
-    const session = identity.currentSession()
-    return session.status === 'valid' && (!report || session.identity.canModerate)
-      && identity.currentCredential()?.sessionToken === token
+/**
+ * 取图只有一条路：先向 Hub 申请图票，再带 `Authorization: Bearer <图票>` 取字节。
+ * 没有可信装配时 reader 保持关闭（下载直接失败），不回落旧云媒体或不存在的图。
+ */
+const media = hubCommunityRuntime?.media
+const identity = hubCommunityRuntime?.identity
+
+const imageReader = createWechatCommunityImageReader(
+  media ? { target: media.target, send: media.send } : {},
+  undefined,
+  () => {
+    // 图票绑定当前会话代次：换号、退出或过期后旧票据不能再取新字节。
+    const session = identity?.currentSession()
+    return !!session && session.status === 'valid'
   },
-})
+)
 
 export function useCommunityImageGroup() {
   const tiles = shallowRef<readonly ImageTile[]>([])

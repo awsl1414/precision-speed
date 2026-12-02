@@ -1,9 +1,9 @@
-import type { CommunityMediaRequestV1, ImageGrantData } from '../../../shared/cloud/media.ts'
 import type { CommunityMediaRequest } from '../../features/community-media/contracts.ts'
+import type { HubMediaTarget } from '../../features/community-media/hub-media-contract.ts'
+import type { HubMediaSend } from '../../features/community-media/platform.ts'
 import type { CommunityImageReadPort, ImageReadScope } from '../../features/community-media/read.ts'
-import type { createWechatCloud } from './cloud.ts'
+import { communityMediaPath, communityMediaRoutes, communityMediaUrl, isCommunityImageVariant, isCommunityImageView, isHubMediaTarget, readImageGrant } from '../../features/community-media/hub-media-contract.ts'
 import { isCommunityImageId } from '../../features/community-media/image-projection.ts'
-import { isCommunityHttpsOrigin } from './community-media-origin.ts'
 
 interface HostCallbacks {
   success: () => void
@@ -27,14 +27,19 @@ type DownloadInput = Parameters<CommunityImageReadPort['download']>[0]
 type Failure = 'unavailable' | 'invalid-request' | 'invalid-grant' | 'expired' | 'download-failed' | 'aborted'
 
 interface Options {
-  origin?: string
-  call: ReturnType<typeof createWechatCloud>['call']
-  hasSession: (token: string, report: boolean) => boolean
-  invalidateSession?: (token: string) => void
-  now?: () => number
+  /** 可信 Hub 目标；缺任一项则整体关闭。 */
+  readonly target?: HubMediaTarget
+  readonly send?: HubMediaSend
+  readonly now?: () => number
 }
 
 const concurrentDownloads = 4
+
+// 图票只对「本人当前版」和「维护者案件证据版」有效，且下架/删除后立刻失权：
+// 会话变化或角色撤销后，旧票据不能再用于新的字节请求。
+function canRead(scope: ImageReadScope, hasSession: () => boolean): boolean {
+  return scope.view === 'public' || hasSession()
+}
 
 function isTemporaryPath(path: unknown): path is string {
   return typeof path === 'string' && path.trim() === path
@@ -42,21 +47,15 @@ function isTemporaryPath(path: unknown): path is string {
     && !/(?:^|\/)\.{1,2}(?:\/|$)/u.test(path)
 }
 
-function isGrantFor(value: unknown, imageId: string, url: string): value is ImageGrantData {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false
-  }
-  const { token, expiresAtMs, images } = value as Partial<ImageGrantData>
-  return Object.keys(value).length === 3 && isCommunityImageId(token)
-    && typeof expiresAtMs === 'number' && Number.isSafeInteger(expiresAtMs) && expiresAtMs > 0
-    && Array.isArray(images) && images.length === 1 && !!images[0]
-    && Object.keys(images[0]).length === 2 && images[0].imageId === imageId && images[0].url === url
-}
-
 export function createWechatCommunityImageReader(
-  { origin, call, hasSession, invalidateSession, now = Date.now }: Options,
+  { target, send, now = Date.now }: Options,
   host: WechatImageReadHost | undefined = typeof wx === 'undefined' ? undefined : wx,
+  /** 由装配层提供的会话判定：`mine`/`report` 要求当前代次仍是同一主体。 */
+  hasSession: () => boolean = () => false,
 ): CommunityImageReadPort {
+  // 目标只用于拼字节地址；判定一次，之后按可信值使用。
+  const usable = isHubMediaTarget(target)
+  const appPath = target?.appPath
   const queued = new Set<() => void>()
   let running = 0
 
@@ -71,10 +70,6 @@ export function createWechatCommunityImageReader(
     }
   }
 
-  function canRead(scope: ImageReadScope) {
-    return scope.view === 'public' || hasSession(scope.sessionToken, scope.view === 'report')
-  }
-
   function release(path: string) {
     if (isTemporaryPath(path)) {
       try {
@@ -86,9 +81,23 @@ export function createWechatCommunityImageReader(
     }
   }
 
-  function download({ postId, imageId, variant, scope }: DownloadInput): CommunityMediaRequest<string> {
+  function grant({ postId, imageId, variant, scope }: DownloadInput): { path: string, body: Record<string, unknown> } {
+    return {
+      path: communityMediaPath(communityMediaRoutes.imageGrants(postId)),
+      body: {
+        imageIds: [imageId],
+        variant,
+        view: scope.view,
+        ...(scope.view === 'report' ? { reportId: scope.reportId } : {}),
+      },
+    }
+  }
+
+  function download(input: DownloadInput): CommunityMediaRequest<string> {
+    const { postId, imageId, variant, scope } = input
     let pending = true
     let transfer: ReturnType<NonNullable<WechatImageReadHost['downloadFile']>> | undefined
+    let ticketTask: CommunityMediaRequest<unknown> | undefined
     let deliveredPath: string | undefined
     let reject!: (reason: Failure) => void
     let scheduled!: () => void
@@ -101,60 +110,58 @@ export function createWechatCommunityImageReader(
           fail(new Error(reason))
         }
       }
+      async function fetchTicket(): Promise<{ token: string } | Failure> {
+        const request = grant(input)
+        const task = send!({ path: request.path, method: 'POST', headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' }, body: request.body })
+        ticketTask = task
+        const response = await task.promise
+        ticketTask = undefined
+        if (!pending || !canRead(scope, hasSession)) {
+          return 'aborted'
+        }
+        if (response.status === 404) {
+          return 'expired'
+        }
+        if (response.status !== 201) {
+          return 'invalid-grant'
+        }
+        const value = readImageGrant(response.body, { appPath: appPath!, imageIds: [imageId], variant }, now())
+        return value ? { token: value.token } : 'invalid-grant'
+      }
 
       async function start() {
-        if (!isCommunityHttpsOrigin(origin) || !host?.downloadFile || !host.getFileSystemManager) {
+        if (!usable || !send || !host?.downloadFile || !host.getFileSystemManager) {
           reject('unavailable')
           return
         }
-        if (!isCommunityImageId(postId) || !isCommunityImageId(imageId) || (variant !== 'thumb' && variant !== 'full')
-          || (scope.view === 'report' && !isCommunityImageId(scope.reportId)) || !canRead(scope)) {
+        if (!isCommunityImageId(postId) || !isCommunityImageId(imageId) || !isCommunityImageVariant(variant)
+          || !isCommunityImageView(scope.view) || (scope.view === 'report' && !isCommunityImageId(scope.reportId))
+          || !canRead(scope, hasSession)) {
           reject('invalid-request')
           return
         }
-        const url = `${origin}/v1/community/image/${imageId}/${variant}`
-        const request: CommunityMediaRequestV1<'community.imageGrant'> = {
-          v: 1,
-          op: 'community.imageGrant',
-          input: scope.view === 'report'
-            ? { postId, imageIds: [imageId], variant, view: 'report', reportId: scope.reportId }
-            : { postId, imageIds: [imageId], variant, view: scope.view },
-          ...(scope.view === 'public' ? {} : { sessionToken: scope.sessionToken }),
+        // 图票失效（404）只重取一次；仍失败即停止重试，由页面显示「图片加载失败」。
+        let ticket = await fetchTicket()
+        if (pending && ticket === 'expired') {
+          ticket = await fetchTicket()
         }
-        const validate = (value: unknown): value is ImageGrantData => isGrantFor(value, imageId, url)
-        let token: string | undefined
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const startedAt = now()
-          const grant = await call(request, validate)
-          if (!pending || !canRead(scope)) {
-            reject('aborted')
-            return
-          }
-          if (!grant.ok) {
-            if (grant.error.code === 'AUTH_REQUIRED' && scope.view !== 'public') {
-              invalidateSession?.(scope.sessionToken)
-            }
-            reject('invalid-grant')
-            return
-          }
-          if (!validate(grant.data)) {
-            reject('invalid-grant')
-            return
-          }
-          if (grant.data.expiresAtMs - grant.serverTimeMs > Math.max(0, now() - startedAt)) {
-            token = grant.data.token
-            break
-          }
-        }
-        if (!pending || !token) {
-          reject('expired')
+        if (!pending) {
           return
         }
+        if (typeof ticket === 'string') {
+          reject(ticket === 'aborted' ? 'aborted' : 'invalid-grant')
+          return
+        }
+        if (!canRead(scope, hasSession)) {
+          reject('aborted')
+          return
+        }
+        const url = communityMediaUrl(target!, communityMediaRoutes.imageBytes(imageId, variant))
         transfer = host.downloadFile({
           url,
-          header: { Authorization: `Bearer ${token}` },
+          header: { Authorization: `Bearer ${ticket.token}` },
           success({ statusCode, tempFilePath }) {
-            if (pending && canRead(scope) && statusCode === 200 && isTemporaryPath(tempFilePath)) {
+            if (pending && canRead(scope, hasSession) && statusCode === 200 && isTemporaryPath(tempFilePath)) {
               pending = false
               deliveredPath = tempFilePath
               resolve(tempFilePath)
@@ -191,6 +198,7 @@ export function createWechatCommunityImageReader(
           queued.delete(scheduled)
           reject('aborted')
           try {
+            ticketTask?.abort()
             transfer?.abort()
           }
           catch {
@@ -206,7 +214,7 @@ export function createWechatCommunityImageReader(
     release,
     preview({ paths, current, scope }) {
       return new Promise<void>((resolve, reject) => {
-        if (!host?.previewImage || !canRead(scope) || !paths.includes(current) || !paths.every(isTemporaryPath)) {
+        if (!host?.previewImage || !canRead(scope, hasSession) || !paths.includes(current) || !paths.every(isTemporaryPath)) {
           reject(new Error('invalid-preview'))
           return
         }

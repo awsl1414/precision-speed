@@ -63,6 +63,7 @@ export function setup() {
   const reserveRequests: ReturnType<typeof request<CommunityImageLease, ReserveArgs>>[] = []
   const transfers: ReturnType<typeof request<void, UploadArgs>>[] = []
   const completions: ReturnType<typeof request<CompleteData, [CommunityMediaContext, string]>>[] = []
+  const cancellations: ReturnType<typeof request<{ cancelledImageIds: readonly string[] }, [CommunityMediaContext, readonly string[]]>>[] = []
   const order: string[] = []
   const images = new Map<string, CommunityImageInspection>()
   const converted = new Map<string, string>()
@@ -90,6 +91,14 @@ export function setup() {
       const task = request<CompleteData, [CommunityMediaContext, string]>(context, imageId)
       order.push(`complete:${imageId}`)
       completions.push(task)
+      return task
+    },
+    cancel(context, imageIds) {
+      const task = request<{ cancelledImageIds: readonly string[] }, [CommunityMediaContext, readonly string[]]>(context, imageIds)
+      order.push(`cancel:${imageIds.join(',')}`)
+      cancellations.push(task)
+      // 合成 Hub 按合同回「服务端实际关闭的集合」：默认全部关闭。
+      void Promise.resolve().then(() => task.resolve({ cancelledImageIds: [...imageIds] }))
       return task
     },
   }
@@ -124,6 +133,7 @@ export function setup() {
     reserves: reserveRequests,
     transfers,
     completions,
+    cancellations,
     handoffs,
     setPick(value: CommunityMediaPick) {
       pick = value

@@ -13,9 +13,9 @@ export const scoreAttachmentSourceLabel = sourceLabels.userShared
 /**
  * 帖子附件当前不可随帖发布时的说明。
  *
- * Hub 携带 `scoreReport`（或 `imageIds`）一律回 422 `not_implemented`（T36 §4）；旧云也只在
- * 部署开启对应能力时接受这两个字段，否则同样以 `unsupported` 拒绝。文案写在附件说明旁边，
- * 由装配层决定是否给出，页面只管展示一个「当前不可用」事实。
+ * Hub 携带 `scoreReport` 一律回 422 `not_implemented`（T36 §4）；配图已按社区配图契约受理，
+ * 不再属于这条说明。文案写在附件说明旁边，由装配层决定是否给出，页面只管展示一个
+ * 「当前不可用」事实。
  *
  * D-10 要求功能区保持一体、不隐藏，所以在选择器里、选中后和确认发布前都如实说明，
  * 不让用户把草稿写完、点下发布才被拒。
