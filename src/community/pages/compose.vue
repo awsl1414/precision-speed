@@ -681,6 +681,9 @@ function prepare() {
   const validation = prepareAuthorDraft(current.value)
   if ('error' in validation) {
     error.value = validation.error
+    // 校验提示是滚动区最后一个节点，不滚过去点完「发布」就没有任何可见反馈。
+    // 提示节点和这个目标 id 落在同一次 setData 里，宿主仍按新渲染的节点滚动。
+    scrollTarget.value = 'compose-error'
     return
   }
   if (!recovering.value) {
@@ -768,7 +771,8 @@ async function publish() {
     }
     if (message && message === current.value.scoreIssue) {
       confirmationOpen.value = false
-      scrollTarget.value = 'compose-score-section'
+      // 指向文案自身：指向 section 顶部时，较长的测速记录卡片会把文案继续顶到可视区外。
+      scrollTarget.value = 'compose-score-issue'
       syncTabBar()
     }
     else {
@@ -878,7 +882,7 @@ async function back() {
           <text class="compose-result__title">图片暂无法审核</text>
           <text class="compose-result__hint">原有文字、配图顺序和已确认的测速记录会随同一篇帖子重提。</text>
         </view>
-        <text v-if="error && !confirmationOpen" class="compose-form__error" role="alert">{{ error }}</text>
+        <text v-if="error && !confirmationOpen" id="compose-error" class="compose-form__error" role="alert">{{ error }}</text>
       </view>
       <view v-else class="community-page__content compose-form">
         <text class="compose-form__label">分类</text>
@@ -988,9 +992,9 @@ async function back() {
             <text class="compose-score__entry-hint">{{ selectedScore ? '查看' : '选填' }} ›</text>
           </button>
           <ScoreAttachmentCard v-if="selectedScore" :record="selectedScore" :unavailable="scoreUnavailable" />
-          <text v-if="scoreIssue" class="compose-form__error" role="alert">{{ scoreIssue }}</text>
+          <text v-if="scoreIssue" id="compose-score-issue" class="compose-form__error" role="alert">{{ scoreIssue }}</text>
         </view>
-        <text v-if="error && !confirmationOpen" class="compose-form__error" role="alert">{{ error }}</text>
+        <text v-if="error && !confirmationOpen" id="compose-error" class="compose-form__error" role="alert">{{ error }}</text>
       </view>
     </scroll-view>
 
