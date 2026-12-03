@@ -5,8 +5,7 @@ import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measur
 import { ascii, candidate, downloadSource, fakeClock, fakeConnectSocket, fakeRequester } from './fixture.ts'
 
 // 直接走候选层真实代码路径：适配器返回的事实必须同时过同轮、同站、字节和截止校验。
-// 下行默认四条连接并行，所以一次下载会先登记 4 个 GET，上传排在第 5 位。
-const DOWNLOAD_LANES = 4
+// 下行镜像单连接、单请求（按 Range 分段推进），所以一次下载只登记一个 GET，上传紧随其后。
 function rig(requestBytes = 65536) {
   const clock = fakeClock(1000)
   const requester = fakeRequester()
@@ -38,13 +37,12 @@ test('候选层收到真实适配器事实：下载达上限、上传回执一�
   clock.advance(100)
   requester.chunk(0, new ArrayBuffer(32768))
   await new Promise(resolve => setImmediate(resolve))
+  // 达到预算即停：在途请求被中止，不再多耗流量。
   assert.equal(download.aborted, 1)
-  // 达到预算时其余连接也必须停下，否则尾量会白耗用户流量。
-  assert.deepEqual(requester.calls.slice(0, DOWNLOAD_LANES).map(call => call.aborted), Array.from({ length: DOWNLOAD_LANES }).fill(1))
 
   // 上传：宿主回执必须等于发送字节。短窗达上限会被候选层标 limited，这是预期口径。
-  const upload = requester.calls[DOWNLOAD_LANES]!
-  assert.equal(upload.options.method, 'POST')
+  const upload = requester.calls.find(call => call.options.method === 'POST')!
+  assert.ok(upload, '下载结束后应签发上传请求')
   clock.advance(300)
   upload.options.success({ statusCode: 200, data: ascii('upload size:65536'), header: {} })
   const outcome = await job.result
@@ -58,16 +56,17 @@ test('候选层收到真实适配器事实：下载达上限、上传回执一�
 test('回执不一致时上传失败，轮次只得到 partial 而不是伪造成功', async () => {
   const { clock, requester, job, station } = rig()
   await new Promise(resolve => setImmediate(resolve))
-  // 用低于上限、但有效结束的下载，避免达到上限时适配器主动 abort 而跳过上传阶段。
+  // 一整段 206 交付 65535 字节（预算 65536 少一字节），段完成后适配器会请求下一段。
   clock.advance(100)
-  // 四条连接各自的正文合计 65535（预算 65536 少一字节），所以读数不是达上限样本。
-  const bodies = [16384, 16384, 16384, 16383]
-  for (const [index, bytes] of bodies.entries()) {
-    requester.calls[index]!.options.success({ statusCode: 200, data: new ArrayBuffer(bytes), header: {} })
-  }
+  requester.calls[0]!.options.success({ statusCode: 206, data: new ArrayBuffer(65535), header: {} })
+  // 让下载窗口到点：已完成的 65535 字节就是有效样本，读数未达上限。
+  clock.advance(6000)
   await new Promise(resolve => setImmediate(resolve))
+  // 上传回执与发送字节不一致：轮次只得到 partial，不伪造成功。
+  const upload = requester.calls.find(call => call.options.method === 'POST')!
+  assert.ok(upload, '下载结束后应签发上传请求')
   clock.advance(300)
-  requester.calls[DOWNLOAD_LANES]!.options.success({ statusCode: 200, data: ascii('upload size:65535'), header: {} })
+  upload.options.success({ statusCode: 200, data: ascii('upload size:65535'), header: {} })
   assert.deepEqual(await job.result, {
     kind: 'partial',
     reason: 'failed',

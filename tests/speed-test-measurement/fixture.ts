@@ -1,4 +1,4 @@
-import type { RoundCandidate, RoundClock, RoundIdentity } from '../../src/features/speed-test/candidate-round-contract.ts'
+import type { DownloadSource, RoundCandidate, RoundClock, RoundIdentity } from '../../src/features/speed-test/candidate-round-contract.ts'
 import type {
   MeasurementConnectSocket,
   MeasurementConnectSocketOptions,
@@ -14,13 +14,27 @@ export const HOST = 'node-a.example.invalid'
 export const PORT = 51090
 // 下载源故意放在另一台主机：镜像与节点不是同一台机器，同源检查不能覆盖它。
 export const MIRROR = 'https://mirror.example.invalid/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso'
+// 节点自己的 `/download`：与 socket 同主机同端口，认 `?size=` 不认 Range。
+export const NODE_DOWNLOAD = `https://${HOST}:${PORT}/download`
 
-export function downloadSource(overrides: Partial<RoundCandidate['socket']> = {}): RoundCandidate['socket'] {
+export function downloadSource(overrides: Partial<DownloadSource> = {}): DownloadSource {
   return {
     url: MIRROR,
     hostname: 'mirror.example.invalid',
     explicitPort: null,
     effectivePort: 443,
+    source: 'tuna',
+    ...overrides,
+  }
+}
+
+export function nodeDownloadSource(overrides: Partial<DownloadSource> = {}): DownloadSource {
+  return {
+    url: NODE_DOWNLOAD,
+    hostname: HOST,
+    explicitPort: PORT,
+    effectivePort: PORT,
+    source: 'node',
     ...overrides,
   }
 }

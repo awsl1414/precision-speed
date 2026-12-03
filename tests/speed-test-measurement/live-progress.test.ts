@@ -16,10 +16,12 @@ interface Progress {
   readonly elapsedMs: number
 }
 
-// 下行按四条连接并行采集，一次 download 会同时登记四条请求：下载占 calls[0..3]，
-// 上传从 calls[4] 起。这里的索引基数必须与适配器的并发连接数一致，否则会把下载的
-// 其余 lane 当成上传段，方向永远等不到结算。
-const DOWNLOAD_LANES = 4
+// 下行按响应级来源分派：镜像单连接、单请求（按 Range 分段推进），一次 download 只登记一个请求。
+// 下载占 calls[0]，上传从 calls[1] 起。这里的索引基数必须与适配器的请求数一致，否则会把
+// 下载请求当成上传段，方向永远等不到结算。
+const DOWNLOAD_REQUESTS = 1
+// 站点的下载预算，与 `candidate()` 夹具同值；镜像累计到它即结算该方向。
+const DOWNLOAD_BUDGET_BYTES = 65_536
 // 用例统一用超时兜底：适配器或候选层任何一侧漏掉结算时，让该用例快速失败，
 // 而不是让整轮测试挂到宿主超时。
 const TIMEOUT = 5_000
@@ -28,16 +30,16 @@ async function flush() {
   await setImmediate()
 }
 
-// 下载四条 lane 各回执 1024 字节即结束该方向。回执里的正文按连接分别计入合计，
-// 满足「所有 lane 都要有结论，方向才会结算」的前提。
-function settleDownload(requester: ReturnType<typeof fakeRequester>, clock: ReturnType<typeof fakeClock>, lanes = DOWNLOAD_LANES) {
-  for (let lane = 0; lane < lanes; lane++) {
-    const call = requester.calls[lane]
-    if (!call) {
-      throw new Error(`download lane ${lane} not requested`)
-    }
+// 镜像单连接：累计到下载预算即结算，随后阶段切到上传。镜像不接受 200，
+// 这里用分块推进，而不是伪造一条整段 200 响应。
+function settleDownload(requester: ReturnType<typeof fakeRequester>, clock: ReturnType<typeof fakeClock>) {
+  const call = requester.calls[0]
+  if (!call) {
+    throw new Error('download not requested')
+  }
+  for (let sent = 0; sent < DOWNLOAD_BUDGET_BYTES; sent += 32_768) {
     clock.advance(100)
-    call.options.success({ statusCode: 200, data: new ArrayBuffer(1_024), header: {} })
+    requester.chunk(0, new ArrayBuffer(32_768))
   }
 }
 
@@ -88,13 +90,15 @@ test('上传按已确认段累计上报，起点是首段回执', { timeout: TIM
     onProgress: (direction, bytes, elapsedMs) => progress.push({ direction, bytes, elapsedMs }),
   })
   await flush()
-  // 下载阶段先按四条 lane 结算，否则阶段推不到上传；这里只钉住上报序列，不含下载读数。
+  // 下载阶段先累计到预算结算，否则阶段推不到上传；这里只钉住上传的上报序列。
   settleDownload(requester, clock)
   await flush()
-  // 上传四段：每段回执 4096 字节，段间各 100 ms。上传段排在下载 lane 之后。
+  // 下载推进时也会上报实时读数，本用例只关心上传序列，清掉已记录的下载上报。
+  progress.length = 0
+  // 上传四段：每段回执 4096 字节，段间各 100 ms。上传段排在下载请求之后。
   for (let segment = 0; segment < 4; segment++) {
     clock.advance(100)
-    requester.calls[DOWNLOAD_LANES + segment]!.options.success({ statusCode: 200, data: ascii('upload size:4096'), header: {} })
+    requester.calls[DOWNLOAD_REQUESTS + segment]!.options.success({ statusCode: 200, data: ascii('upload size:4096'), header: {} })
   }
   const outcome = await job.result
   assert.equal(outcome.kind, 'complete')
@@ -128,8 +132,8 @@ test('实时上报不改变方向结算事实', { timeout: TIMEOUT }, async () =
     }
     await flush()
     clock.advance(300)
-    // 上传预算 65536 一段发完；这一段排在四条下载 lane 之后。
-    requester.calls[DOWNLOAD_LANES]!.options.success({ statusCode: 200, data: ascii('upload size:65536'), header: {} })
+    // 上传预算 65536 一段发完；这一段排在下载请求之后。
+    requester.calls[DOWNLOAD_REQUESTS]!.options.success({ statusCode: 200, data: ascii('upload size:65536'), header: {} })
     return { outcome: await job.result, progress: seen }
   }
   const without = await run(false)
@@ -228,10 +232,10 @@ test('全链路：下载阶段 1 秒内出现非零读数，上传阶段同样�
   assert.equal(uploading.status === 'running' ? uploading.reading : undefined, null)
 
   // 上传：每段回执 4096 字节，段间 100 ms。首段回执是上报起点，第二段起才有耗时。
-  // 上传请求从四条下载 lane 之后开始签发。
+  // 上传请求从下载请求之后开始签发。
   for (let segment = 1; segment <= 16; segment++) {
     r.clock.advance(100)
-    r.requester.calls[DOWNLOAD_LANES + segment - 1]!.options.success({ statusCode: 200, data: ascii('upload size:4096'), header: {} })
+    r.requester.calls[DOWNLOAD_REQUESTS + segment - 1]!.options.success({ statusCode: 200, data: ascii('upload size:4096'), header: {} })
     if (segment === 2) {
       const uploadingLive = r.session.getState()
       assert.equal(uploadingLive.status === 'running' ? uploadingLive.reading : undefined, 8_192 * 8 / 100_000)
