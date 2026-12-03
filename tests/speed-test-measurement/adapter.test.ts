@@ -8,6 +8,8 @@ import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measur
 import { ascii, candidate, fakeClock, fakeConnectSocket, fakeRequester, HOST, identity, PORT, zeros } from './fixture.ts'
 
 const LIMITS = { deadlineMs: 5000, maxBytes: 4096 }
+// 下行按四条连接并行采集，一次 download 会把四条请求同时登记在 requester 里。
+const DOWNLOAD_LANES = 4
 
 function adapter(clock = fakeClock()) {
   const requester = fakeRequester()
@@ -122,9 +124,11 @@ test('download 按客户端实际字节结束，达到上限即 abort 且不信�
   const { clock, requester, instance } = adapter()
   const connection = instance.open(candidate(), identity, LIMITS)
   const operation = connection.download(LIMITS)
+  assert.equal(requester.calls.length, DOWNLOAD_LANES)
   const call = requester.calls[0]!
   assert.equal(call.options.method, 'GET')
-  assert.match(call.options.url, /^https:\/\/node-a\.example\.invalid:51090\/download\?size=\d+&r=0\.5$/)
+  // 每条连接只领 1/4 预算；服务端把小于 10 MiB 的请求抬到 10 MiB，所以这里是 10 MiB。
+  assert.match(call.options.url, /^https:\/\/node-a\.example\.invalid:51090\/download\?size=10485760&r=0\.5$/)
   assert.equal(call.options.redirect, 'manual')
   assert.equal(call.options.enableCache, false)
   assert.equal(call.options.enableChunked, true)
@@ -146,21 +150,98 @@ test('download 按客户端实际字节结束，达到上限即 abort 且不信�
     effectiveBytes: 4096,
     elapsedMs: 100,
   })
-  assert.equal(call.aborted, 1)
+  // 到达预算后其余连接的在途流量也要停，不能只中止触发上限的那一条。
+  assert.deepEqual(requester.calls.map(entry => entry.aborted), Array.from({ length: DOWNLOAD_LANES }).fill(1))
 })
 
-test('download 的完整响应以实际正文长度为准，8 字节 download 标记与非 200 均失败', async () => {
+test('download 多连接字节累加，首块取最早、末块取最晚', async () => {
   const { clock, requester, instance } = adapter()
-  const first = instance.open(candidate(), identity, LIMITS).download(LIMITS)
+  const limits = { deadlineMs: 5000, maxBytes: 100_000 }
+  const operation = instance.open(candidate(), identity, limits).download(limits)
+  assert.equal(requester.calls.length, DOWNLOAD_LANES)
+
+  // 四条连接的首块互不对齐：读数区间从最早的首块算到最晚结束的连接。
   clock.advance(100)
+  requester.chunk(2, zeros(1024))
+  clock.advance(50)
+  requester.chunk(0, zeros(2048))
+  clock.advance(50)
   requester.calls[0]!.options.success({ statusCode: 200, data: zeros(2048), header: {} })
+  requester.calls[2]!.options.success({ statusCode: 200, data: zeros(1024), header: {} })
+  clock.advance(100)
+  requester.chunk(1, zeros(512))
+  requester.calls[1]!.options.success({ statusCode: 200, data: zeros(512), header: {} })
+  clock.advance(100)
+  requester.calls[3]!.options.success({ statusCode: 200, data: zeros(4096), header: {} })
+
+  assert.deepEqual(await outcome(operation), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    effectiveBytes: 2048 + 1024 + 512 + 4096,
+    elapsedMs: 300,
+  })
+})
+
+test('download 部分连接失败时只结算成功连接的字节', async () => {
+  const { clock, requester, instance } = adapter()
+  const limits = { deadlineMs: 5000, maxBytes: 100_000 }
+  const operation = instance.open(candidate(), identity, limits).download(limits)
+
+  clock.advance(100)
+  requester.chunk(0, zeros(1024))
+  clock.advance(20)
+  // 已收到分块后失败的连接不计入样本，与单连接版本里「请求失败即无读数」保持一致。
+  requester.chunk(3, zeros(400))
+  clock.advance(10)
+  requester.calls[3]!.options.fail({ errMsg: 'download:fail' })
+  requester.calls[2]!.options.fail({ errMsg: 'download:fail' })
+  clock.advance(100)
+  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(1024), header: {} })
+  clock.advance(50)
+  requester.chunk(1, zeros(512))
+  requester.calls[1]!.options.success({ statusCode: 200, data: zeros(512), header: {} })
+
+  assert.deepEqual(await outcome(operation), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    effectiveBytes: 1024 + 512,
+    elapsedMs: 180,
+  })
+})
+
+test('download 全部连接失败才判该方向无读数', async () => {
+  const { clock, requester, instance } = adapter()
+  const operation = instance.open(candidate(), identity, LIMITS).download(LIMITS)
+  clock.advance(10)
+  requester.chunk(0, zeros(512))
+  for (const call of requester.calls) {
+    rejectedRequest(call.options)
+  }
+  // 一条都不剩时不能把已经收到的分块当成有效样本。
+  assert.ok((await outcome(operation)) instanceof Error)
+})
+
+test('download 的完整响应以各连接实际正文长度合计，8 字节 download 标记与非 200 均失败', async () => {
+  const { clock, requester, instance } = adapter()
+  const limits = { deadlineMs: 5000, maxBytes: 100_000 }
+  const first = instance.open(candidate(), identity, limits).download(limits)
+  clock.advance(100)
+  for (const call of [...requester.calls]) {
+    call.options.success({ statusCode: 200, data: zeros(2048), header: {} })
+  }
   assert.deepEqual(await outcome(first), {
     snapshotVersion: identity.snapshotVersion,
     endpointFingerprint: identity.endpointFingerprint,
     measurementRound: identity.measurementRound,
     direction: 'download',
     validEnd: true,
-    effectiveBytes: 2048,
+    effectiveBytes: 4 * 2048,
     elapsedMs: 100,
   })
 
@@ -170,9 +251,11 @@ test('download 的完整响应以实际正文长度为准，8 字节 download �
     { statusCode: 200, data: undefined, header: {} },
   ]) {
     const { clock: stepClock, requester: stepRequester, instance: stepInstance } = adapter()
-    const operation = stepInstance.open(candidate(), identity, LIMITS).download(LIMITS)
+    const operation = stepInstance.open(candidate(), identity, limits).download(limits)
     stepClock.advance(10)
-    stepRequester.calls[0]!.options.success(response as never)
+    for (const call of [...stepRequester.calls]) {
+      call.options.success(response as never)
+    }
     assert.ok((await outcome(operation)) instanceof Error)
   }
 })
@@ -313,7 +396,9 @@ test('request 同步抛错或宿主 fail 时按失败处理', async () => {
 
   const { requester, instance: hostFail } = adapter()
   const operation = hostFail.open(candidate(), identity, LIMITS).download(LIMITS)
-  rejectedRequest(requester.calls[0]!.options)
+  for (const call of [...requester.calls]) {
+    rejectedRequest(call.options)
+  }
   assert.ok((await outcome(operation)) instanceof Error)
 })
 
