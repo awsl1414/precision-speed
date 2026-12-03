@@ -50,7 +50,7 @@ Hub 仓已合入 `9023d3c`，把 precision-speed 全部 HTTP 接口定稿为唯�
 `src/features/history/{hub-results-contract,hub-results-client,hub-results-runtime,publication,upload-selection}.ts`、
 `src/features/result-reporting/{contracts,original-round}.ts`、`src/features/community/{hub-r7-client,score-report}.ts`、
 `src/features/moderation/hub-client.ts`、`src/platform/wechat/community-media.ts`、
-`src/platform/speed-test/candidate-dto-v1.ts`、`src/pages/history/index.vue` 及对应测试。
+`src/platform/speed-test/candidate-dto-v1.ts`、`src/history/pages/index.vue` 及对应测试。
 
 只读 Hub 仓，不修改它。不引入兼容代码（不保留旧字段、旧路径、旧错误码分支），不加平台分支，
 不在代码里写死预算上限。契约缺口回填 Hub 的 `contract.md`，不在前端发明约定。

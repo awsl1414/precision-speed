@@ -2,7 +2,7 @@
 
 **裁定：保持闭锁。** 微信开放文档明确支持按次拦截重定向和关闭 `wx.request` 的 HTTP 缓存。已查文档同时公开了底层重试计数，未列出关闭底层重试的参数，也未给出跨源跟随时剥离凭据的承诺。微信官方支持以新码在服务端建立用户身份及按微信用户隔离本地存储，已查资料未给出覆盖换号路径且先于旧授权使用的账号变化信号。两项缺口各自足以阻止注册真实 `HubHost`。
 
-前端基线为 `dev@fc3b7d77071c1aceab2bb24dc380f8c2d28c29c0`。调用点取自 `ps-c1-page-wiring` 已验候选，闭锁依据见该工位 `docs/product/c1-page-wiring-verification.md`，会话合同及离线证据见 `ps-b6-hub-session` 的 `openspec/changes/add-hub-session-client/` 和 `docs/product/hub-session-verification.md`。Miniapp Hub 仓库的工程约定取自 `ps-b4-publication-persistence@f024ee442cf089d88711bac5c6085c762e6838b8`。本次仅复核资料和指定源码，真机判定表全部待测，C1、C3、C4 的验收仍各自独立。
+前端基线为 `dev@fc3b7d77071c1aceab2bb24dc380f8c2d28c29c0`。调用点取自 `ps-c1-page-wiring` 已验候选，闭锁依据见该工位 `docs/product/c1-page-wiring-verification.md`，会话合同及离线证据见 `ps-b6-hub-session` 的 `openspec/changes/add-hub-session-client/` 和 `docs/product/hub-session-verification.md`（均为该工位候选产物，未合入本仓）。Miniapp Hub 仓库的工程约定取自 `ps-b4-publication-persistence@f024ee442cf089d88711bac5c6085c762e6838b8`。本次仅复核资料和指定源码，真机判定表全部待测，C1、C3、C4 的验收仍各自独立。
 
 ## 官方证据矩阵
 

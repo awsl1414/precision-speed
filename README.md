@@ -38,13 +38,13 @@ pnpm open
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/app.vue`、`src/pages/` | 小程序入口和页面。保留 weapp-vite 自动路由，默认入口为 `pages/index/index`。 |
+| `src/app.vue`、`src/pages/` | 小程序入口和主包页面。保留 weapp-vite 自动路由，默认入口为 `pages/index/index`。 |
+| `src/history/pages/`、`src/community/pages/`、`src/moderation/pages/` | 分包页面，分包根由 `weapp-subpackages.ts` 声明，不在 `src/pages/` 下。 |
 | `src/features/` | 测速、历史、网络信息、排行、社区、身份、广告的客户端状态和业务规则。 |
 | `src/components/`、`src/styles/` | 跨页面复用的组件、样式和设计变量。功能专用组件留在对应模块。 |
-| `src/platform/` | 微信 API、云开发客户端和测速节点的接入适配。 |
-| `server/modules/`、`server/adapters/` | 云端业务和基础设施适配，位于小程序构建根之外。 |
+| `src/platform/` | 微信 API、Hub 端口与契约（`src/platform/hub/*`）、测速节点接入适配。 |
 
-页面结构与云端业务边界见[小程序配套技术设计](openspec/changes/add-mini-program-experience/design.md)。测速模块与接入边界见[单轮测速技术设计](openspec/changes/add-network-speed-test/design.md)及其[测速节点调研](openspec/changes/add-network-speed-test/research.md)。
+页面结构与 Hub 业务边界见[小程序配套技术设计](openspec/changes/add-mini-program-experience/design.md)（其中的[旧云业务决策](openspec/changes/add-mini-program-experience/cloud-delivery.md)仅记录历史），现行后端约定见[项目规则](.rulesync/rules/overview.md)。测速模块与接入边界见[单轮测速技术设计](openspec/changes/add-network-speed-test/design.md)及其[测速节点调研](openspec/changes/add-network-speed-test/research.md)。
 
 ## 项目规则与规格
 

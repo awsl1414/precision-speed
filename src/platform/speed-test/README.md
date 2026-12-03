@@ -30,11 +30,10 @@ PS_CANDIDATE_FIXTURE=/path/to/ps-speed-score-reconciled.HE1rfb9i/fixture-v1.json
 tsc --ignoreConfig --noEmit --strict --skipLibCheck --allowImportingTsExtensions --module esnext --moduleResolution bundler --target es2022 --lib es2022 --types miniprogram-api-typings,weapp-vite/client src/platform/wechat/speed-test-runtime.ts
 tsc --ignoreConfig --noEmit --strict --allowImportingTsExtensions --module nodenext --target es2022 --lib es2022 --types node tests/speed-test-home/v1-home.test.ts
 VITE_PRECISION_SPEED_HUB_ORIGIN='https://hub.example.invalid' VITE_PRECISION_SPEED_HUB_APP='ps-a' \
-VITE_PRECISION_CLOUD_ENV='' \
   sandbox-exec -p '(version 1) (allow default) (deny network*)' ./node_modules/.bin/wv build --outDir .tmp/ps-v1-screen
 git diff --check
 ```
 
-固定的合成夹具校验 SHA-256，不复制到本仓。正向链路使用同一装配工厂的内存端口；固定发行装配的实际编译首页通过 Node 触发 UI 事件，检查不可用、待测/轮次/单位弹层和入口，未把替身放进默认构建。详情内存端口覆盖回执、限时和生命周期；实际编译详情页验证预告知、旧环境项即使有效也不启用入口、设备字段正常。旧 Hub HTTP 验收见 Git 基线（不作为现行验收）；Hub WIRE 报告仅为本窗的只读合同输入。B2 的 Node 测试位于 `tests/community-hashtags/`，不进入受管小程序类型检查；用 `pnpm typecheck` 校验应用。
+固定的合成夹具校验 SHA-256，不复制到本仓。命令原先注入的 `VITE_PRECISION_CLOUD_ENV` 已随退云删除，`src/` 内无该键读取方；保留它会让读者以为构建仍有云环境分支。正向链路使用同一装配工厂的内存端口；固定发行装配的实际编译首页通过 Node 触发 UI 事件，检查不可用、待测/轮次/单位弹层和入口，未把替身放进默认构建。详情内存端口覆盖回执、限时和生命周期；实际编译详情页验证预告知、旧环境项即使有效也不启用入口、设备字段正常。旧 Hub HTTP 验收见 Git 基线（不作为现行验收）；Hub WIRE 报告仅为本窗的只读合同输入。B2 的 Node 测试位于 `tests/community-hashtags/`，不进入受管小程序类型检查；用 `pnpm typecheck` 校验应用。
 
 用户手测需另行授权：首先在目标 AppID / 基础库 / renderer 上证明匿名候选端口来源、TLS、重定向目标零命中、零环境凭据/隐式重发、限体与取消边界；再核 WSS 两栏与精确端口许可、协议、计量和字节事实。通过后，用明确含该适配的构建在 iOS/Android 微信的 Wi-Fi/蜂窝覆盖实测、短窗、尾量、切网、后台和无事件的同类 Wi-Fi 缺口，至少两站并单列待测律动与导航的真实宿主证据。本窗未访问 Hub/节点、DevTools 或真机，不是整页、整包、退云、双仓或 3.2 验收。
