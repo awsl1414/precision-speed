@@ -266,8 +266,12 @@ test('N01/N05/N06: 已配置的匿名候选、原轮隐私快照、固定站点�
     budgetLimited: { upload: true },
     result: { nodeLabel: node.label, completedAt: clockMs + 1628, networkType: 'wifi', latencyMs: 19, downloadMbps: 0.512, uploadMbps: 1.024 },
   })
+  // completion 只带三个绑定令牌：下载源随 RoundIdentity 进适配器，不写进完成事实或记录。
+  const { snapshotVersion, endpointFingerprint, measurementRound } = r.calls[0].identity
   assert.deepEqual(await round.completion, {
-    ...r.calls[0].identity,
+    snapshotVersion,
+    endpointFingerprint,
+    measurementRound,
     nodeId: node.id,
     nodeLabel: node.label,
     networkType: 'wifi',

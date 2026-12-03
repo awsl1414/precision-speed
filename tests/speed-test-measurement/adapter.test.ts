@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measurement-adapter.ts'
-import { ascii, candidate, fakeClock, fakeConnectSocket, fakeRequester, HOST, identity, PORT, zeros } from './fixture.ts'
+import { ascii, candidate, downloadSource, fakeClock, fakeConnectSocket, fakeRequester, HOST, identity, MIRROR, PORT, zeros } from './fixture.ts'
 
 const LIMITS = { deadlineMs: 5000, maxBytes: 4096 }
 // 下行按四条连接并行采集，一次 download 会把四条请求同时登记在 requester 里。
@@ -35,19 +35,20 @@ function rejectedRequest(options: MeasurementRequestOptions, message = 'fail'): 
   options.fail({ errMsg: message })
 }
 
-test('authorize 仅接受 speedtest-cn-v3 且端点同主机同端口的 socket 候选', () => {
+test('authorize 仅接受 speedtest-cn-v3 且 socket 与 upload 同主机同端口的候选', () => {
   const { instance } = adapter()
   const ok = candidate()
   const fingerprint = instance.authorize(ok)
   assert.ok(fingerprint && /^[0-9a-f]{16}$/.test(fingerprint))
   assert.equal(instance.authorize(ok), fingerprint)
+  // 指纹只看 socket 与 upload：换下载源不应让同一节点的指纹分裂。
+  assert.equal(instance.authorize({ ...ok, upload: ok.upload }), fingerprint)
 
   const rejected = [
     candidate({ adapterId: 'other-adapter' }),
     candidate({ control: { kind: 'https-request', endpoint: { url: `https://${HOST}:${PORT}/hello`, hostname: HOST, explicitPort: PORT, effectivePort: PORT } } }),
-    candidate({ download: undefined }),
     candidate({ upload: undefined }),
-    candidate({ download: { url: `https://${HOST}:443/download`, hostname: HOST, explicitPort: 443, effectivePort: 443 } }),
+    candidate({ upload: { url: `https://${HOST}:443/upload`, hostname: HOST, explicitPort: 443, effectivePort: 443 } }),
     candidate({ socket: { url: `wss://${HOST}:${PORT}/not-ws`, hostname: HOST, explicitPort: PORT, effectivePort: PORT } }),
     candidate({ upload: { url: `https://${HOST}:${PORT}/other`, hostname: HOST, explicitPort: PORT, effectivePort: PORT } }),
     candidate({ upload: { url: `https://other.example.invalid:${PORT}/upload`, hostname: 'other.example.invalid', explicitPort: PORT, effectivePort: PORT } }),
@@ -126,8 +127,8 @@ test('download 按客户端实际字节结束，达到上限即 abort 且不信�
   assert.equal(requester.calls.length, DOWNLOAD_LANES)
   const call = requester.calls[0]!
   assert.equal(call.options.method, 'GET')
-  // 每条连接只领 1/4 预算；服务端把小于 10 MiB 的请求抬到 10 MiB，所以这里是 10 MiB。
-  assert.match(call.options.url, /^https:\/\/node-a\.example\.invalid:51090\/download\?size=10485760&r=0\.5$/)
+  // 每条连接只领 1/4 预算作为请求提示；镜像会忽略它，样本边界仍只由截止与字节上限决定。
+  assert.equal(call.options.url, `${MIRROR}?size=1024&r=0.5`)
   assert.equal(call.options.redirect, 'manual')
   assert.equal(call.options.enableCache, false)
   assert.equal(call.options.enableChunked, true)
@@ -279,6 +280,41 @@ test('download 到点用窗口内已收字节结算，并 abort 剩余流量', a
   assert.equal(requester.calls[0]!.aborted, 1)
 })
 
+// 镜像（TUNA）忽略 `?size=`，返回的是整个文件，且宿主在窗口内不会回调 success/complete。
+// 因此结束判据只能是 limits.deadlineMs：读到预算或到点就停，用已读字节结算。
+test('download 在忽略 size 提示的镜像上按截止时间停住，不等 success/complete 或 Content-Length', async () => {
+  const { clock, requester, instance } = adapter()
+  const limits = { deadlineMs: 3_000, maxBytes: 10_000 }
+  const operation = instance.open(candidate(), { ...identity, download: downloadSource() }, limits).download(limits)
+
+  // 请求上仍带分摊提示（节点按它决定回传多少），但它只作提示：镜像回的是整份文件。
+  for (const call of requester.calls) {
+    assert.match(call.options.url, /^https:\/\/mirror\.example\.invalid\/ubuntu-releases\/.+\.iso\?size=2500&r=/)
+    assert.equal(call.options.enableChunked, true)
+  }
+
+  clock.advance(200)
+  requester.chunk(0, zeros(1_500))
+  clock.advance(800)
+  requester.chunk(0, zeros(500))
+  clock.advance(2_000)
+
+  // 到点即结算：不依赖 success/complete，也不依赖 ?size= 或 content-length 划界。
+  assert.deepEqual(await outcome(operation), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    effectiveBytes: 2_000,
+    elapsedMs: 800,
+  })
+  // 四条连接的在途流量都要停，不能留一条镜像连接继续拉整份文件。
+  assert.deepEqual(requester.calls.map(entry => entry.aborted), Array.from({ length: DOWNLOAD_LANES }).fill(1))
+  // 迟到分块不能改写已封存的结果。
+  requester.chunk(0, zeros(1_000))
+})
+
 test('download 到点仍零字节才判无读数，取消也 abort', async () => {
   const { clock, requester, instance } = adapter()
   const empty = instance.open(candidate(), identity, LIMITS).download(LIMITS)
@@ -371,15 +407,25 @@ test('connection.close 中止在途请求并封存结果', async () => {
   assert.ok((await outcome(operation)) instanceof Error)
 })
 
-test('缺少 download/upload 端点的候选不具备吞吐能力，open 不会发请求', async () => {
-  for (const override of [{ download: undefined, upload: undefined }, { download: undefined }, { upload: undefined }]) {
-    const { requester, instance } = adapter()
-    const partial = candidate(override)
-    assert.equal(instance.authorize(partial), undefined)
-    const connection = instance.open(partial, identity, LIMITS)
-    await assert.rejects(connection.download(LIMITS).result)
-    await assert.rejects(connection.upload(LIMITS).result)
-    assert.equal(requester.calls.length, 0)
+test('缺上传端点的候选不具备吞吐能力，open 不会发请求', async () => {
+  const { requester, instance } = adapter()
+  const partial = candidate({ upload: undefined })
+  assert.equal(instance.authorize(partial), undefined)
+  const connection = instance.open(partial, identity, LIMITS)
+  await assert.rejects(connection.download(LIMITS).result)
+  await assert.rejects(connection.upload(LIMITS).result)
+  assert.equal(requester.calls.length, 0)
+})
+
+// 下载源随批次（identity）下达，与候选无关：它不是候选字段，缺失就是解析/装配层的问题，
+// 适配器只按收到的 URL 下载，不做回退，也不由 socket 推导。
+test('下载请求落在批次级下载源上，与节点同源检查无关', async () => {
+  const { requester, instance } = adapter()
+  const connection = instance.open(candidate(), { ...identity, download: downloadSource() }, LIMITS)
+  connection.download(LIMITS)
+  assert.equal(requester.calls.length, DOWNLOAD_LANES)
+  for (const call of requester.calls) {
+    assert.ok(call.options.url.startsWith(`${MIRROR}?size=`), call.options.url)
   }
 })
 

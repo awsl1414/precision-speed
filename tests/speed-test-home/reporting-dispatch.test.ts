@@ -30,6 +30,8 @@ const candidateBody = {
   snapshotVersion: SNAPSHOT,
   asOfMs: CLOCK_BASE,
   expiresAtMs: CLOCK_BASE + 60_000,
+  // 下载源与 candidates 同级，由 Hub 按部署配置选定；候选上不再有 downloadUrl。
+  download: { url: 'https://mirrors.fixture.invalid/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso' },
   candidates: [{
     id: NODE_ID,
     label: '测试节点 A',
@@ -38,7 +40,6 @@ const candidateBody = {
     city: '深圳',
     adapterId: METHOD_ID,
     socketUrl: 'wss://speed.fixture.invalid/ws',
-    downloadUrl: 'https://speed.fixture.invalid/download',
     uploadUrl: 'https://speed.fixture.invalid/upload',
     control: { kind: 'socket' },
     budget: {

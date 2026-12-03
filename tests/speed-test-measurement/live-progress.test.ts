@@ -6,7 +6,7 @@ import { setImmediate } from 'node:timers/promises'
 import { measureCandidate } from '../../src/features/speed-test/candidate-measurement.ts'
 import { createV1RoundSession } from '../../src/features/speed-test/home/v1-round.ts'
 import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measurement-adapter.ts'
-import { ascii, candidate, fakeClock, fakeConnectSocket, fakeRequester } from './fixture.ts'
+import { ascii, candidate, downloadSource, fakeClock, fakeConnectSocket, fakeRequester } from './fixture.ts'
 
 // 实时读数的上报链路：适配器按累计字节回调，候选层补齐方向，轮次层换算成仪表盘读数。
 // 最终读数仍只由方向结束时的结算产出，所以每条用例都同时钉住上报序列与结算事实。
@@ -49,7 +49,7 @@ test('下载按分块累计上报字节，首个分块耗时为 0 时不产出�
   const station = candidate()
   const progress: Progress[] = []
   const job = measureCandidate({
-    batch: { snapshotVersion: 'fixture-release-1', measurementRound: 'round-1', deadlineMs: 30_000, candidates: [station] },
+    batch: { download: downloadSource(), snapshotVersion: 'fixture-release-1', measurementRound: 'round-1', deadlineMs: 30_000, candidates: [station] },
     candidateId: station.id,
     clock,
     adapterFor: () => adapter,
@@ -81,7 +81,7 @@ test('上传按已确认段累计上报，起点是首段回执', { timeout: TIM
   const station = candidate({ budget: { ...base.budget, uploadMaxBytes: 16_384, totalMaxBytes: 16_384 + base.budget.downloadMaxBytes } })
   const progress: Progress[] = []
   const job = measureCandidate({
-    batch: { snapshotVersion: 'fixture-release-1', measurementRound: 'round-1', deadlineMs: 30_000, candidates: [station] },
+    batch: { download: downloadSource(), snapshotVersion: 'fixture-release-1', measurementRound: 'round-1', deadlineMs: 30_000, candidates: [station] },
     candidateId: station.id,
     clock,
     adapterFor: () => adapter,
@@ -115,7 +115,7 @@ test('实时上报不改变方向结算事实', { timeout: TIMEOUT }, async () =
     const station = candidate()
     const seen: Progress[] = []
     const job = measureCandidate({
-      batch: { snapshotVersion: 'fixture-release-1', measurementRound: 'round-1', deadlineMs: 30_000, candidates: [station] },
+      batch: { download: downloadSource(), snapshotVersion: 'fixture-release-1', measurementRound: 'round-1', deadlineMs: 30_000, candidates: [station] },
       candidateId: station.id,
       clock,
       adapterFor: () => adapter,
@@ -157,7 +157,7 @@ function fullStack() {
     uploadSegmentBytes: 4_096,
   })
   const station: RoundCandidate = candidate()
-  const batch = { snapshotVersion: 'fixture-release-1', measurementRound: 'stack-round', deadlineMs: 31_000, candidates: [station] }
+  const batch = { download: downloadSource(), snapshotVersion: 'fixture-release-1', measurementRound: 'stack-round', deadlineMs: 31_000, candidates: [station] }
   const session = createV1RoundSession({
     clock,
     createRoundId: () => 'stack-round',

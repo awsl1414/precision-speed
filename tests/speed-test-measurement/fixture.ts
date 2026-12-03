@@ -8,9 +8,22 @@ import type {
   MeasurementSocketTask,
 } from '../../src/platform/wechat/measurement-adapter.ts'
 
-// 与 Hub T2 投影一致的候选形状：wss 与两条 HTTPS 吞吐端点同主机同端口。
+// 与 Hub T114 投影一致的候选形状：候选只声明 wss 与 HTTPS 上传端点，两者同主机同端口。
+// 下载源与 candidates 同级，属于批次而不是候选。
 export const HOST = 'node-a.example.invalid'
 export const PORT = 51090
+// 下载源故意放在另一台主机：镜像与节点不是同一台机器，同源检查不能覆盖它。
+export const MIRROR = 'https://mirror.example.invalid/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso'
+
+export function downloadSource(overrides: Partial<RoundCandidate['socket']> = {}): RoundCandidate['socket'] {
+  return {
+    url: MIRROR,
+    hostname: 'mirror.example.invalid',
+    explicitPort: null,
+    effectivePort: 443,
+    ...overrides,
+  }
+}
 
 export function candidate(overrides: Partial<RoundCandidate> = {}): RoundCandidate {
   const endpoint = (scheme: 'wss' | 'https', path: string) => ({
@@ -28,7 +41,6 @@ export function candidate(overrides: Partial<RoundCandidate> = {}): RoundCandida
     adapterId: 'speedtest-cn-v3',
     socket: endpoint('wss', '/ws'),
     control: { kind: 'socket' },
-    download: endpoint('https', '/download'),
     upload: endpoint('https', '/upload'),
     budget: {
       selectionMaxMs: 1200,
@@ -47,6 +59,7 @@ export const identity: RoundIdentity = Object.freeze({
   snapshotVersion: 'fixture-release-1',
   endpointFingerprint: 'fixture-fingerprint',
   measurementRound: 'round-1',
+  download: Object.freeze(downloadSource()),
 })
 
 export function fakeClock(start = 1000) {

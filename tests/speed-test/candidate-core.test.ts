@@ -307,8 +307,11 @@ function measurement(options: {
   const dto = parse(withStation({ budget: options.budget ?? station.budget, socketUrl: options.socketUrl ?? station.socketUrl }))!
   const calls: string[] = []
   const limits: { deadlineMs: number, maxBytes: number }[] = []
+  // 下载源与 candidates 同级：它随批次下达，随 identity 进适配器，不出现在候选上。
+  // 夹具需要按 T114 重新对账才有该字段，缺失时整批会被解析层拒绝（见 loadFixture 的哈希核对）。
+  const expectedRound = { ...identity, download: dto.download }
   const job = measureCandidate({
-    batch: { snapshotVersion, measurementRound, candidates: dto.candidates, deadlineMs: options.deadlineMs ?? 30_100 },
+    batch: { snapshotVersion, measurementRound, download: dto.download, candidates: dto.candidates, deadlineMs: options.deadlineMs ?? 30_100 },
     candidateId: station.id,
     clock,
     adapterFor: id => options.supported !== false && id === station.adapterId
@@ -316,7 +319,7 @@ function measurement(options: {
           authorize: candidate => options.authorized !== false && candidate.socket.explicitPort === 51090 ? endpointFingerprint : undefined,
           open(candidate, round) {
             assert.equal(candidate.socket.url, station.socketUrl)
-            assert.deepEqual(round, identity)
+            assert.deepEqual(round, expectedRound)
             calls.push('open')
             return {
               download(limit) {

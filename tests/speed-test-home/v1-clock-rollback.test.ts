@@ -1,10 +1,11 @@
-import type { MeasurementConnection, PhaseLimits, RoundIdentity } from '../../src/features/speed-test/candidate-measurement.ts'
+import type { MeasurementConnection, PhaseLimits } from '../../src/features/speed-test/candidate-measurement.ts'
+import type { RoundIdentity } from '../../src/features/speed-test/candidate-round-contract.ts'
 import type { V1MeasurementAdapter } from '../../src/features/speed-test/home/v1-round.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createV1RoundSession } from '../../src/features/speed-test/home/v1-round.ts'
-import { candidate, fakeClock } from '../speed-test-measurement/fixture.ts'
+import { candidate, downloadSource, fakeClock } from '../speed-test-measurement/fixture.ts'
 
 // 注入时钟是非单调的宿主时间轴（现役平台层就是 Date.now）。回拨一旦漏检，
 // 节流判据 `at - readingAt < 间隔` 恒为真导致实时读数永久停摆，前跳则让
@@ -50,6 +51,7 @@ function rig(input: { deadlineMs?: number } = {}) {
     },
   }
   const batch = {
+    download: downloadSource(),
     snapshotVersion: 'rollback-snapshot',
     measurementRound: 'rollback-round',
     deadlineMs: input.deadlineMs ?? 31_000,

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { measureCandidate } from '../../src/features/speed-test/candidate-measurement.ts'
 import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measurement-adapter.ts'
-import { ascii, candidate, fakeClock, fakeConnectSocket, fakeRequester } from './fixture.ts'
+import { ascii, candidate, downloadSource, fakeClock, fakeConnectSocket, fakeRequester } from './fixture.ts'
 
 // 直接走候选层真实代码路径：适配器返回的事实必须同时过同轮、同站、字节和截止校验。
 // 下行默认四条连接并行，所以一次下载会先登记 4 个 GET，上传排在第 5 位。
@@ -19,7 +19,7 @@ function rig(requestBytes = 65536) {
   })
   const station = candidate()
   const job = measureCandidate({
-    batch: { snapshotVersion: 'fixture-release-1', measurementRound: 'round-1', deadlineMs: 30_000, candidates: [station] },
+    batch: { download: downloadSource(), snapshotVersion: 'fixture-release-1', measurementRound: 'round-1', deadlineMs: 30_000, candidates: [station] },
     candidateId: station.id,
     clock,
     adapterFor: id => id === station.adapterId ? adapter : undefined,
@@ -94,7 +94,7 @@ test('下载到点未达上限时用窗口内已收字节结算，轮次不再�
   const base = candidate()
   const station = candidate({ budget: { ...base.budget, downloadMaxMs: 500, uploadMaxMs: 500 } })
   const job = measureCandidate({
-    batch: { snapshotVersion: 'fixture-release-1', measurementRound: 'round-1', deadlineMs: 30_000, candidates: [station] },
+    batch: { download: downloadSource(), snapshotVersion: 'fixture-release-1', measurementRound: 'round-1', deadlineMs: 30_000, candidates: [station] },
     candidateId: station.id,
     clock,
     adapterFor: () => adapter,
