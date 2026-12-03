@@ -134,7 +134,9 @@ export interface HubTrustedReportingSources {
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const MAX_HUB_BODY_BYTES = 256 * 1024
-const REQUEST_TIMEOUT_MS = 8_000
+// Hub 的 REQUEST_TIMEOUT_MS 是 30000ms，客户端预算必须严格大于它才能拿到服务端
+// 的 408/503。留 1s 余量取 31000ms；hub-exchange 的 DEFAULT_TIMEOUT_MS 与本值同步。
+const REQUEST_TIMEOUT_MS = 31_000
 const TOPIC_BODY_BYTES = 64 * 1024
 
 function validEnvironment(value: unknown): value is string {
