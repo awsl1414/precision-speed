@@ -75,9 +75,10 @@ interface Target {
   readonly expiresAtMs: number
 }
 
-// Hub 的 REQUEST_TIMEOUT_MS 是 5000ms；客户端预算必须比它大，才能拿到服务端
-// 的 408/503 而不是在同一瞬间被本地超时截断。取 8000ms，与本仓 hub-trusted 一致。
-const TIMEOUT_MS = 8000
+// Hub 的 REQUEST_TIMEOUT_MS 是 30000ms；客户端预算必须比它大，才能拿到服务端
+// 的 408/503 而不是在同一瞬间被本地超时截断。取 31000ms 必须严格大于 Hub 天花板
+// 并留 1s 余量；Hub 侧改这个值时这里要同步改。
+const TIMEOUT_MS = 31000
 const RESULT_KEYS = new Set(['asOfMs', 'sampleCount', 'downloadPercentile', 'uploadPercentile'])
 const ID = /^[\w.-]{1,128}$/
 

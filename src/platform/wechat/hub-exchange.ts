@@ -6,7 +6,10 @@ import { readHostPlatform, redirectOptionForHost, requestWechat } from './reques
 // Hub 拒绝未声明的查询键且不开特例，所以 DevTools 下不发该选项（见 redirectOptionForHost）。
 // 不能把真机也改成 follow，否则目标会脱离精确 origin。
 const TOOL_REDIRECT_KEY = /[?&]_wx_redirect=manual(?=&|$)/
-const DEFAULT_TIMEOUT_MS = 8_000
+// Hub 的 REQUEST_TIMEOUT_MS 是 30000ms。客户端预算必须严格大于它，否则服务端的
+// 408/503 还没回来就被本地超时截断，丢掉的正是要排查的服务端原因。留 1s 余量取
+// 31000ms；Hub 侧改天花板时这里要同步改。
+const DEFAULT_TIMEOUT_MS = 31_000
 
 function stripToolParam(url: string): string {
   if (!url.includes('_wx_redirect')) {
