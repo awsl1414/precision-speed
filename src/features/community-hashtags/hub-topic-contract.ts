@@ -13,6 +13,7 @@ export interface TopicCount extends TopicReference {
 
 export interface HubTopicSearchResult {
   readonly items: readonly TopicCount[]
+  readonly asOfMs: number
   readonly exactTopicId?: string
 }
 
@@ -35,7 +36,7 @@ const topicFields = { topicId: safeSegment, name: canonicalName }
 const topicReference = shape<TopicReference>(topicFields)
 const topicCount = shape<TopicCount>({ ...topicFields, publicPostCount: integer })
 const discoverable = (value: unknown): value is TopicCount => topicCount(value) && positive(value.publicPostCount)
-const searchShape = shape<HubTopicSearchResult>({ items: arrayOf(discoverable) }, { exactTopicId: safeSegment })
+const searchShape = shape<HubTopicSearchResult>({ items: arrayOf(discoverable), asOfMs: integer }, { exactTopicId: safeSegment })
 
 export function validSearchQuery(value: unknown): value is string {
   if (typeof value !== 'string')
