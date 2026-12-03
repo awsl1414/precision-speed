@@ -48,6 +48,8 @@ const downloadTarget = computed(() => {
   const percentile = props.state.result?.downloadPercentile
   return props.state.status === 'ready' && percentile != null ? [50, 75, 90].find(target => target > percentile) : undefined
 })
+// 只有「去测速」可以和说明同行靠右；其余动作（重试对比、比较公开成绩）仍按原位置单独成行。
+const measureOnly = computed(() => copy.value.action === 'measure')
 </script>
 
 <template>
@@ -64,14 +66,15 @@ const downloadTarget = computed(() => {
 
     <text v-if="copy.headline" class="ranking-comparison__headline">{{ copy.headline }}</text>
 
-    <!-- 无任何成绩时两行邀请与按钮同行（Figma 12:15210）；只有说明时按钮另起一行靠左（44:251）。 -->
-    <view v-if="copy.prompt.length" class="ranking-comparison__line">
-      <view class="ranking-comparison__prompt">
+    <!-- 说明与动作同行、按钮靠右（Figma 11 区 44:251 / 44:419，与页头「刷新」同侧）。
+         无任何成绩时的两行邀请另起一行展示，按钮仍在该行右侧。 -->
+    <view v-if="copy.prompt.length || copy.message || measureOnly" class="ranking-comparison__line ranking-comparison__line--inline">
+      <view v-if="copy.prompt.length" class="ranking-comparison__prompt">
         <text v-for="line in copy.prompt" :key="line">{{ line }}</text>
       </view>
-      <button class="ranking-comparison__action ranking-measure" @tap="emit('measure')">去测速</button>
+      <text v-else-if="copy.message" class="ranking-comparison__muted" role="status">{{ copy.message }}</text>
+      <button v-if="measureOnly" class="ranking-comparison__action ranking-measure" @tap="emit('measure')">去测速</button>
     </view>
-    <text v-else-if="copy.message" class="ranking-comparison__muted" role="status">{{ copy.message }}</text>
 
     <view v-if="percentiles" class="ranking-comparison__readings ranking-comparison__readings--percentile">
       <text
@@ -92,14 +95,9 @@ const downloadTarget = computed(() => {
         <button class="ranking-comparison__action ranking-comparison__send" @tap="emit('send')">发送并比较</button>
       </view>
     </view>
-    <view v-else-if="copy.action !== 'none' && !copy.prompt.length" class="ranking-comparison__line ranking-comparison__line--start">
+    <view v-else-if="copy.action !== 'none' && !copy.prompt.length && !measureOnly" class="ranking-comparison__line ranking-comparison__line--inline ranking-comparison__line--end">
       <button
-        v-if="copy.action === 'measure'" class="ranking-comparison__action ranking-measure" @tap="emit('measure')"
-      >
-        去测速
-      </button>
-      <button
-        v-else-if="copy.action === 'retry'" class="ranking-comparison__action ranking-comparison__retry" @tap="emit('retry')"
+        v-if="copy.action === 'retry'" class="ranking-comparison__action ranking-comparison__retry" @tap="emit('retry')"
       >
         重试对比
       </button>
@@ -127,8 +125,21 @@ const downloadTarget = computed(() => {
   justify-content: space-between;
 }
 
-.ranking-comparison__line--start {
-  justify-content: flex-start;
+/* 说明与动作同行：说明占满剩余宽度，按钮才能贴右（Figma 11 区 44:251 / 44:419）。
+   不给说明 `flex: 1` 时它会按内容撑满整行，把按钮挤到下一行左侧。 */
+.ranking-comparison__line--inline {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+}
+
+.ranking-comparison__line--inline > .ranking-comparison__muted {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 没有说明文字、只有动作时，靠右与页头「刷新」同侧。 */
+.ranking-comparison__line--end {
+  justify-content: flex-end;
 }
 
 .ranking-comparison__title {
@@ -211,19 +222,34 @@ const downloadTarget = computed(() => {
   border-top: 1px solid var(--ps-color-line);
 }
 
+/* 小程序原生 button 的文本默认左上对齐：不显式居中时，按钮看上去像「文字浮在框外」，
+   与 Figma 的居中文案不一致。所有对比动作按钮都按同一规格居中。 */
 .ranking-comparison__action {
   flex: none;
   width: 96px;
   min-height: 44px;
-  padding: 6px 0;
+  padding: 6px 10px;
   margin: 0;
   font-size: 13px;
   font-weight: 700;
+  line-height: 22px;
   color: var(--ps-color-accent);
+  text-align: center;
   white-space: nowrap;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;
+}
+
+/* 无成绩时的「去测速」在 Figma 里是 90px 宽、14px 字（12:6208 / 12:15210）。 */
+.ranking-comparison__action.ranking-measure {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 90px;
+  padding: 0 12px;
+  font-size: 14px;
 }
 
 .ranking-comparison__action::after {

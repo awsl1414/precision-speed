@@ -551,13 +551,20 @@ async function navigate(destination: 'speed' | 'history') {
 
 .ranking-control {
   box-sizing: border-box;
-  display: inline-block;
+
+  /* 用 flex 同时完成水平与垂直居中。只写 text-align 时文案只水平居中，
+     垂直方向仍贴按钮上沿——原生 button 的内容框不随 min-height 自动居中。 */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 44px;
   padding: 6px 13px;
   margin: 0;
   font-size: 13px;
   font-weight: 700;
+  line-height: 22px;
   color: var(--ps-color-accent);
+  text-align: center;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;
@@ -571,11 +578,15 @@ async function navigate(destination: 'speed' | 'history') {
   color: var(--ps-color-muted);
 }
 
+/* 空态入口按 Figma 12:6256 的 166px 外框，文案在框内居中。 */
 .ranking-card--empty .ranking-control {
+  box-sizing: border-box;
   flex: none;
-  width: 150px;
+  width: 166px;
+  padding: 0 8px;
   margin-top: 6px;
   font-size: 14px;
+  text-align: center;
   white-space: nowrap;
 }
 
