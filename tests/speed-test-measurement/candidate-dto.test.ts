@@ -5,6 +5,8 @@ import { HOST, PORT } from './fixture.ts'
 
 // Hub T114 投影的候选机读形状：下载源与 candidates 同级，候选上不再有 downloadUrl。
 const DOWNLOAD = 'https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso'
+// Apple 公开固件 CDN：与 TUNA 同为镜像类来源，与它共用 Range 分段路径。
+const APPLE_DOWNLOAD = 'https://updates.cdn-apple.com/2026/ios/firmware/ios.ipsw'
 
 function candidate(overrides: Record<string, unknown> = {}) {
   return {
@@ -67,6 +69,14 @@ test('批次级 download 解析为下载源与来源，与候选同级', () => {
   // 节点来源按同一形状解析，只是标签不同。
   const node = parse(envelope(candidate(), { download: { url: `https://${HOST}:${PORT}/download`, source: 'node' } }))!
   assert.equal(node.download.source, 'node')
+
+  // 镜像类来源不止一种：`apple` 与 `tuna` 校验一致，只差标签，不得因此被整批拒收。
+  const apple = parse(envelope(candidate(), { download: { url: APPLE_DOWNLOAD, source: 'apple' } }))!
+  assert.ok(apple)
+  assert.equal(apple.download.url, APPLE_DOWNLOAD)
+  assert.equal(apple.download.source, 'apple')
+  assert.equal(apple.download.hostname, 'updates.cdn-apple.com')
+  assert.equal(apple.candidates.length, 1)
 })
 
 test('下载源缺失、非 https、带 query/fragment 或不是文件路径时整批拒绝', () => {
@@ -91,6 +101,8 @@ test('下载源缺失、非 https、带 query/fragment 或不是文件路径时�
     { url: DOWNLOAD },
     { url: DOWNLOAD, source: 'TUNA' },
     { url: DOWNLOAD, source: 'mirror' },
+    { url: DOWNLOAD, source: 'unknown' },
+    { url: DOWNLOAD, source: 'APPLE' },
     { url: DOWNLOAD, source: null },
     // 契约只给 url 与 source 两个键；夹带其它键说明发布方与契约不一致。
     { url: DOWNLOAD, source: 'tuna', sha256: 'x' },

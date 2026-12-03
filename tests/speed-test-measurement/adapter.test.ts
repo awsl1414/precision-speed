@@ -434,6 +434,8 @@ test('缺上传端点的候选不具备吞吐能力，open 不会发请求', asy
   assert.equal(requester.calls.length, 0)
 })
 
+const APPLE_DOWNLOAD = 'https://updates.cdn-apple.com/2026/ios/firmware/ios.ipsw'
+
 // 下载源随批次（identity）下达，与候选无关：它不是候选字段，缺失就是解析/装配层的问题。
 // 适配器只按收到的源分派协议，不做回退，也不由 socket 推导。
 test('下载请求按响应级来源分派：镜像走 Range、节点走 size，与节点同源检查无关', async () => {
@@ -442,6 +444,15 @@ test('下载请求按响应级来源分派：镜像走 Range、节点走 size，
   assert.equal(mirrorRun.requester.calls.length, 1)
   assert.equal(mirrorRun.requester.calls[0]!.options.url, MIRROR)
   expectRange(mirrorRun.requester.calls[0]!.options.header, 0)
+
+  // `apple` 与 `tuna` 同一协议族：走 Range 分段、只接受 206，不带节点的 `?size=`。
+  const appleRun = adapter()
+  const apple = downloadSource({ url: APPLE_DOWNLOAD, hostname: 'updates.cdn-apple.com', source: 'apple' })
+  appleRun.instance.open(candidate(), { ...identity, download: apple }, LIMITS).download(LIMITS)
+  assert.equal(appleRun.requester.calls.length, 1)
+  assert.equal(appleRun.requester.calls[0]!.options.url, APPLE_DOWNLOAD)
+  assert.equal(appleRun.requester.calls[0]!.options.url.includes('size='), false)
+  expectRange(appleRun.requester.calls[0]!.options.header, 0)
 
   const nodeRun = adapter()
   nodeRun.instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, LIMITS).download(LIMITS)

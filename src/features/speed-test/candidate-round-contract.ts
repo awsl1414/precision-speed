@@ -28,8 +28,10 @@ export interface CandidateEndpoint {
 }
 
 // 下行来源的协议族。客户端按它分派测量协议，不靠主机名或 URL 形状猜：
-// `tuna` 镜像认 Range 分段读，`node` 认自己的 `?size=`。
-export type DownloadSourceKind = 'tuna' | 'node'
+// `tuna` 与 `apple` 都是镜像类 CDN，认 Range 分段读；`node` 认自己的 `?size=`。
+// 新增来源若要走别的协议，必须同时改 `measurement-adapter.ts` 的分派（那里按「非 node 即镜像」
+// 判），否则它会静默落进镜像路径。
+export type DownloadSourceKind = 'tuna' | 'apple' | 'node'
 
 /** 批次级下载源：地址加一个显式的来源标签。 */
 export interface DownloadSource extends CandidateEndpoint {

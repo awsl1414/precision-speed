@@ -332,8 +332,10 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       return rejected('download unavailable')
     }
     const startedAt = clock.now()
-    // 两源协议不同，按响应级 `download.source` 分派：镜像走 Range 分段，节点走自己的 `size`。
-    const mirror = endpoint.source === 'tuna'
+    // 协议按响应级 `download.source` 分派：只有节点认自己的 `?size=`，其余来源（`tuna`、`apple`
+    // 这类镜像类 CDN）一致走 Range 分段。来源取值已由 DTO 白名单收口，未知值到不了这里；
+    // 将来若要新增一种另写协议的来源，必须在此显式列出，否则它会默认落进镜像路径。
+    const mirror = endpoint.source !== 'node'
     let task: MeasurementRequestTask | undefined
     let cancelWatchdog: (() => void) | undefined
     let settled = false
