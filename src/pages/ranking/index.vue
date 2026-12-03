@@ -514,7 +514,7 @@ async function navigate(destination: 'speed' | 'history') {
 
 .ranking-card__text {
   display: flex;
-  flex: 1 1 60%;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
@@ -532,19 +532,28 @@ async function navigate(destination: 'speed' | 'history') {
   line-height: 21px;
 }
 
+/* 状态卡：说明在左、动作在右，按钮与卡片垂直居中（Figma 44:1434 / 44:1485）。
+   `margin-left: auto` 让动作区始终贴右；原先给 60% 基线宽度会让两个按钮
+   挤在文字块旁边，看起来像卡在边框上。 */
+.ranking-card--notice {
+  flex-wrap: nowrap;
+  align-items: stretch;
+}
+
 .ranking-card__actions {
   display: flex;
   flex: none;
-  flex-wrap: wrap;
-  gap: 8px;
   align-items: center;
+  justify-content: flex-end;
   padding: 12px 14px 12px 0;
+  margin-left: auto;
 }
 
 .ranking-card__actions .ranking-control {
   flex: none;
-  width: 94px;
-  padding: 6px 0;
+  width: auto;
+  min-width: 0;
+  padding: 0 13px;
   text-align: center;
   white-space: nowrap;
 }

@@ -78,17 +78,17 @@ export function boardCopy(input: {
       // 门控关闭或配置不全时不发请求；重试不会改变结果，但入口按约定保留。
       return {
         ...NOTHING,
-        notice: { title: '公开榜单暂不可用', detail: '', retry: 'refresh', retryLabel: '重试列表', history: true },
+        notice: { title: '公开榜单暂不可用', detail: '', retry: 'refresh', retryLabel: '重试列表', history: false },
       }
     case 'failed':
       return {
         ...NOTHING,
-        notice: { ...failureTitle(failure), retry: 'refresh', retryLabel: '重试列表', history: true },
+        notice: { ...failureTitle(failure), retry: 'refresh', retryLabel: '重试列表', history: false },
       }
     case 'expired':
       return {
         ...NOTHING,
-        notice: { title: '上次查询的成绩已到期', detail: '请刷新后重新查询。', retry: 'refresh', retryLabel: '重试列表', history: true },
+        notice: { title: '上次查询的成绩已到期', detail: '请刷新后重新查询。', retry: 'refresh', retryLabel: '重试列表', history: false },
       }
     case 'stale':
       if (!failure) {
