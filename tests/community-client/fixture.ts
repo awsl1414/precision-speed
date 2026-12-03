@@ -1,5 +1,5 @@
-import type { CursorPage } from '../../src/platform/hub/dto.ts'
 import type { PostDetail, PostSummary, ReplyItem } from '../../src/features/community/index.ts'
+import type { CursorPage } from '../../src/platform/hub/dto.ts'
 
 export function postSummary(postId = 'post-1', overrides: Partial<PostSummary> = {}): PostSummary {
   return {

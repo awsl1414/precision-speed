@@ -1,6 +1,6 @@
 import type { AdvertisingInput, AdvertisingSession } from '../../src/features/advertising/index.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 使用项目指定 Node 版本内置的测试运行器，避免为固定输入验证引入测试依赖。
+
 import { test } from 'node:test'
 import { createAdvertisingSession } from '../../src/features/advertising/index.ts'
 

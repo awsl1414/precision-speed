@@ -4,7 +4,7 @@ import type { TopicFeedState } from '../../src/features/community-hashtags/topic
 import type { TopicSearchState } from '../../src/features/community-hashtags/topic-search.ts'
 import type { CommunityResult } from '../../src/features/community/hub-r7-response.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 复用项目的 Node 内置测试运行器。
+
 import { test } from 'node:test'
 import { createTopicFeed, filterTopicPosts } from '../../src/features/community-hashtags/topic-feed.ts'
 import { topicComposeTarget, topicIdFromRoute, topicPageTarget } from '../../src/features/community-hashtags/topic-routing.ts'

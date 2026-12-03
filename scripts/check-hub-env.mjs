@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import process from 'node:process'
+
 /**
  * Web 预览的 Hub 配置前置校验。
  *
@@ -27,7 +29,9 @@ const missing = REQUIRED_WHEN_TRUSTED.filter((key) => {
 
 if (missing.length > 0) {
   console.error('Web 预览缺少 Hub 配置：')
-  for (const key of missing) console.error(`  - ${key}`)
+  for (const key of missing) {
+    console.error(`  - ${key}`)
+  }
   console.error('')
   console.error('复制 .env.example 为 .env.local 并填写，或去掉 VITE_PRECISION_SPEED_HUB_TRUSTED。')
   console.error('门控关闭是明确的闭锁构建；门控打开就必须配齐，两者不能混。')

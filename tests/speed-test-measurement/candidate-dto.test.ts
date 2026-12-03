@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用仓库现有 Node 测试运行器。 */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseCandidateDtoV1 } from '../../src/platform/speed-test/candidate-dto-v1.ts'

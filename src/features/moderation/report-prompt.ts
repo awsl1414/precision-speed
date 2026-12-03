@@ -1,6 +1,6 @@
-import type { ReportReason, ReportTarget } from './contracts.ts'
 import type { IdentitySurface } from '../identity/contracts.ts'
 import type { ModerationClient } from './client.ts'
+import type { ReportReason, ReportTarget } from './contracts.ts'
 import { ModerationError } from './client.ts'
 import { describeModerationError } from './presentation.ts'
 

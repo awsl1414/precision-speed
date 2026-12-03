@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 与正文触发规则共用 Node 运行器。
+
 import { test } from 'node:test'
 import { createComposeBodyInput } from '../../src/features/community-hashtags/compose-body.ts'
 

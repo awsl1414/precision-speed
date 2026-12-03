@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { ReportItem } from '../../features/moderation/contracts.ts'
 import type { CommunityPageState } from '../../features/community/pager.ts'
+import type { ReportItem } from '../../features/moderation/contracts.ts'
 import { computed, onResize, onShow, onUnload, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
 import { formatCommunityTime } from '../../features/community/index.ts'

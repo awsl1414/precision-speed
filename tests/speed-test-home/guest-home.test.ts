@@ -1,7 +1,7 @@
 import type { ConnectionType, SpeedTestCandidate, SpeedTestRequest } from '../../src/features/speed-test/index.ts'
 import type { SpeedUnit } from '../../src/features/speed-units/index.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 沿用项目的 Node 测试运行器，避免增加小程序测试依赖。
+
 import { test } from 'node:test'
 import { formatHistoryMetrics } from '../../src/features/history/format.ts'
 import { createSpeedHistory } from '../../src/features/history/index.ts'

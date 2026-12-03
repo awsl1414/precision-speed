@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器，无需额外依赖。 */
 import type { WechatRequest } from '../../src/platform/wechat/request.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -169,14 +168,17 @@ test('迁移后的写入经 R7 发送页面字段：话题透传，图片与附�
   assert.equal((await first).status, 'saved')
 
   // 话题在 Hub 已实现：前端不判断“是否启用”，直接按顺序透传。
-  const post = confirmation.confirm({ op: 'community.submitPost', input: {
-    draftId: 'd1',
-    category: 'networkExperience',
-    title: '题',
-    body: '正文',
-    imageIds: [],
-    topics: [{ topicId: 'tag-a' }, { name: '新话题' }],
-  } })
+  const post = confirmation.confirm({
+    op: 'community.submitPost',
+    input: {
+      draftId: 'd1',
+      category: 'networkExperience',
+      title: '题',
+      body: '正文',
+      imageIds: [],
+      topics: [{ topicId: 'tag-a' }, { name: '新话题' }],
+    },
+  })
   await settle()
   const topicCall = fake.calls.at(-1)!
   assert.equal(topicCall.url, `${ROOT}/posts`)
@@ -191,14 +193,17 @@ test('迁移后的写入经 R7 发送页面字段：话题透传，图片与附�
   assert.equal((await post).status, 'saved')
 
   // Hub 的 CreatePost 还没有图片与测速记录字段：请求体照页面 DTO 发出，被拒后如实失败。
-  const rich = confirmation.confirm({ op: 'community.submitPost', input: {
-    draftId: 'd3',
-    category: 'networkExperience',
-    title: '题',
-    body: '正文',
-    imageIds: ['img-1'],
-    scoreReport: { resultId: '0f0f0f0f-0000-4000-8000-000000000001', expectedRevision: 'rev-1' },
-  } })
+  const rich = confirmation.confirm({
+    op: 'community.submitPost',
+    input: {
+      draftId: 'd3',
+      category: 'networkExperience',
+      title: '题',
+      body: '正文',
+      imageIds: ['img-1'],
+      scoreReport: { resultId: '0f0f0f0f-0000-4000-8000-000000000001', expectedRevision: 'rev-1' },
+    },
+  })
   await settle()
   const richCall = fake.calls.at(-1)!
   const richBody = JSON.parse(decoder.decode(richCall.data!))

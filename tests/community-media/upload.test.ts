@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 项目使用 Node 自带运行器验证固定回执顺序。
+
 import { test } from 'node:test'
 import { flush, ready, setup, slot } from './fixture.ts'
 

@@ -4,7 +4,7 @@ import type { TopicFeedState } from '../../src/features/community-hashtags/topic
 import type { ReplyItem } from '../../src/features/community/index.ts'
 import type { CommunityPageState } from '../../src/features/community/pager.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 复用项目的 Node 内置测试运行器。
+
 import { test } from 'node:test'
 import { getAdvertisingPlacement } from '../../src/features/advertising/index.ts'
 import { createInlineAdHost } from '../../src/features/advertising/ui/inline-ad-host.ts'

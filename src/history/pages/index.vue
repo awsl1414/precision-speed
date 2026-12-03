@@ -528,8 +528,8 @@ async function back() {
 }
 
 .history-remote__failure .history-remote__action {
-  width: auto;
   flex: none;
+  width: auto;
   margin: 0;
 }
 </style>

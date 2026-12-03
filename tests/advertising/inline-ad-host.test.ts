@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 使用项目指定 Node 版本的测试运行器，广告宿主测试无需安装平台模拟依赖。
+
 import { test } from 'node:test'
 import { createInlineAdHost, createInlineAdLayoutTracker, getInlineAdScrollTarget } from '../../src/features/advertising/ui/inline-ad-host.ts'
 import { readWechatInlineAdScroller } from '../../src/platform/wechat/advertising-scroll.ts'

@@ -15,9 +15,9 @@ const errors = {
   504: ['gateway_timeout'],
 } as const
 
-export type HubFailure =
-  | { readonly kind: 'unavailable' | 'cancelled' | 'transport' | 'protocol' | 'invalid-code' | 'signed-out' | 'identity-mismatch' }
-  | { readonly kind: 'hub-error', readonly status: number, readonly code: typeof errors[keyof typeof errors][number] | 'unauthorized' }
+export type HubFailure
+  = | { readonly kind: 'unavailable' | 'cancelled' | 'transport' | 'protocol' | 'invalid-code' | 'signed-out' | 'identity-mismatch' }
+    | { readonly kind: 'hub-error', readonly status: number, readonly code: typeof errors[keyof typeof errors][number] | 'unauthorized' }
 
 export type HubResult<T> = { readonly ok: true, readonly value: T } | { readonly ok: false, readonly error: HubFailure }
 
@@ -33,9 +33,17 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+// 小程序运行时没有 `Object.hasOwn`（ES2022），而 `Object.prototype.hasOwnProperty.call`
+// 会被 e18e/prefer-object-has-own 自动改回 `Object.hasOwn`。改用 ES5 的属性描述符判断自有键，
+// 两种写法语义等价，也避免再加一条 eslint-disable。
+function owns(target: Record<PropertyKey, unknown>, key: PropertyKey): boolean {
+  return Object.getOwnPropertyDescriptor(target, key) !== undefined
+}
+
 export function responseHeader(response: HubHttpResponse, name: string): string | undefined {
-  if (!object(response.headers))
+  if (!object(response.headers)) {
     return
+  }
   const keys = Object.keys(response.headers).filter(key => key.toLowerCase() === name)
   const value = keys.length === 1 ? response.headers[keys[0]] : undefined
   return typeof value === 'string' ? value : undefined
@@ -59,7 +67,7 @@ export function isUnauthorized(response: HubHttpResponse): boolean {
   return response.status === 401 && hasJsonResponseMetadata(response)
     && responseHeader(response, 'www-authenticate')?.toLowerCase() === 'bearer'
     && object(body) && Object.getPrototypeOf(body) === Object.prototype && Object.keys(body).length === 3
-    && ['code', 'message', 'details'].every(key => Object.prototype.hasOwnProperty.call(body, key))
+    && ['code', 'message', 'details'].every(key => owns(body, key))
     && body.code === 'unauthorized' && typeof body.message === 'string' && body.details === null
 }
 
@@ -85,7 +93,7 @@ export function readResponse(response: HubHttpResponse, expected: 200 | 201 | 20
   if (!object(body) || typeof body.message !== 'string' || body.details !== null) {
     return fail('protocol')
   }
-  if (Object.prototype.hasOwnProperty.call(errors, status)) {
+  if (owns(errors, status)) {
     const codes = errors[status as keyof typeof errors]
     const code = codes.find(code => code === body.code)
     if (code) {
@@ -114,7 +122,7 @@ export interface Credential {
 export function readCredential(body: unknown, now: number): Credential | undefined {
   const userId = readUser(body)
   if (!userId || !object(body) || body.token_type !== 'Bearer' || typeof body.token !== 'string'
-    || body.token.length !== 43 || !/^[A-Za-z0-9_-]{43}$/.test(body.token)
+    || body.token.length !== 43 || !/^[\w-]{43}$/.test(body.token)
     || typeof body.expires_at !== 'string' || body.expires_at.trim() !== body.expires_at
     || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)$/.test(body.expires_at)) {
     return
@@ -127,7 +135,7 @@ export function readCredential(body: unknown, now: number): Credential | undefin
 
 export function validCode(code: unknown): code is string {
   if (typeof code !== 'string' || !code || code.length > 256
-    || /[\x00-\x20\x7F-\x9F\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]/.test(code)) {
+    || /[\p{Cc}\p{Zs}\p{Zl}\p{Zp}]/u.test(code)) {
     return false
   }
   let bytes = 0

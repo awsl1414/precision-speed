@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器。 */
 import type { OwnPrivateResult, OwnResultsPage, OwnResultsResult } from '../../src/features/history/hub-results-contract.ts'
 import type { PendingReceipt, WithdrawReview } from '../../src/features/history/publication.ts'
 import type { HubTask } from '../../src/platform/hub/transport.ts'

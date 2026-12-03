@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目 Node 测试运行器。 */
 import type { NetworkDetails } from '../../src/features/network-info/index.ts'
 import type { PublicEgressResponse, TrustedPublicEgressPort } from '../../src/platform/speed-test/public-egress.ts'
 import assert from 'node:assert/strict'

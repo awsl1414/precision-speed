@@ -64,7 +64,6 @@ export type AuthorDraftPost = AuthorPostVersion & (
   | { state: PrivateState | 'takenDown' }
 )
 
-
 const versionFields = ['postId', 'revision', 'state', 'submittedAtMs']
 const summaryFields = [...versionFields, 'title', 'imageCount']
 const contentFields = [...summaryFields, 'category', 'body', 'imageIds', 'topics']

@@ -43,7 +43,9 @@ const MAX_SUBMITTED_CODES = 4096
 let lastGeneration = 0
 
 function nextGeneration(): number | undefined {
-  if (lastGeneration < Number.MAX_SAFE_INTEGER) { return ++lastGeneration }
+  if (lastGeneration < Number.MAX_SAFE_INTEGER) {
+    return ++lastGeneration
+  }
 }
 
 function delivered<T>(result: HubResult<T>): HubTask<HubResult<T>> {
@@ -81,7 +83,9 @@ export function createHubSessionClient(
       available = false
       kind = 'unavailable'
     }
-    if (kind !== 'member' || !available) { current = undefined }
+    if (kind !== 'member' || !available) {
+      current = undefined
+    }
     pending = undefined
     const next: HubSessionSnapshot = Object.freeze(kind === 'member' && current && generation !== undefined
       ? { kind, generation, userId: current.userId }
@@ -97,7 +101,9 @@ export function createHubSessionClient(
         // 原任务的接收方抛错也不能阻断取消和通知。
       }
       for (const cancel of [...active]) {
-        if (cancel !== except) { cancel() }
+        if (cancel !== except) {
+          cancel()
+        }
       }
       if (transitioning === 1) {
         for (const listener of [...listeners]) {
@@ -128,7 +134,9 @@ export function createHubSessionClient(
   }) => Promise<HubResult<T>>): HubTask<HubResult<T>> {
     let stop: (() => void) | undefined
     let finish!: (result: HubResult<T>) => void
-    const result = new Promise<HubResult<T>>((resolve) => { finish = resolve })
+    const result = new Promise<HubResult<T>>((resolve) => {
+      finish = resolve
+    })
     function settle(value: HubResult<T>) {
       if (active.delete(cancel)) {
         stop = undefined
@@ -193,7 +201,9 @@ export function createHubSessionClient(
 
   function snapshotNow(): HubSessionSnapshot {
     const observed = current ?? pending?.credential
-    if (observed && !(observed.expiresAtMs > now()) && observed === (current ?? pending?.credential)) { invalidateExcept() }
+    if (observed && !(observed.expiresAtMs > now()) && observed === (current ?? pending?.credential)) {
+      invalidateExcept()
+    }
     return snapshot
   }
 
@@ -203,7 +213,9 @@ export function createHubSessionClient(
   }
 
   function loginFromIntent(): HubTask<HubResult<HubLoginResult>> {
-    if (transitioning) { return delivered(fail('unavailable')) }
+    if (transitioning) {
+      return delivered(fail('unavailable'))
+    }
     const cleared = invalidateExcept()
     if (snapshot !== cleared || !available || !requestLoginCode || submittedCodes.size >= MAX_SUBMITTED_CODES) {
       return delivered(fail('unavailable'))
@@ -232,7 +244,9 @@ export function createHubSessionClient(
       if (!credential) {
         return fail('protocol')
       }
-      if (!isActive()) { return fail('cancelled') }
+      if (!isActive()) {
+        return fail('cancelled')
+      }
       if (previousUserId && previousUserId !== credential.userId) {
         const confirmation = Object.freeze({ previousUserId, nextUserId: credential.userId })
         pending = { confirmation, credential }
@@ -248,7 +262,9 @@ export function createHubSessionClient(
       return fail('cancelled')
     }
     snapshotNow()
-    if (!pending || pending.confirmation !== confirmation) { return fail('signed-out') }
+    if (!pending || pending.confirmation !== confirmation) {
+      return fail('signed-out')
+    }
     return accept(pending.credential)
   }
 
@@ -289,7 +305,9 @@ export function createHubSessionClient(
   }
 
   function revokeCurrent(): HubTask<HubResult<void>> {
-    if (transitioning) { return delivered(fail('unavailable')) }
+    if (transitioning) {
+      return delivered(fail('unavailable'))
+    }
     const credential = activeCredential()
     const cleared = invalidateExcept()
     if (snapshot !== cleared || !available || !credential) {
@@ -316,7 +334,9 @@ export function createHubSessionClient(
       && validCommunityPrefix(pathPrefix) && typeof access === 'function'
       ? { environment, pathPrefix, access, ...(requiresAction ? { requiresAction } : {}) }
       : undefined
-    if (!binding || !base) { return }
+    if (!binding || !base) {
+      return
+    }
     const root: string = base
     const send = requestOnce
     return Object.freeze<HubCommunityPort>({
@@ -325,20 +345,30 @@ export function createHubSessionClient(
       current: snapshotNow,
       onChange(listener) {
         listeners.add(listener)
-        return () => { listeners.delete(listener) }
+        return () => {
+          listeners.delete(listener)
+        }
       },
       requestOnce(expected, request, onTermination) {
         const captured = snapshotNow()
         const operation = run<HubHttpResponse>(async ({ borrow, isActive, complete }) => {
-          if (!available || transitioning || !send || captured.kind === 'unavailable' || !matches(captured, expected)) { return fail('unavailable') }
+          if (!available || transitioning || !send || captured.kind === 'unavailable' || !matches(captured, expected)) {
+            return fail('unavailable')
+          }
           const outgoing = scopedRequest(root, binding.pathPrefix, binding, captured.kind, request)
-          if (!outgoing || captured !== snapshotNow() || !isActive()) { return fail('unavailable') }
+          if (!outgoing || captured !== snapshotNow() || !isActive()) {
+            return fail('unavailable')
+          }
           const headers = current ? { ...outgoing.headers, Authorization: `Bearer ${current.token}` } : outgoing.headers
           const response = await borrow(() => send.call(host, { ...outgoing, headers }))
-          if (captured !== snapshotNow() || !isActive()) { return fail('cancelled') }
+          if (captured !== snapshotNow() || !isActive()) {
+            return fail('cancelled')
+          }
           if (response.status === 401) {
             const reason = isUnauthorized(response) ? 'unauthorized' : 'invalid-401'
-            if (captured !== snapshotNow() || !isActive()) { return fail('cancelled') }
+            if (captured !== snapshotNow() || !isActive()) {
+              return fail('cancelled')
+            }
             const result = complete(fail(reason === 'unauthorized' ? 'signed-out' : 'protocol'))
             transition('unavailable', undefined, () => onTermination?.(reason))
             return result
@@ -347,7 +377,9 @@ export function createHubSessionClient(
         })
         return {
           result: operation.result.then((result) => {
-            if (!result.ok || captured !== snapshotNow()) { throw new Error('Hub community request unavailable') }
+            if (!result.ok || captured !== snapshotNow()) {
+              throw new Error('Hub community request unavailable')
+            }
             return result.value
           }),
           cancel: operation.cancel,
@@ -385,12 +417,18 @@ export function createHubSessionClient(
       requestOnce(expected, request) {
         const captured = snapshotNow()
         const operation = run<HubHttpResponse>(async ({ borrow, isActive, complete }) => {
-          if (!available || transitioning || !send || captured.kind !== 'member' || !matches(captured, expected)) { return fail('unavailable') }
+          if (!available || transitioning || !send || captured.kind !== 'member' || !matches(captured, expected)) {
+            return fail('unavailable')
+          }
           const outgoing = scopedResultsRequest(base, resultsPrefix, scopedBinding, captured.kind, request)
-          if (!outgoing || captured !== snapshotNow() || !isActive()) { return fail('unavailable') }
+          if (!outgoing || captured !== snapshotNow() || !isActive()) {
+            return fail('unavailable')
+          }
           const headers = { ...outgoing.headers, Authorization: `Bearer ${current!.token}` }
           const response = await borrow(() => send.call(host, { ...outgoing, headers }))
-          if (captured !== snapshotNow() || !isActive()) { return fail('cancelled') }
+          if (captured !== snapshotNow() || !isActive()) {
+            return fail('cancelled')
+          }
           if (response.status === 401) {
             const result = complete(fail(isUnauthorized(response) ? 'signed-out' : 'protocol'))
             transition('unavailable')
@@ -401,7 +439,9 @@ export function createHubSessionClient(
         return {
           result: operation.result.then((result) => {
             // 业务层已把失败映射成自己的错误码；这里只负责把内核拒绝转成任务拒绝。
-            if (!result.ok) { throw new Error('Hub results request unavailable') }
+            if (!result.ok) {
+              throw new Error('Hub results request unavailable')
+            }
             return result.value
           }),
           cancel: operation.cancel,

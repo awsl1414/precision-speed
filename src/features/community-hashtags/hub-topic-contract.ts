@@ -39,16 +39,20 @@ const discoverable = (value: unknown): value is TopicCount => topicCount(value) 
 const searchShape = shape<HubTopicSearchResult>({ items: arrayOf(discoverable), asOfMs: integer }, { exactTopicId: safeSegment })
 
 export function validSearchQuery(value: unknown): value is string {
-  if (typeof value !== 'string')
+  if (typeof value !== 'string') {
     return false
+  }
   const nonWhitespace = [...value].filter(character => !isUnicodeWhitespace(character))
-  if (!nonWhitespace.length || (nonWhitespace.length === 1 && nonWhitespace[0] === '#'))
+  if (!nonWhitespace.length || (nonWhitespace.length === 1 && nonWhitespace[0] === '#')) {
     return true
+  }
   const name = validateTopicName(value)
-  if (name.ok)
+  if (name.ok) {
     return true
-  if (name.reason === 'characters')
+  }
+  if (name.reason === 'characters') {
     return false
+  }
   // 搜索允许单字与连字符；补齐最短名称以复用 Unicode 规则，但不改上行查询。
   return validateTopicName(`${value} a`).ok
 }
@@ -61,8 +65,9 @@ export function searchResult(limit: number): Guard<HubTopicSearchResult> {
 
 export function topicPage(coreGuard: Guard<PostSummary>, member: boolean): Guard<WireTopicPage> {
   const post = (value: unknown): value is HubTopicPost => {
-    if (!record(value))
+    if (!record(value)) {
       return false
+    }
     const { topics, remainingTopicCount, ...core } = value
     return Array.isArray(topics) && topics.length <= 2 && arrayOf(topicReference)(topics)
       && new Set(topics.map(topic => topic.topicId)).size === topics.length

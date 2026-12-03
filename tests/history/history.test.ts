@@ -1,6 +1,6 @@
 import type { HistoryPublication, SpeedHistoryRecord, SpeedHistoryStorage } from '../../src/features/history/index.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 历史契约与测速核心均可用同一个 Node 运行器验证。
+
 import { test } from 'node:test'
 import { createSpeedHistory, HISTORY_LIMIT } from '../../src/features/history/index.ts'
 

@@ -22,7 +22,19 @@ function controlled<T>() {
     resolve = onValue
     reject = onError
   })
-  return { task: { result, cancel: () => { cancelled++ } }, resolve, reject, get cancelled() { return cancelled } }
+  return {
+    task: {
+      result,
+      cancel: () => {
+        cancelled++
+      },
+    },
+    resolve,
+    reject,
+    get cancelled() {
+      return cancelled
+    },
+  }
 }
 
 function fixture(binding?: HubCommunityBinding) {
@@ -43,7 +55,17 @@ function fixture(binding?: HubCommunityBinding) {
   }
   const connect = (configuration = target) => createHubSessionClient(configuration, host, () => now, binding)
   const client = connect()
-  return { calls, codes, host, connect, client, now: () => now, expire: () => { now = Date.parse(expires) } }
+  return {
+    calls,
+    codes,
+    host,
+    connect,
+    client,
+    now: () => now,
+    expire: () => {
+      now = Date.parse(expires)
+    },
+  }
 }
 
 function response(status: number, body?: unknown, headers?: Record<string, string>): HubHttpResponse {
@@ -92,9 +114,14 @@ test('仅构建正式路由，启动和匿名查询不触发登录，凭据不�
   const task = f.client.loginFromIntent()
   const code = await startCode(f)
   assert.deepEqual(f.calls[0].request, {
-    url: `${base}/sessions`, method: 'POST', body: { code },
+    url: `${base}/sessions`,
+    method: 'POST',
+    body: { code },
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-    cache: 'no-store', redirect: 'error', retries: 0, credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'error',
+    retries: 0,
+    credentials: 'omit',
   })
   f.calls[0].response.resolve(issued())
   assert.deepEqual(success(await task.result), { kind: 'signed-in', user: { userId: firstUser } })
@@ -103,8 +130,13 @@ test('仅构建正式路由，启动和匿名查询不触发登录，凭据不�
   }
   const read = f.client.getMe()
   assert.deepEqual(f.calls[1].request, {
-    url: `${base}/me`, method: 'GET', headers: { 'Authorization': `Bearer ${token}`, 'Cache-Control': 'no-store' },
-    cache: 'no-store', redirect: 'error', retries: 0, credentials: 'omit',
+    url: `${base}/me`,
+    method: 'GET',
+    headers: { 'Authorization': `Bearer ${token}`, 'Cache-Control': 'no-store' },
+    cache: 'no-store',
+    redirect: 'error',
+    retries: 0,
+    credentials: 'omit',
   })
   f.calls[1].response.resolve(response(200, { user: { id: firstUser } }))
   assert.deepEqual(success(await read.result), { userId: firstUser })
@@ -119,10 +151,22 @@ test('仅构建正式路由，启动和匿名查询不触发登录，凭据不�
 test('拒绝非 HTTPS DNS origin、路径逃逸、无效 app 和未装配宿主', async () => {
   const f = fixture()
   const invalidOrigins = [
-    'http://hub.example', 'https://hub.example/sub', 'https://hub.example//', 'https://hub.example?',
-    'https://hub.example#', 'https://hub.example\\@evil.example', 'https://x@hub.example',
-    'https://127.0.0.1', 'https://0x7f.0x1', 'https://127.1', 'https://[::1]', 'https://localhost',
-    'https://hub.example:65536', 'https://hub.example:0', 'https://hub.example\n', 'https://hub.example.evil%2f.com',
+    'http://hub.example',
+    'https://hub.example/sub',
+    'https://hub.example//',
+    'https://hub.example?',
+    'https://hub.example#',
+    'https://hub.example\\@evil.example',
+    'https://x@hub.example',
+    'https://127.0.0.1',
+    'https://0x7f.0x1',
+    'https://127.1',
+    'https://[::1]',
+    'https://localhost',
+    'https://hub.example:65536',
+    'https://hub.example:0',
+    'https://hub.example\n',
+    'https://hub.example.evil%2f.com',
   ]
   for (const origin of invalidOrigins) {
     assert.deepEqual(await f.connect({ ...target, origin }).loginFromIntent().result, fails('unavailable'), origin)
@@ -264,7 +308,7 @@ test('过期、当前代 401、身份不匹配和撤销失败均不能保留本�
 test('跳转、缓存头或成功包异常不接受，仅暴露已知状态与错误码', async () => {
   const f = fixture()
   const unsafe = [
-    response(307, undefined, { 'Location': 'https://evil.example' }),
+    response(307, undefined, { Location: 'https://evil.example' }),
     { ...issued(), headers: { 'Content-Type': 'application/json', 'X-Request-Id': 'test' } },
     response(201, { ...issued().body as object, token: 'a\r\nX-Bad: value' }),
     response(201, { ...issued().body as object, expires_at: '2031-02-30T00:00:00Z' }),
@@ -275,7 +319,8 @@ test('跳转、缓存头或成功包异常不接受，仅暴露已知状态与�
     assert.deepEqual(await f.client.getMe().result, fails('signed-out'))
   }
   assert.deepEqual(await login(f, response(400, { code: 'invalid_login_code', message: token, details: null })), {
-    ok: false, error: { kind: 'hub-error', status: 400, code: 'invalid_login_code' },
+    ok: false,
+    error: { kind: 'hub-error', status: 400, code: 'invalid_login_code' },
   })
   assert.equal(f.calls.length, unsafe.length + 1)
 })
@@ -284,10 +329,17 @@ test('异常取消使实例关闭，不降级到其他宿主或继续发码', as
   let codes = 0
   const hanging = controlled<string>()
   const f = createHubSessionClient(target, {
-    requestOnce: () => { throw new Error('unexpected') },
+    requestOnce: () => {
+      throw new Error('unexpected')
+    },
     requestLoginCode(): HubTask<string> {
       codes++
-      return { result: hanging.task.result, cancel: () => { throw new Error('cannot abort') } }
+      return {
+        result: hanging.task.result,
+        cancel: () => {
+          throw new Error('cannot abort')
+        },
+      }
     },
   })
   const task = f.loginFromIntent()
@@ -307,27 +359,36 @@ const binding: HubCommunityBinding = {
     if (method === 'GET') {
       if ((path === '/posts' && page('category'))
         || (/^\/posts\/[^/]+$/.test(path) && !query)
-        || (/^\/(?:posts\/[^/]+\/replies|topics\/[^/]+\/posts)$/.test(path) && page()))
+        || (/^\/(?:posts\/[^/]+\/replies|topics\/[^/]+\/posts)$/.test(path) && page())) {
         return 'public'
+      }
       if ((path === '/me/posts' && page())
-        || (/^\/me\/(?:posts\/[^/]+|drafts\/[^/]+\/submission|context)$/.test(path) && !query))
+        || (/^\/me\/(?:posts\/[^/]+|drafts\/[^/]+\/submission|context)$/.test(path) && !query)) {
         return 'member'
+      }
     }
     if (method === 'POST' && !query) {
       if ((path === '/posts' && fields('draftId', 'category', 'title', 'body'))
         || (/^\/posts\/[^/]+\/submissions$/.test(path) && fields('mode', 'expectedRevision', 'category', 'title', 'body'))
-        || (/^\/posts\/[^/]+\/replies$/.test(path) && fields('body')))
+        || (/^\/posts\/[^/]+\/replies$/.test(path) && fields('body'))) {
         return 'member'
+      }
     }
     if (method === 'DELETE' && ((/^\/posts\/[^/]+$/.test(path) && /^expectedRevision=[1-9]\d*(?:&unpublishedOnly=true)?$/.test(query))
-      || (/^\/replies\/[^/]+$/.test(path) && !query)))
+      || (/^\/replies\/[^/]+$/.test(path) && !query))) {
       return 'member'
+    }
   },
 }
 const root = `${base}${binding.pathPrefix}`
 const readRequest: HubHttpRequest = {
-  url: `${root}/posts?limit=20`, method: 'GET', headers: { 'Cache-Control': 'no-store' },
-  cache: 'no-store', redirect: 'error', retries: 0, credentials: 'omit',
+  url: `${root}/posts?limit=20`,
+  method: 'GET',
+  headers: { 'Cache-Control': 'no-store' },
+  cache: 'no-store',
+  redirect: 'error',
+  retries: 0,
+  credentials: 'omit',
 }
 
 function composition() {
@@ -376,9 +437,11 @@ test('R7 本人读写与 B2 话题帖同代出站，只有 B6 添加唯一授权
   assert.equal(f.calls.length, 2)
   const submission = f.r7.confirm(action.value)
   assert.deepEqual(last(f.calls).request, {
-    ...readRequest, method: 'POST', url: `${root}/posts`, body: draft,
-    headers: { ...readRequest.headers, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
-      'Idempotency-Key': 'one-action' },
+    ...readRequest,
+    method: 'POST',
+    url: `${root}/posts`,
+    body: draft,
+    headers: { ...readRequest.headers, 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'one-action' },
   })
   last(f.calls).response.resolve(response(201, { postId: 'p1', revision: 1, submittedAtMs: f.now(), state: 'published', publishedAtMs: f.now() }))
   assert.equal((await submission.result).attribution, 'confirmed')
@@ -407,11 +470,23 @@ test('配置、异实例代次、路径、方法、查询、正文和敏感头�
     blocked.dispose()
   }
   const urls = [
-    `${root.replace('hub.example', 'evil.example')}/posts`, `${root.replace('/apps/precision-speed', '/apps/other-app')}/posts`,
-    `${base}/me`, `${base}/community/posts`, `${root}-alias/posts`, `${root}/topics?query=x`,
-    `${root}/me/drafts/d/image-reservations`, `${root}/posts?environment=other`, `${root}/posts?limit=1&limit=2`,
-    `${root}/posts#fragment`, `${root}/posts/%2e%2e`, `${root}/posts/%252E%252E`, `${root}/posts/a%2F..%2Fb`,
-    `${root}/posts/a%5Cb`, `${root}/posts//a`, `${root}/posts/a\n`, `${root}/posts/a%2f`,
+    `${root.replace('hub.example', 'evil.example')}/posts`,
+    `${root.replace('/apps/precision-speed', '/apps/other-app')}/posts`,
+    `${base}/me`,
+    `${base}/community/posts`,
+    `${root}-alias/posts`,
+    `${root}/topics?query=x`,
+    `${root}/me/drafts/d/image-reservations`,
+    `${root}/posts?environment=other`,
+    `${root}/posts?limit=1&limit=2`,
+    `${root}/posts#fragment`,
+    `${root}/posts/%2e%2e`,
+    `${root}/posts/%252E%252E`,
+    `${root}/posts/a%2F..%2Fb`,
+    `${root}/posts/a%5Cb`,
+    `${root}/posts//a`,
+    `${root}/posts/a\n`,
+    `${root}/posts/a%2f`,
   ]
   const writeHeaders = { ...readRequest.headers, 'Content-Type': 'application/json', 'Idempotency-Key': 'k' }
   const rejects: HubHttpRequest[] = [
@@ -425,8 +500,9 @@ test('配置、异实例代次、路径、方法、查询、正文和敏感头�
     { ...readRequest, credentials: 'include' } as unknown as HubHttpRequest,
     { ...readRequest, cache: 'default' } as unknown as HubHttpRequest,
   ]
-  for (const request of rejects)
+  for (const request of rejects) {
     await assert.rejects(f.port.requestOnce(member, request).result, { message: 'Hub community request unavailable' })
+  }
   assert.equal(f.calls.length, 1)
   assert.equal(f.port.current(), member)
   assert.equal(createHubSessionClient(target, f.host, f.now, { ...binding, pathPrefix: '/me' }).community, undefined)
@@ -439,11 +515,15 @@ test('配置、异实例代次、路径、方法、查询、正文和敏感头�
 test('登录、待确认、换号、退出、宿主未知与过期等号同步隔离在途和迟到回应', async () => {
   const f = composition()
   const views: string[] = []
-  const stop = f.port.onChange(() => { views.push(f.port.current().kind) })
+  const stop = f.port.onChange(() => {
+    views.push(f.port.current().kind)
+  })
   await login(f)
   const before = f.port.current()
   let oldTermination = 0
-  const old = f.port.requestOnce(before, readRequest, () => { oldTermination++ })
+  const old = f.port.requestOnce(before, readRequest, () => {
+    oldTermination++
+  })
   const late = last(f.calls).response
   const old404 = f.r7.post('p')
   const late404 = last(f.calls).response
@@ -530,7 +610,12 @@ test('当前 401 才清成员代，404 和依赖故障不重试、不转游客�
   const hung = controlled<HubHttpResponse>()
   const closed = createHubSessionClient(target, {
     requestLoginCode: f.host.requestLoginCode,
-    requestOnce: () => ({ result: hung.task.result, cancel: () => { throw new Error(token) } }),
+    requestOnce: () => ({
+      result: hung.task.result,
+      cancel: () => {
+        throw new Error(token)
+      },
+    }),
   }, f.now, binding)
   assert.ok(closed.community)
   assert.equal(closed.confirmGuest(closed.community.current()), true)
@@ -587,7 +672,9 @@ test('B2 同形 GET 终止回调仅收脱敏归因；先关授权再回调，通
   assert.equal(f.client.confirmGuest(f.port.current()), true)
   const guest = f.port.current()
   const events: unknown[] = []
-  f.port.onChange(() => { events.push('change') })
+  f.port.onChange(() => {
+    events.push('change')
+  })
   let blocked: Promise<HubHttpResponse> | undefined
   const topic = f.port.requestOnce(guest, { ...readRequest, url: `${root}/topics/t-a/posts` }, (reason) => {
     events.push(reason, f.port.current().kind, f.client.confirmGuest(f.port.current()))
@@ -604,7 +691,13 @@ test('B2 同形 GET 终止回调仅收脱敏归因；先关授权再回调，通
 
 test('范围回调改变会话时不出站；宿主启动中失效仍对原任务仅取消一次', async () => {
   let invalidate = () => {}
-  const f = fixture({ ...binding, access: () => { invalidate(); return 'public' } })
+  const f = fixture({
+    ...binding,
+    access: () => {
+      invalidate()
+      return 'public'
+    },
+  })
   const port = f.client.community
   assert.ok(port)
   invalidate = f.client.invalidate
@@ -616,7 +709,10 @@ test('范围回调改变会话时不出站；宿主启动中失效仍对原任�
   const late = controlled<HubHttpResponse>()
   const client = createHubSessionClient(target, {
     requestLoginCode: f.host.requestLoginCode,
-    requestOnce: () => { client.invalidate(); return late.task },
+    requestOnce: () => {
+      client.invalidate()
+      return late.task
+    },
   }, f.now, binding)
   assert.ok(client.community)
   assert.equal(client.confirmGuest(client.community.current()), true)

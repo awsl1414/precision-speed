@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 与仓库现有 Node 测试入口一致。 */
 import type { TestContext, TestOptions } from 'node:test'
 import type { ReportingAuthorization, SaveBody, SaveOperation, ScopedResponse } from '../../src/features/result-reporting/contracts.ts'
 import type { SpeedTestDependencies } from '../../src/features/speed-test/contracts.ts'
@@ -467,16 +466,19 @@ function localStorage(t: TestContext) {
   const data = new Map<string, unknown>([[historyKey, [legacy]]])
   const writes: string[] = []
   let failWrite = false
-  Object.defineProperty(globalThis, 'wx', { configurable: true, value: {
-    getStorageSync: (key: string) => structuredClone(data.get(key) ?? ''),
-    setStorageSync(key: string, value: unknown) {
-      writes.push(key)
-      if (failWrite) {
-        throw new Error('fixture: storage unavailable')
-      }
-      data.set(key, structuredClone(value))
+  Object.defineProperty(globalThis, 'wx', {
+    configurable: true,
+    value: {
+      getStorageSync: (key: string) => structuredClone(data.get(key) ?? ''),
+      setStorageSync(key: string, value: unknown) {
+        writes.push(key)
+        if (failWrite) {
+          throw new Error('fixture: storage unavailable')
+        }
+        data.set(key, structuredClone(value))
+      },
     },
-  } })
+  })
   t.after(() => {
     Reflect.deleteProperty(globalThis, 'wx')
   })
@@ -597,27 +599,33 @@ test('S01/S02/F08: 首页重复开始同一轮，本机先保存，原动作一�
   const id = outcome.localHistory.id
   assert.match(id, /^local-v1-/)
   assert.deepEqual(disk.writes, [historyKey])
-  assert.deepEqual(createLocalSpeedHistory(wechatSpeedHistoryStorage).list(), { status: 'ready', value: [{
-    id,
-    source: 'v1-local',
-    nodeId: node.id,
-    nodeLabel: node.label,
-    completedAt: clockMs + 1628,
-    networkType: 'wifi',
-    latencyMs: 19,
-    downloadMbps: 0.512,
-    uploadMbps: 1.024,
-  }, legacy] })
+  assert.deepEqual(createLocalSpeedHistory(wechatSpeedHistoryStorage).list(), {
+    status: 'ready',
+    value: [{
+      id,
+      source: 'v1-local',
+      nodeId: node.id,
+      nodeLabel: node.label,
+      completedAt: clockMs + 1628,
+      networkType: 'wifi',
+      latencyMs: 19,
+      downloadMbps: 0.512,
+      uploadMbps: 1.024,
+    }, legacy],
+  })
   assert.equal(r.reporting.status(), 'sending')
   // 只发 {summary}；旧 consentRevision 已从合同删除，带之会被 Hub 以未知字段 422 拒绝。
-  assert.deepEqual(report.writes, [{ id: score.roundId, body: { summary: {
-    nodeId: node.id,
-    methodId: score.summary.methodId,
-    completedAtMs: clockMs + 1628,
-    latencyMs: 19,
-    downloadBps: 512_000,
-    uploadBps: 1_024_000,
-  } } }])
+  assert.deepEqual(report.writes, [{
+    id: score.roundId,
+    body: { summary: {
+      nodeId: node.id,
+      methodId: score.summary.methodId,
+      completedAtMs: clockMs + 1628,
+      latencyMs: 19,
+      downloadBps: 512_000,
+      uploadBps: 1_024_000,
+    } },
+  }])
   report.reply.done({ scope: report.original.scope, status: 503, body: null })
   await setImmediate()
   assert.equal(r.reporting.status(), 'pending')

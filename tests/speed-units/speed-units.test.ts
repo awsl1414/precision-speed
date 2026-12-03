@@ -1,6 +1,6 @@
 import type { SpeedUnit } from '../../src/features/speed-units/index.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 固定用例需通过 Node 自带运行器执行，保持零测试依赖。
+
 import { test } from 'node:test'
 import { createSpeedUnitPreference, DEFAULT_SPEED_UNIT, formatLatency, formatSpeed } from '../../src/features/speed-units/index.ts'
 
