@@ -20,6 +20,14 @@ export default defineConfig(() => ({
     // 微信要求 tabBar 页面在主包，且主包页面无法反向引用分包页面。
     // 目录结构为 `src/<root>/pages/*.vue`，自动路由据此生成分包页面路径 `<root>/pages/*`。
     subPackages: weappSubPackages,
+    // 开发期固定 classic，不用 `stateful-experimental`。
+    // 未配置时 `wv dev` 读 `project.private.config.json` 的 `compileHotReLoad`（本机为 true）改用 stateful，
+    // 而 stateful 会为每个分包各产出一份 `rolldown-runtime.js`，其 HMR 桥在加载时覆盖全局同名桥，
+    // 分包的页面定义取不回来（`Component` 未被调用），表现为分包页面整页白屏且控制台无报错。
+    // 生产构建不含这套运行时，故只有开发态受影响；新增分包页面后仍在 classic 下复验。
+    hmr: {
+      runtime: 'classic',
+    },
     web: {
       vite: {
         devtools: { apply: 'serve', builtinDevTools: false },
