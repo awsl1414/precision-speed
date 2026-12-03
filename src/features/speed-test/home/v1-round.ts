@@ -2,7 +2,7 @@ import type { MeasurementAdapter, RoundIdentity } from '../candidate-measurement
 import type { CandidateBatch, CandidateRead, RoundCandidate, RoundOperation } from '../candidate-round-contract.ts'
 import type { SpeedTestClock, SpeedTestDependencies, SpeedTestMetrics, SpeedTestNetworkType, SpeedTestRunningState, SpeedTestStopped, SpeedTestStopReason } from '../contracts.ts'
 import { measureCandidate } from '../candidate-measurement.ts'
-import { ROUND_LIMIT_MS, selectionDeadlineMs } from '../candidate-round-contract.ts'
+import { probeCandidateLimit, ROUND_LIMIT_MS, selectionDeadlineMs } from '../candidate-round-contract.ts'
 import { CONNECTION_LIMIT_MS, latencyMin, PING_LIMIT_MS, SpeedTestError } from '../measurement.ts'
 import { runTimedOperation } from '../round-timed-operation.ts'
 
@@ -261,7 +261,7 @@ export function createV1RoundSession(deps: Dependencies) {
             endpointFingerprint,
           }) }]
         : []
-    }).slice(0, weak ? 2 : 3)
+    }).slice(0, probeCandidateLimit(weak))
     const approvedAt = readNow(run)
     if (active !== run || !approved.length || approvedAt >= batch.deadlineMs) {
       stop(run, approvedAt >= batch.deadlineMs ? 'timeout' : 'measurement-unavailable')

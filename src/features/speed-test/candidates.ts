@@ -104,6 +104,9 @@ export function rankCandidates(candidates: readonly ApplicableCandidate[], hint:
   })).sort((a, b) => a.priority - b.priority || a.index - b.index || compareNodeIds(a.candidate.nodeId, b.candidate.nodeId))
 
   const selected = ranked.slice(0, MAX_CANDIDATES)
+  // 下标 2 与 `MAX_CANDIDATES = 4` 绑定：前三个同一优先级时，把第四席换成本组之外的最优组，
+  // 免得四条探测全落在同一组。改 `MAX_CANDIDATES` 必须同时核对这个下标和上面的长度判据。
+  // 这是本地清单的批次上限，与 Hub 批次的 `MAX_BATCH_CANDIDATES` 无关。
   if (selected.length === MAX_CANDIDATES && selected[2].priority === selected[0].priority) {
     const nextGroup = ranked.find(entry => entry.priority > selected[0].priority)
     if (nextGroup) {

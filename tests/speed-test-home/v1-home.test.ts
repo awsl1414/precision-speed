@@ -348,24 +348,34 @@ test('N02/N04: V1 错误、跳转终态和候选超时都不触发选点；429 �
   assert.equal(r.calls.length + r.timers.size + r.watchers.size, 0)
 })
 
-test('N04: 三站共 1.2 秒，弱网前两站共 2 秒，探测平手遵循 Hub 顺序', skipNeedsFixture, async () => {
-  for (const [connection, count, deadline] of [['4g', 3, 1200], ['3g', 2, 2000]] as const) {
+test('N04: 6 条候选下普通探前五站共 1.2 秒，弱网探前两站共 2 秒，探测平手遵循 Hub 顺序', skipNeedsFixture, async () => {
+  for (const [connection, count, deadline] of [['4g', 5, 1200], ['3g', 2, 2000]] as const) {
     const r = rig({ connection })
     const { reply, result } = await startCatalog(r)
-    const alternatives = ['b', 'c'].map(id => ({ ...node, id, socketUrl: `wss://${id}.example.invalid/ws`, control: { kind: 'socket' }, budget: { ...node.budget, selectionMaxMs: 2000 } }))
+    const alternatives = Array.from({ length: 5 }, (_, index) => ({
+      ...node,
+      id: `alt-${index}`,
+      socketUrl: `wss://alt-${index}.example.invalid/ws`,
+      control: { kind: 'socket' },
+      budget: { ...node.budget, selectionMaxMs: 2000 },
+    }))
     reply.task.done(json({ ...response, candidates: [{ ...node, budget: { ...node.budget, selectionMaxMs: 2000 } }, ...alternatives] }))
     await setImmediate()
+    // 接收 6 条但只并发探宿主能给的同时建连数，多出的候选不下发探测请求。
+    assert.equal(r.calls.length, count)
     assert.deepEqual(r.calls.map(call => call.deadline), Array.from({ length: count }).fill(deadline))
     r.advance(20)
     for (const call of r.calls.slice(0, 2).reverse()) {
       call.task.done({ ...call.identity, validEnd: true, elapsedMs: 20 })
     }
     await setImmediate()
-    if (count === 3) {
-      assert.equal(r.calls.length, 3)
+    if (count === 5) {
+      // 未结算的三条探测随共享窗口一起裁切，不延长首屏。
       r.advance(1180)
       await setImmediate()
-      assert.equal(r.calls[2].task.cancellations, 1)
+      for (const call of r.calls.slice(2)) {
+        assert.equal(call.task.cancellations, 1)
+      }
     }
     assert.equal(r.calls[count].phase, 'latency')
     assert.equal(r.calls[count].url, node.control.url)

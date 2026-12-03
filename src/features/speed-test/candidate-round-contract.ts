@@ -60,6 +60,20 @@ export const ROUND_LIMIT_MS = 30_000
 // 与 `candidates.ts` 的 `MAX_CANDIDATES`（本地清单排名输出上限）不是一个概念。
 export const MAX_BATCH_CANDIDATES = 6
 
+// 选站同时探测几条候选。探测是单批并发而不是串行轮次，首屏等待由窗口
+// （普通 1200 ms、弱网 2000 ms）决定，不随接收条数增长；真正的约束是宿主并发建连能力
+// 与实测保真度：微信对同时存在的 WSS 连接有平台上限，同一条链路上并发握手越多，
+// 设备报出的往返越受排队影响，排名也就越接近噪声。因此按宿主并发封顶，不按接收上限：
+// 满批 6 条时第 6 条不发探测，不为多探一条去排到并发上限之外。
+// 弱网只探 2 条：2G/3G 上一次握手就占掉 2 秒窗口的大半，并列更多只会互相拖慢。
+// 该上限需要真机/IDE 复核宿主 WSS 并发数后才能视为已验证。
+export const MAX_PROBED_CANDIDATES = 5
+export const MAX_PROBED_CANDIDATES_WEAK = 2
+
+export function probeCandidateLimit(weak: boolean): number {
+  return weak ? MAX_PROBED_CANDIDATES_WEAK : MAX_PROBED_CANDIDATES
+}
+
 export function selectionDeadlineMs(batch: CandidateBatch, candidate: RoundCandidate, selectionStartedMs: number, weak: boolean): number {
   return Math.min(batch.deadlineMs, selectionStartedMs + Math.min(weak ? 2_000 : 1_200, candidate.budget.selectionMaxMs))
 }

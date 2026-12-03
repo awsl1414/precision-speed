@@ -21,6 +21,7 @@ import type {
   SpeedTestStopReason,
   SpeedTestThroughputSample,
 } from './contracts.ts'
+import { probeCandidateLimit } from './candidate-round-contract.ts'
 import { applicableCandidates, compareNodeIds, rankCandidates, snapshotCandidates } from './candidates.ts'
 import {
   CONNECTION_LIMIT_MS,
@@ -346,7 +347,7 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
     const candidates = await send(round, HUB_CANDIDATE_LIMIT_MS, context => requestCandidates(networkType, round.useIpHint, context))
     const weak = networkType === '2g' || networkType === '3g' || networkType === 'unknown'
     const windowMs = weak ? 2_000 : 1_200
-    const applicable = applicableCandidates(candidates, networkType).slice(0, weak ? 2 : 3)
+    const applicable = applicableCandidates(candidates, networkType).slice(0, probeCandidateLimit(weak))
     if (applicable.length === 0) {
       throw new SpeedTestError('no-node')
     }
