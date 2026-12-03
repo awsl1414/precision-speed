@@ -16,7 +16,7 @@
 - 配图走 `features/community-media` 的 Hub 出口；随帖测速附件 Hub 尚未交付，带附件的提交会被 Hub 以未实现拒绝。用户已选的图片和附件不会被剥离后照发。
 - 旧云排行客户端（`client.ts`、`page-state.ts`、`view-state.ts` 与 `RankingCloudPort`、`tests/ranking-client/{client,page-state}.test.ts`）已在 S0 删除，排行只保留 Hub 榜单与匿名比较。
 - `ranking-runtime.ts`、`use-confirmation.ts` 和只服务历史发布/预览的 `publication.ts` 已删除。
-- T96 删除了只服务旧云排行的类型链：`ranking-services.ts`（读 `server/` 的发布登记）、`report.ts`、`validation.ts`、`contracts.ts` 与 `index.ts`。附件选择器改读 Hub 私存成绩后，`rankingScoreCatalog` 与 `ScoreReportV1` 都不再有调用方，旧 RPC 的请求/响应信封也随 `shared/cloud` 一起退场。此处不签整个应用退云，不改公网详情入口。
+- T96 删除了只服务旧云排行的类型链：`ranking-services.ts`（读 `server/` 的发布登记）、`report.ts`、`validation.ts`、`contracts.ts` 与 `index.ts`。附件选择器改读 Hub 私存成绩后，`rankingScoreCatalog` 与 `ScoreReportV1` 都不再有调用方，旧 RPC 的请求/响应信封也随旧的共享云类型目录一起退场。此处不签整个应用退云，不改公网详情入口。
 
 ## 定向验证
 

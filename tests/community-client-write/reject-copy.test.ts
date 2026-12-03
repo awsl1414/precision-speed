@@ -1,10 +1,10 @@
-import type { CloudFailureV1 } from '../../shared/cloud/index.ts'
+import type { HubFailure } from '../../src/platform/hub/failure.ts'
 import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 与社区写契约测试共用 Node 内置运行器。
 import { test } from 'node:test'
 import { describePostScoreError, describeWriteError } from '../../src/features/community/write.ts'
 
-type Failure = CloudFailureV1['error']
+type Failure = HubFailure
 
 function unsupported(...fields: string[]): Failure {
   return { code: 'NOT_IMPLEMENTED', retryable: false, issues: fields.map(field => ({ field, reason: 'unsupported' })) }

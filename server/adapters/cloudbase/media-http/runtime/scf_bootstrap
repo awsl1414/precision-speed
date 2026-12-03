@@ -1,2 +1,0 @@
-#!/bin/bash
-exec "${PRECISION_MEDIA_HTTP_NODE:-/var/lang/node24/bin/node}" "$(dirname "$0")/index.js"

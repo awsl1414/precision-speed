@@ -1,4 +1,4 @@
-import type { CloudPageV1 } from '../../shared/cloud/index.ts'
+import type { CursorPage } from '../../src/platform/hub/dto.ts'
 import type { PostSummary } from '../../src/features/community/index.ts'
 import type { CommunityPageState } from '../../src/features/community/pager.ts'
 import assert from 'node:assert/strict'
@@ -8,7 +8,7 @@ import { CommunityReadError } from '../../src/features/community/index.ts'
 import { createCommunityPager } from '../../src/features/community/pager.ts'
 import { page, postSummary } from './fixture.ts'
 
-function createFixture(read: (cursor?: string) => Promise<CloudPageV1<PostSummary>>) {
+function createFixture(read: (cursor?: string) => Promise<CursorPage<PostSummary>>) {
   const calls: (string | undefined)[] = []
   const snapshots: { state: CommunityPageState<PostSummary>, error: unknown }[] = []
   const pager = createCommunityPager((cursor) => {
@@ -48,7 +48,7 @@ test('列表可越过无可见项目的中间页，重复游标触发刷新恢�
 })
 
 test('筛选切换和卸载不会提交较早的响应', async () => {
-  const pending: ((value: CloudPageV1<PostSummary>) => void)[] = []
+  const pending: ((value: CursorPage<PostSummary>) => void)[] = []
   const { pager, latest, snapshots } = createFixture(() => new Promise(resolve => pending.push(resolve)))
   const old = pager.reset()
   const selected = pager.reset()
@@ -68,7 +68,7 @@ test('筛选切换和卸载不会提交较早的响应', async () => {
 })
 
 test('刷新保留已知内容和失败重试能力，放弃先前的分页结果和游标', async () => {
-  let finishOldPage!: (value: CloudPageV1<PostSummary>) => void
+  let finishOldPage!: (value: CursorPage<PostSummary>) => void
   const initialItems = [postSummary('initial')]
   const refreshedItems = [postSummary('refreshed')]
   let initialReads = 0

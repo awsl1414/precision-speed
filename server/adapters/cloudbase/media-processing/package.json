@@ -1,8 +1,0 @@
-{
-  "name": "precision-community-media-processing",
-  "type": "module",
-  "private": true,
-  "dependencies": {
-    "sharp": "0.35.5"
-  }
-}
