@@ -31,7 +31,8 @@ const candidateBody = {
   asOfMs: CLOCK_BASE,
   expiresAtMs: CLOCK_BASE + 60_000,
   // 下载源与 candidates 同级，由 Hub 按部署配置选定；候选上不再有 downloadUrl。
-  download: { url: 'https://mirrors.fixture.invalid/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso' },
+  // `source` 显式标出协议族，客户端按它分派（镜像 Range 分段 / 节点 size）。
+  download: { url: 'https://mirrors.fixture.invalid/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso', source: 'tuna' },
   candidates: [{
     id: NODE_ID,
     label: '测试节点 A',

@@ -4,11 +4,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measurement-adapter.ts'
-import { ascii, candidate, downloadSource, fakeClock, fakeConnectSocket, fakeRequester, HOST, identity, MIRROR, PORT, zeros } from './fixture.ts'
+import { ascii, candidate, downloadSource, fakeClock, fakeConnectSocket, fakeRequester, HOST, identity, MIRROR, NODE_DOWNLOAD, nodeDownloadSource, PORT, zeros } from './fixture.ts'
 
 const LIMITS = { deadlineMs: 5000, maxBytes: 4096 }
-// 下行按四条连接并行采集，一次 download 会把四条请求同时登记在 requester 里。
-const DOWNLOAD_LANES = 4
 
 function adapter(clock = fakeClock()) {
   const requester = fakeRequester()
@@ -120,27 +118,66 @@ test('control 取消后到达的回显不能产出读数', async () => {
   assert.ok((await outcome(operation)) instanceof Error)
 })
 
-test('download 按客户端实际字节结束，达到上限即 abort 且不信任 Content-Length', async () => {
+const MIRROR_SEGMENT = 32 * 1024 * 1024
+
+function expectRange(header: Readonly<Record<string, string>>, start: number): void {
+  assert.equal(header.range, `bytes=${start}-${start + MIRROR_SEGMENT - 1}`)
+}
+
+test('download 镜像走 Range 分段、只接受 206，段间累计字节到达预算即停', async () => {
   const { clock, requester, instance } = adapter()
-  const connection = instance.open(candidate(), identity, LIMITS)
-  const operation = connection.download(LIMITS)
-  assert.equal(requester.calls.length, DOWNLOAD_LANES)
-  const call = requester.calls[0]!
-  assert.equal(call.options.method, 'GET')
-  // 每条连接只领 1/4 预算作为请求提示；镜像会忽略它，样本边界仍只由截止与字节上限决定。
-  assert.equal(call.options.url, `${MIRROR}?size=1024&r=0.5`)
-  assert.equal(call.options.redirect, 'manual')
-  assert.equal(call.options.enableCache, false)
-  assert.equal(call.options.enableChunked, true)
+  const limits = { deadlineMs: 5000, maxBytes: 3 * 1024 * 1024 }
+  const operation = instance.open(candidate(), identity, limits).download(limits)
+  // 单连接、单请求：镜像认 Range，请求里不带节点的 `?size=`。
+  assert.equal(requester.calls.length, 1)
+  const first = requester.calls[0]!
+  assert.equal(first.options.method, 'GET')
+  assert.equal(first.options.url, MIRROR)
+  assert.equal(first.options.url.includes('size='), false)
+  expectRange(first.options.header, 0)
+  assert.equal(first.options.redirect, 'manual')
+  assert.equal(first.options.enableCache, false)
+  assert.equal(first.options.enableChunked, true)
 
   clock.advance(100)
-  requester.chunk(0, zeros(1024))
-  clock.advance(50)
-  requester.chunk(0, zeros(1024))
-  clock.advance(50)
-  requester.chunk(0, zeros(4096))
+  requester.chunk(0, zeros(1024 * 1024))
+  clock.advance(100)
+  requester.chunk(0, zeros(1024 * 1024))
+  // 首段以 206 完整返回：该段 2 MiB 计入样本，随即发出下一段。
+  clock.advance(100)
+  first.options.success({ statusCode: 206, data: zeros(2 * 1024 * 1024), header: {} })
+  assert.equal(requester.calls.length, 2)
+  expectRange(requester.calls[1]!.options.header, 2 * 1024 * 1024)
 
-  // 计时从首块到达算起：首字节前的等待属于连接/排队，不应摊薄吞吐。
+  clock.advance(100)
+  requester.chunk(1, zeros(1024 * 1024))
+  // 第二段完成即累计到 3 MiB，达到预算即停。
+  requester.calls[1]!.options.success({ statusCode: 206, data: zeros(1024 * 1024), header: {} })
+
+  // 计时从首块到达算起，末块取最后完成段的最后一个分块。
+  assert.deepEqual(await outcome(operation), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    effectiveBytes: 3 * 1024 * 1024,
+    elapsedMs: 300,
+  })
+  // 结算即在途请求中止，已经是完整段的连接不再触发中止。
+  assert.equal(requester.calls[0]!.aborted, 0)
+  assert.equal(requester.calls[1]!.aborted, 1)
+})
+
+test('download 镜像在段内到达预算就结算并中止，不等 success 或 Content-Length', async () => {
+  const { clock, requester, instance } = adapter()
+  const limits = { deadlineMs: 5000, maxBytes: 4096 }
+  const operation = instance.open(candidate(), identity, limits).download(limits)
+  clock.advance(100)
+  requester.chunk(0, zeros(2048))
+  clock.advance(50)
+  requester.chunk(0, zeros(2048))
+  // 到达字节上限即停，样本按预算封顶；在途段立即中止。
   assert.deepEqual(await outcome(operation), {
     snapshotVersion: identity.snapshotVersion,
     endpointFingerprint: identity.endpointFingerprint,
@@ -148,126 +185,60 @@ test('download 按客户端实际字节结束，达到上限即 abort 且不信�
     direction: 'download',
     validEnd: true,
     effectiveBytes: 4096,
-    elapsedMs: 100,
+    elapsedMs: 50,
   })
-  // 到达预算后其余连接的在途流量也要停，不能只中止触发上限的那一条。
-  assert.deepEqual(requester.calls.map(entry => entry.aborted), Array.from({ length: DOWNLOAD_LANES }).fill(1))
+  assert.equal(requester.calls[0]!.aborted, 1)
 })
 
-test('download 多连接字节累加，首块取最早、末块取最晚', async () => {
+test('download 镜像到点用已完成段加在途段结算', async () => {
   const { clock, requester, instance } = adapter()
-  const limits = { deadlineMs: 5000, maxBytes: 100_000 }
+  const limits = { deadlineMs: 3000, maxBytes: 10_000 }
   const operation = instance.open(candidate(), identity, limits).download(limits)
-  assert.equal(requester.calls.length, DOWNLOAD_LANES)
-
-  // 四条连接的首块互不对齐：读数区间从最早的首块算到最晚结束的连接。
-  clock.advance(100)
-  requester.chunk(2, zeros(1024))
-  clock.advance(50)
-  requester.chunk(0, zeros(2048))
-  clock.advance(50)
-  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(2048), header: {} })
-  requester.calls[2]!.options.success({ statusCode: 200, data: zeros(1024), header: {} })
-  clock.advance(100)
-  requester.chunk(1, zeros(512))
-  requester.calls[1]!.options.success({ statusCode: 200, data: zeros(512), header: {} })
-  clock.advance(100)
-  requester.calls[3]!.options.success({ statusCode: 200, data: zeros(4096), header: {} })
-
+  clock.advance(200)
+  requester.chunk(0, zeros(1500))
+  clock.advance(1000)
+  requester.chunk(0, zeros(500))
+  // 时间窗先到：已收到的 2000 字节（含在途段）就是本次方向的有效样本。
+  clock.advance(2000)
   assert.deepEqual(await outcome(operation), {
     snapshotVersion: identity.snapshotVersion,
     endpointFingerprint: identity.endpointFingerprint,
     measurementRound: identity.measurementRound,
     direction: 'download',
     validEnd: true,
-    effectiveBytes: 2048 + 1024 + 512 + 4096,
-    elapsedMs: 300,
+    effectiveBytes: 2000,
+    elapsedMs: 1000,
   })
+  assert.equal(requester.calls[0]!.aborted, 1)
 })
 
-test('download 部分连接失败时只结算成功连接的字节', async () => {
-  const { clock, requester, instance } = adapter()
-  const limits = { deadlineMs: 5000, maxBytes: 100_000 }
-  const operation = instance.open(candidate(), identity, limits).download(limits)
-
-  clock.advance(100)
-  requester.chunk(0, zeros(1024))
-  clock.advance(20)
-  // 已收到分块后失败的连接不计入样本，与单连接版本里「请求失败即无读数」保持一致。
-  requester.chunk(3, zeros(400))
-  clock.advance(10)
-  requester.calls[3]!.options.fail({ errMsg: 'download:fail' })
-  requester.calls[2]!.options.fail({ errMsg: 'download:fail' })
-  clock.advance(100)
-  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(1024), header: {} })
-  clock.advance(50)
-  requester.chunk(1, zeros(512))
-  requester.calls[1]!.options.success({ statusCode: 200, data: zeros(512), header: {} })
-
-  assert.deepEqual(await outcome(operation), {
-    snapshotVersion: identity.snapshotVersion,
-    endpointFingerprint: identity.endpointFingerprint,
-    measurementRound: identity.measurementRound,
-    direction: 'download',
-    validEnd: true,
-    effectiveBytes: 1024 + 512,
-    elapsedMs: 180,
-  })
-})
-
-test('download 全部连接失败才判该方向无读数', async () => {
+test('download 镜像请求非 206（忽略 Range 回 200）不按段计数：首段即判无读数', async () => {
   const { clock, requester, instance } = adapter()
   const operation = instance.open(candidate(), identity, LIMITS).download(LIMITS)
-  clock.advance(10)
+  clock.advance(100)
   requester.chunk(0, zeros(512))
-  for (const call of requester.calls) {
-    rejectedRequest(call.options)
-  }
-  // 一条都不剩时不能把已经收到的分块当成有效样本。
+  clock.advance(100)
+  requester.chunk(0, zeros(512))
+  clock.advance(100)
+  // 200 说明镜像没有接受 Range，读到的是整份文件，不能按段累计。
+  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(1024), header: {} })
   assert.ok((await outcome(operation)) instanceof Error)
 })
 
-test('download 的完整响应以各连接实际正文长度合计，8 字节 download 标记与非 200 均失败', async () => {
+test('download 镜像 416 表示源已读完，用已完成段结算', async () => {
   const { clock, requester, instance } = adapter()
   const limits = { deadlineMs: 5000, maxBytes: 100_000 }
-  const first = instance.open(candidate(), identity, limits).download(limits)
+  const operation = instance.open(candidate(), identity, limits).download(limits)
   clock.advance(100)
-  for (const call of [...requester.calls]) {
-    call.options.success({ statusCode: 200, data: zeros(2048), header: {} })
-  }
-  assert.deepEqual(await outcome(first), {
-    snapshotVersion: identity.snapshotVersion,
-    endpointFingerprint: identity.endpointFingerprint,
-    measurementRound: identity.measurementRound,
-    direction: 'download',
-    validEnd: true,
-    effectiveBytes: 4 * 2048,
-    elapsedMs: 100,
-  })
-
-  for (const response of [
-    { statusCode: 200, data: ascii('download'), header: {} },
-    { statusCode: 302, data: zeros(4096), header: { location: `https://${HOST}:${PORT}/download` } },
-    { statusCode: 200, data: undefined, header: {} },
-  ]) {
-    const { clock: stepClock, requester: stepRequester, instance: stepInstance } = adapter()
-    const operation = stepInstance.open(candidate(), identity, limits).download(limits)
-    stepClock.advance(10)
-    for (const call of [...stepRequester.calls]) {
-      call.options.success(response as never)
-    }
-    assert.ok((await outcome(operation)) instanceof Error)
-  }
-})
-
-test('download 到点用窗口内已收字节结算，并 abort 剩余流量', async () => {
-  const { clock, requester, instance } = adapter()
-  const operation = instance.open(candidate(), identity, LIMITS).download(LIMITS)
   requester.chunk(0, zeros(512))
-  clock.advance(2000)
+  clock.advance(100)
   requester.chunk(0, zeros(512))
-  clock.advance(3000)
-  // 时间窗先到：已收到的 1024 字节就是本次方向的有效样本，不因未达上限而丢掉。
+  clock.advance(100)
+  requester.calls[0]!.options.success({ statusCode: 206, data: zeros(1024), header: {} })
+  assert.equal(requester.calls.length, 2)
+  clock.advance(100)
+  // 下一段越过文件尾：镜像回 416，源已读完，已完成的 1 KiB 就是有效样本。
+  requester.calls[1]!.options.success({ statusCode: 416, data: new ArrayBuffer(0), header: {} })
   assert.deepEqual(await outcome(operation), {
     snapshotVersion: identity.snapshotVersion,
     endpointFingerprint: identity.endpointFingerprint,
@@ -275,44 +246,90 @@ test('download 到点用窗口内已收字节结算，并 abort 剩余流量', a
     direction: 'download',
     validEnd: true,
     effectiveBytes: 1024,
-    elapsedMs: 2000,
+    elapsedMs: 100,
   })
-  assert.equal(requester.calls[0]!.aborted, 1)
 })
 
-// 镜像（TUNA）忽略 `?size=`，返回的是整个文件，且宿主在窗口内不会回调 success/complete。
-// 因此结束判据只能是 limits.deadlineMs：读到预算或到点就停，用已读字节结算。
-test('download 在忽略 size 提示的镜像上按截止时间停住，不等 success/complete 或 Content-Length', async () => {
+test('download 节点按剩余预算发一次 ?size= 请求，接受 200', async () => {
   const { clock, requester, instance } = adapter()
-  const limits = { deadlineMs: 3_000, maxBytes: 10_000 }
-  const operation = instance.open(candidate(), { ...identity, download: downloadSource() }, limits).download(limits)
-
-  // 请求上仍带分摊提示（节点按它决定回传多少），但它只作提示：镜像回的是整份文件。
-  for (const call of requester.calls) {
-    assert.match(call.options.url, /^https:\/\/mirror\.example\.invalid\/ubuntu-releases\/.+\.iso\?size=2500&r=/)
-    assert.equal(call.options.enableChunked, true)
-  }
-
-  clock.advance(200)
-  requester.chunk(0, zeros(1_500))
-  clock.advance(800)
-  requester.chunk(0, zeros(500))
-  clock.advance(2_000)
-
-  // 到点即结算：不依赖 success/complete，也不依赖 ?size= 或 content-length 划界。
+  const limits = { deadlineMs: 5000, maxBytes: 4096 }
+  const operation = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
+  // 节点单次请求，size 取整份剩余预算；不带 Range，那是镜像的协议。
+  assert.equal(requester.calls.length, 1)
+  const call = requester.calls[0]!
+  assert.equal(call.options.url, `${NODE_DOWNLOAD}?size=4096&r=0.5`)
+  assert.equal(call.options.header.range, undefined)
+  assert.equal(call.options.enableChunked, true)
+  clock.advance(100)
+  requester.chunk(0, zeros(2048))
+  clock.advance(50)
+  requester.chunk(0, zeros(2048))
+  // 到达预算即停，样本按预算封顶。
   assert.deepEqual(await outcome(operation), {
     snapshotVersion: identity.snapshotVersion,
     endpointFingerprint: identity.endpointFingerprint,
     measurementRound: identity.measurementRound,
     direction: 'download',
     validEnd: true,
-    effectiveBytes: 2_000,
-    elapsedMs: 800,
+    effectiveBytes: 4096,
+    elapsedMs: 50,
   })
-  // 四条连接的在途流量都要停，不能留一条镜像连接继续拉整份文件。
-  assert.deepEqual(requester.calls.map(entry => entry.aborted), Array.from({ length: DOWNLOAD_LANES }).fill(1))
-  // 迟到分块不能改写已封存的结果。
-  requester.chunk(0, zeros(1_000))
+  assert.equal(requester.calls[0]!.aborted, 1)
+})
+
+test('download 节点完整响应以正文长度结算，8 字节标记与非 200 均失败', async () => {
+  const { clock, requester, instance } = adapter()
+  const limits = { deadlineMs: 5000, maxBytes: 100_000 }
+  const first = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
+  clock.advance(100)
+  requester.chunk(0, zeros(1024))
+  clock.advance(50)
+  requester.chunk(0, zeros(1024))
+  clock.advance(100)
+  // 宿主可能只在结束时给整段正文；正文是宿主实际交付的字节，优先于分块累计。
+  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(4096), header: {} })
+  assert.deepEqual(await outcome(first), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    effectiveBytes: 4096,
+    elapsedMs: 50,
+  })
+
+  for (const response of [
+    { statusCode: 200, data: ascii('download'), header: {} },
+    { statusCode: 302, data: zeros(4096), header: { location: NODE_DOWNLOAD } },
+    { statusCode: 200, data: undefined, header: {} },
+  ]) {
+    const { clock: stepClock, requester: stepRequester, instance: stepInstance } = adapter()
+    const operation = stepInstance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
+    stepClock.advance(10)
+    stepRequester.calls[0]!.options.success(response as never)
+    assert.ok((await outcome(operation)) instanceof Error)
+  }
+})
+
+test('download 节点到点用已收分块结算，并 abort 剩余流量', async () => {
+  const { clock, requester, instance } = adapter()
+  const limits = { deadlineMs: 3000, maxBytes: 100_000 }
+  const operation = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
+  clock.advance(100)
+  requester.chunk(0, zeros(512))
+  clock.advance(1000)
+  requester.chunk(0, zeros(512))
+  clock.advance(2000)
+  assert.deepEqual(await outcome(operation), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    effectiveBytes: 1024,
+    elapsedMs: 1000,
+  })
+  assert.equal(requester.calls[0]!.aborted, 1)
 })
 
 test('download 到点仍零字节才判无读数，取消也 abort', async () => {
@@ -331,7 +348,7 @@ test('download 到点仍零字节才判无读数，取消也 abort', async () =>
   assert.equal(cancelRequester.calls[0]!.aborted, 1)
 })
 
-test('download 在首块之后端口过期到点才算 elapsed，单块到达不改截止', async () => {
+test('download 在首块之后到点才算 elapsed，单块到达不改截止', async () => {
   const { clock, requester, instance } = adapter()
   const operation = instance.open(candidate(), identity, LIMITS).download({ deadlineMs: 3000, maxBytes: 4096 })
   clock.advance(200)
@@ -417,16 +434,20 @@ test('缺上传端点的候选不具备吞吐能力，open 不会发请求', asy
   assert.equal(requester.calls.length, 0)
 })
 
-// 下载源随批次（identity）下达，与候选无关：它不是候选字段，缺失就是解析/装配层的问题，
-// 适配器只按收到的 URL 下载，不做回退，也不由 socket 推导。
-test('下载请求落在批次级下载源上，与节点同源检查无关', async () => {
-  const { requester, instance } = adapter()
-  const connection = instance.open(candidate(), { ...identity, download: downloadSource() }, LIMITS)
-  connection.download(LIMITS)
-  assert.equal(requester.calls.length, DOWNLOAD_LANES)
-  for (const call of requester.calls) {
-    assert.ok(call.options.url.startsWith(`${MIRROR}?size=`), call.options.url)
-  }
+// 下载源随批次（identity）下达，与候选无关：它不是候选字段，缺失就是解析/装配层的问题。
+// 适配器只按收到的源分派协议，不做回退，也不由 socket 推导。
+test('下载请求按响应级来源分派：镜像走 Range、节点走 size，与节点同源检查无关', async () => {
+  const mirrorRun = adapter()
+  mirrorRun.instance.open(candidate(), { ...identity, download: downloadSource() }, LIMITS).download(LIMITS)
+  assert.equal(mirrorRun.requester.calls.length, 1)
+  assert.equal(mirrorRun.requester.calls[0]!.options.url, MIRROR)
+  expectRange(mirrorRun.requester.calls[0]!.options.header, 0)
+
+  const nodeRun = adapter()
+  nodeRun.instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, LIMITS).download(LIMITS)
+  assert.equal(nodeRun.requester.calls.length, 1)
+  assert.equal(nodeRun.requester.calls[0]!.options.url, `${NODE_DOWNLOAD}?size=${LIMITS.maxBytes}&r=0.5`)
+  assert.equal(nodeRun.requester.calls[0]!.options.header.range, undefined)
 })
 
 test('request 同步抛错或宿主 fail 时按失败处理', async () => {

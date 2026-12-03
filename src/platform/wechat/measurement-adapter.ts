@@ -19,9 +19,16 @@ export const SPEEDTEST_CN_V3_METHOD_ID = SPEEDTEST_CN_V3_ADAPTER_ID
 
 const SOCKET_PATH = '/ws'
 const UPLOAD_PATH = '/upload'
-// 下载请求上的 `size` 与 `r` 只是请求提示：节点按 `size` 决定回传多少，镜像忽略它照样回整个文件；
-// `r` 让四条并发连接各自成为一个独立缓存键，避免宿主把同 URL 的请求合并成一次传输。
-// 两者都不参与有界采样，样本边界只由 `limits.deadlineMs` 与 `limits.maxBytes` 决定。
+// 下行两源协议不同，请求形状不共用：
+// - 镜像（TUNA）认 `Range` 不认 `size`，按固定段长逐段 `206` 读取，段间累计字节；
+// - 节点 `/download` 认 `size` 不认 `Range`，用一次请求按剩余预算精确下发。
+// 两源都是单连接：实测镜像单连接 335 Mbps、节点 354 Mbps，均已打满线路，四连接聚合速率不变，
+// 只会把流量放大四倍。
+// 段长取 32 MiB：实测 335 Mbps 下单段约 0.8 秒完成，10 秒窗口能完成十余段，既及时累计读数，
+// 又不会因段太多放大请求开销。
+const DOWNLOAD_SEGMENT_BYTES = 32 * 1024 * 1024
+// 节点 `/download` 的最小下发粒度（实测 10 MiB）。剩余预算低于它时节点只回八字节存活标记，
+// 这一轮下行因此没有读数——默认预算（10 GB）远高于该粒度，只有测试或极小预算会触及。
 const DOWNLOAD_MARKER = 'download'
 // 上传按段发送的定长字节数（段长上限）。wx.request 没有上传进度回调，只能逐段拿回执累加；
 // 段大小独立成常量并可由调用方注入，便于测试用小段验证内存与回执语义。
@@ -36,31 +43,15 @@ const UPLOAD_MIN_SEGMENT_BYTES = 256 * 1024
 // 每段的目标耗时。取 1.5 秒：既让窗口末尾的余量不超过一段，也不把速率估计摊到太短的样本上。
 const UPLOAD_SEGMENT_TARGET_MS = 1_500
 const RECEIPT = /^upload size:(\d+)$/
-// 下行并发连接数。官方下行默认 6 连接（`setMaxConnect`），但微信文档给出的 `wx.request`
-// 并发上限是 10，超出上限的请求排队而不是报错——排队会把首块时间往后推，读数反而偏低。
-// 测速期间宿主和业务仍可能有在途请求（候选请求刚结束、上报在后），因此取 4 留余量。
-// 目标基础库上的可用并发数还没有实测证据：补测后只改这一处，或由 `downloadConnections` 注入。
-const DOWNLOAD_CONNECTIONS = 4
-// 下载请求的 User-Agent。TUNA 镜像对没有 UA 的请求直接回 403（实测：无 UA → 403，任意 UA → 200
-// 且仍忽略 `size`）。不依赖宿主默认 UA：显式给出一个稳定值；宿主若忽略该头，它自己的
-// MicroMessenger UA 同样能被接受。需要真机确认宿主是否透传该头。
+// 下载请求的 User-Agent。TUNA 镜像对没有 UA 的请求直接回 403（实测：无 UA → 403，任意 UA → 200），
+// 不依赖宿主默认 UA：显式给出一个稳定值；宿主若忽略该头，它自己的 MicroMessenger UA
+// 同样能被接受。需要真机确认宿主是否透传该头。
 const DOWNLOAD_USER_AGENT = 'precision-speed/1.0'
 
 interface HostResponse {
   readonly statusCode: number
   readonly data: unknown
   readonly header: Readonly<Record<string, unknown>>
-}
-
-// 下行的一条并发连接。失败连接的分块与时间都不计入样本，成功连接以宿主回传的正文长度为准。
-interface DownloadLane {
-  task?: MeasurementRequestTask
-  state: 'open' | 'ok' | 'failed'
-  chunkBytes: number
-  bodyBytes?: number
-  firstAt?: number
-  lastAt?: number
-  doneAt?: number
 }
 
 export interface MeasurementRequestOptions {
@@ -111,12 +102,11 @@ export interface WechatMeasurementAdapterOptions {
   readonly clock: RoundClock
   readonly request?: MeasurementRequest
   readonly connectSocket?: MeasurementConnectSocket
-  // 防缓存参数只用于让节点不去命中入口缓存，不参与任何事实。
+  // 防缓存参数只用于节点：给 `/download?size=N` 加一个随机 `r`，避开节点入口缓存；镜像走 Range，
+  // 每段区间本身就是不同请求，不需要它。
   readonly random?: () => number
   // 上传段长；缺省 8 MiB。只影响单次请求的载荷与内存峰值，不改变预算或回执校验。
   readonly uploadSegmentBytes?: number
-  // 下行并发连接数；缺省 `DOWNLOAD_CONNECTIONS`。只影响单次测量的分路数，不改变预算语义。
-  readonly downloadConnections?: number
 }
 
 const hostRequest: MeasurementRequest = options => wx.request<ArrayBuffer>(options)
@@ -342,14 +332,9 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       return rejected('download unavailable')
     }
     const startedAt = clock.now()
-    const injected = options.downloadConnections
-    const connectionCount = Math.max(1, Math.floor(
-      typeof injected === 'number' && Number.isSafeInteger(injected) && injected > 0 ? injected : DOWNLOAD_CONNECTIONS,
-    ))
-    // 每条连接各自领一份分摊预算，只作为请求提示下发；镜像会忽略它并回整个文件，
-    // 所以样本边界不靠它，靠下面的到点结算与字节上限。
-    const bytesPerConnection = Math.max(Math.ceil(maxBytes / connectionCount), 1)
-    const lanes: DownloadLane[] = []
+    // 两源协议不同，按响应级 `download.source` 分派：镜像走 Range 分段，节点走自己的 `size`。
+    const mirror = endpoint.source === 'tuna'
+    let task: MeasurementRequestTask | undefined
     let cancelWatchdog: (() => void) | undefined
     let settled = false
     let resolve!: (value: unknown) => void
@@ -359,48 +344,32 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       reject = onFailure
     })
 
-    const countedBytes = (lane: DownloadLane): number => {
-      if (lane.state === 'failed') {
-        return 0
-      }
-      // 成功回调里的正文是宿主实际交付给客户端的字节，优先于分块累计；两者都不信 Content-Length。
-      return lane.bodyBytes ?? lane.chunkBytes
-    }
-    // 首块取所有计入连接中最早的到达时间，末块取最晚的：多连接的首字节等待与收尾不对齐时，
-    // 只有这个区间才是全部连接共同在传输的时间。
-    const windowStart = (): number | undefined => {
-      let earliest: number | undefined
-      for (const lane of lanes) {
-        if (lane.state === 'failed' || lane.firstAt === undefined) {
-          continue
-        }
-        earliest = earliest === undefined ? lane.firstAt : Math.min(earliest, lane.firstAt)
-      }
-      return earliest
-    }
-    const windowEnd = (): number | undefined => {
-      let latest: number | undefined
-      for (const lane of lanes) {
-        if (lane.state === 'failed' || lane.lastAt === undefined) {
-          continue
-        }
-        latest = latest === undefined ? lane.lastAt : Math.max(latest, lane.lastAt)
-      }
-      return latest
-    }
+    // 镜像按段累计：`completedBytes` 是已通过 206 校验的完整段，`segmentBytes` 是当前在途段。
+    // 在途段的字节来自真实传输，计入样本；只有服务端明确回非 206 时才丢弃它（那是错误正文）。
+    let completedBytes = 0
+    let segmentBytes = 0
+    let segmentLastAt: number | undefined
+    let offset = 0
+    let firstAt: number | undefined
+    let lastCompletedAt: number | undefined
+    // 节点是单次请求：分块即样本，直到到点或用完预算。
+    let nodeBytes = 0
+    let nodeLastAt: number | undefined
+
+    const windowStart = (): number => firstAt ?? startedAt
+    // 结算字节按方向预算封顶：多到的尾字节不计入样本。
+    const received = (): number => Math.min(mirror ? completedBytes + segmentBytes : nodeBytes, maxBytes)
 
     const stop = (abort: boolean) => {
       const cancel = cancelWatchdog
       cancelWatchdog = undefined
       cancel?.()
       if (abort) {
-        for (const lane of lanes) {
-          try {
-            lane.task?.abort()
-          }
-          catch {
-            // 宿主拒绝重复中止时，已封存的结果不得恢复。
-          }
+        try {
+          task?.abort()
+        }
+        catch {
+          // 宿主拒绝重复中止时，已封存的结果不得恢复。
         }
       }
     }
@@ -412,13 +381,12 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       stop(true)
       reject(new Error('download failed'))
     }
-    // 字节从首块到达算起，与本轮候选层的 elapsedMs 口径一致（以阶段计划起点的外层再核一次截止）。
+    // 字节从首块到达算起，与本轮候选层的 elapsedMs 口径一致（外层还会再核一次截止）。
     const succeed = (bytes: number, finishedAt: number) => {
       if (settled) {
         return
       }
-      const from = windowStart() ?? startedAt
-      const elapsedMs = finishedAt - from
+      const elapsedMs = finishedAt - windowStart()
       if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > maxBytes
         || !Number.isFinite(elapsedMs) || elapsedMs <= 0 || finishedAt > deadlineMs) {
         fail()
@@ -428,114 +396,137 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       stop(true)
       resolve(fact(identity, 'download', { effectiveBytes: bytes, elapsedMs }))
     }
-    // 多连接合计：一条连接失败或被中止时，它已收到的分块不计入样本，与单连接版本里
-    // 「请求失败即这个方向无读数」保持一致；只要还有连接在跑，就不因个别连接失败提前收尾。
-    const settlement = (finishedAt?: number) => {
+    // 到点或传输中断：用已收字节结算（镜像含在途段），要有正字节和正耗时才算读数。
+    const settle = () => {
       if (settled) {
         return
       }
-      const bytes = lanes.reduce((sum, lane) => sum + countedBytes(lane), 0)
-      const from = windowStart() ?? startedAt
-      // 全部连接都结束后用最晚的连接完成时间结算；到点结算用窗口内最晚的分块时间，避免定时器
-      // 晚触发把样本挤到窗口外。
-      const to = finishedAt ?? windowEnd()
-      // 各连接各自按分摊额请求，正文可能越过合计预算；样本本身按方向预算封顶。
-      if (bytes > 0 && to !== undefined && to > from) {
-        succeed(Math.min(bytes, maxBytes), to)
+      const bytes = received()
+      const to = mirror ? (segmentLastAt ?? lastCompletedAt) : nodeLastAt
+      if (bytes > 0 && to !== undefined && to > windowStart()) {
+        succeed(bytes, to)
         return
       }
-      // 窗口内一个字节都没收到（或只在一个时刻收到）才判无读数。
       fail()
     }
-    // 到点结算：时间窗里已经收到的字节就是本次方向的有效样本，不能因为没达到字节上限而丢掉。
-    const settleAtDeadline = () => settlement()
-    // 所有连接都有了结论（成功或失败）时才能定案：部分失败降级为已收到的字节。
-    const settleIfDrained = () => {
-      if (settled || lanes.some(lane => lane.state === 'open')) {
+    // 服务端明确拒绝当前段（非 206 或越过文件尾的 416）：只认已完成段的字节，不把错误正文当载荷。
+    const settleCompletedSegments = () => {
+      if (settled) {
         return
       }
-      let lastDoneAt: number | undefined
-      for (const lane of lanes) {
-        if (lane.doneAt === undefined) {
-          continue
-        }
-        lastDoneAt = lastDoneAt === undefined ? lane.doneAt : Math.max(lastDoneAt, lane.doneAt)
+      if (completedBytes > 0 && lastCompletedAt !== undefined && lastCompletedAt > windowStart()) {
+        succeed(Math.min(completedBytes, maxBytes), lastCompletedAt)
+        return
       }
-      settlement(lastDoneAt)
+      fail()
     }
 
-    const laneFailed = (lane: DownloadLane) => {
-      if (settled || lane.state !== 'open') {
+    // 镜像：按 Range 逐段请求，每段独立校验 206，段间累计字节。
+    const requestSegment = () => {
+      if (settled) {
         return
       }
-      lane.state = 'failed'
+      const now = clock.now()
+      if (now >= deadlineMs) {
+        settle()
+        return
+      }
+      segmentBytes = 0
+      segmentLastAt = undefined
+      const start = offset
       try {
-        lane.task?.abort()
+        task = request({
+          url: endpoint.url,
+          method: 'GET',
+          header: {
+            // 镜像认 Range 不认 `?size=`；以精确字节区间推进，不看 Content-Length。
+            'range': `bytes=${start}-${start + DOWNLOAD_SEGMENT_BYTES - 1}`,
+            'accept': 'application/octet-stream',
+            'accept-encoding': 'identity',
+            'cache-control': 'no-cache, no-store, max-age=0',
+            'pragma': 'no-cache',
+            'user-agent': DOWNLOAD_USER_AGENT,
+          },
+          timeout: Math.max(1, deadlineMs - now),
+          redirect: 'manual',
+          enableCache: false,
+          enableProfile: false,
+          enableChunked: true,
+          dataType: 'other',
+          responseType: 'arraybuffer',
+          success(response) {
+            if (settled) {
+              return
+            }
+            const at = clock.now()
+            if (at > deadlineMs) {
+              settle()
+              return
+            }
+            // 越过文件尾时镜像回 416：源已读完，用已完成段结算；首段就 416 则无读数。
+            // 非 206 一律不用：200 说明 Range 未被接受，读到的是整份文件，不能按段计数。
+            if (response.statusCode !== 206) {
+              settleCompletedSegments()
+              return
+            }
+            const body = response.data instanceof ArrayBuffer ? response.data : undefined
+            // 宿主可能不回调分块而只在结束时给整段正文，两者取大。
+            const delivered = Math.max(segmentBytes, body?.byteLength ?? 0)
+            if (delivered <= 0) {
+              fail()
+              return
+            }
+            completedBytes += delivered
+            segmentBytes = 0
+            offset += delivered
+            lastCompletedAt = segmentLastAt ?? at
+            if (completedBytes >= maxBytes) {
+              succeed(Math.min(completedBytes, maxBytes), lastCompletedAt)
+              return
+            }
+            requestSegment()
+          },
+          fail: settle,
+          complete() {},
+        })
+        task.onChunkReceived?.((chunk: { readonly data: ArrayBuffer }) => {
+          if (settled) {
+            return
+          }
+          const size = chunk.data.byteLength
+          if (!Number.isSafeInteger(size) || size <= 0) {
+            return
+          }
+          const at = clock.now()
+          // 截止之后到达的分块不属于本次窗口样本。
+          if (at > deadlineMs) {
+            return
+          }
+          firstAt ??= at
+          segmentLastAt = at
+          segmentBytes += size
+          const from = windowStart()
+          if (at > from) {
+            limits.onProgress?.(received(), at - from)
+          }
+          if (completedBytes + segmentBytes >= maxBytes) {
+            // 到达预算即停，多到的尾字节不计入样本，也不继续消耗流量。
+            succeed(maxBytes, at)
+          }
+        })
       }
       catch {
-        // 宿主拒绝重复中止时，已封存的结果不得恢复。
-      }
-      settleIfDrained()
-    }
-    const laneSucceeded = (lane: DownloadLane, bodyBytes: number | undefined, at: number) => {
-      if (settled || lane.state !== 'open') {
-        return
-      }
-      // 宿主在窗口之后才报告结束：仍按窗口内已收字节结算，不用超出窗口的耗时。
-      if (at > deadlineMs) {
-        settleAtDeadline()
-        return
-      }
-      lane.state = 'ok'
-      lane.doneAt = at
-      if (bodyBytes !== undefined && bodyBytes > 0) {
-        lane.bodyBytes = bodyBytes
-      }
-      settleIfDrained()
-    }
-    const onChunk = (lane: DownloadLane, chunk: { readonly data: ArrayBuffer }) => {
-      if (settled || lane.state !== 'open') {
-        return
-      }
-      const size = chunk.data.byteLength
-      if (!Number.isSafeInteger(size) || size <= 0) {
-        return
-      }
-      const at = clock.now()
-      // 截止之后到达的分块不属于本次窗口样本，不能拉长读数。
-      if (at > deadlineMs) {
-        return
-      }
-      lane.firstAt ??= at
-      lane.lastAt = at
-      lane.chunkBytes += size
-      const received = lanes.reduce((sum, entry) => sum + countedBytes(entry), 0)
-      // 实时读数复用最终结算的起点（各连接里最早的首块到达）与累计字节，只做展示、
-      // 不回写样本：首块到达时耗时还是 0，换算不出速率，从第二块起才有可展示的值。
-      const windowStartAt = windowStart()
-      if (windowStartAt !== undefined && at > windowStartAt) {
-        limits.onProgress?.(received, at - windowStartAt)
-      }
-      if (received >= maxBytes) {
-        // 到达预算即停，多到的尾字节不计入样本，也不继续消耗流量。
-        succeed(maxBytes, at)
+        fail()
       }
     }
 
-    // 先挂兜底定时器再发请求：同步结算时才能在同一处清掉它。
-    const remaining = Math.max(0, deadlineMs - clock.now())
-    cancelWatchdog = clock.schedule(remaining, settleAtDeadline)
-
-    for (let index = 0; index < connectionCount; index++) {
-      if (settled) {
-        break
-      }
-      const lane: DownloadLane = { state: 'open', chunkBytes: 0 }
-      lanes.push(lane)
+    // 节点：一次请求按剩余预算精确下发。节点认 `size` 不认 `Range`，且最小粒度 10 MiB，
+    // 分段读无法表达小于 10 MiB 的余量，所以单请求 `size=剩余预算` 是它唯一的精确口径。
+    const requestNode = () => {
+      const now = clock.now()
       try {
-        lane.task = request({
-          // 镜像与节点共用一个请求形状：`size` 与 `r` 只作提示，谁忽略都不影响结束判据。
-          url: `${endpoint.url}?size=${bytesPerConnection}&r=${random()}`,
+        task = request({
+          url: `${endpoint.url}?size=${maxBytes}&r=${random()}`,
           method: 'GET',
           header: {
             'accept': 'application/octet-stream',
@@ -544,7 +535,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
             'pragma': 'no-cache',
             'user-agent': DOWNLOAD_USER_AGENT,
           },
-          timeout: Math.max(1, deadlineMs - startedAt),
+          timeout: Math.max(1, deadlineMs - now),
           redirect: 'manual',
           enableCache: false,
           enableProfile: false,
@@ -552,29 +543,75 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
           dataType: 'other',
           responseType: 'arraybuffer',
           success(response) {
-            if (settled || lane.state !== 'open') {
+            if (settled) {
+              return
+            }
+            const at = clock.now()
+            if (at > deadlineMs) {
+              settle()
               return
             }
             if (response.statusCode !== 200) {
-              laneFailed(lane)
+              fail()
               return
             }
             const body = response.data instanceof ArrayBuffer ? response.data : undefined
-            // 8 字节 `download` 正文是存活标记，不是吞吐样本。
+            // 八字节 `download` 正文是存活标记（预算低于节点最小粒度时出现），不是吞吐样本。
             if (body && body.byteLength === 8 && ascii(body) === DOWNLOAD_MARKER) {
-              laneFailed(lane)
+              fail()
               return
             }
-            laneSucceeded(lane, body?.byteLength, clock.now())
+            // 宿主可能不回调分块而只在结束时给整段正文，两者取大。
+            if (body && body.byteLength > nodeBytes) {
+              nodeBytes = body.byteLength
+            }
+            if (nodeBytes <= 0) {
+              fail()
+              return
+            }
+            succeed(Math.min(nodeBytes, maxBytes), nodeLastAt ?? at)
           },
-          fail: () => laneFailed(lane),
+          fail: settle,
           complete() {},
         })
-        lane.task.onChunkReceived?.(chunk => onChunk(lane, chunk))
+        task.onChunkReceived?.((chunk: { readonly data: ArrayBuffer }) => {
+          if (settled) {
+            return
+          }
+          const size = chunk.data.byteLength
+          if (!Number.isSafeInteger(size) || size <= 0) {
+            return
+          }
+          const at = clock.now()
+          if (at > deadlineMs) {
+            return
+          }
+          firstAt ??= at
+          nodeLastAt = at
+          nodeBytes += size
+          const from = windowStart()
+          if (at > from) {
+            limits.onProgress?.(received(), at - from)
+          }
+          if (nodeBytes >= maxBytes) {
+            // 到达预算即停，多到的尾字节不计入样本。
+            succeed(maxBytes, at)
+          }
+        })
       }
       catch {
-        laneFailed(lane)
+        fail()
       }
+    }
+
+    // 先挂兜底定时器再发请求：同步结算时才能在同一处清掉它。
+    const remaining = Math.max(0, deadlineMs - clock.now())
+    cancelWatchdog = clock.schedule(remaining, settle)
+    if (mirror) {
+      requestSegment()
+    }
+    else {
+      requestNode()
     }
 
     return {

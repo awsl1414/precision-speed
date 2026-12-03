@@ -41,7 +41,7 @@ function parse(value: unknown) {
 
 // 批次级字段用对象传入：显式传 { download: undefined } 表示「响应里没有 download」，
 // 由 JSON 序列化丢掉该键，不会落回默认值。
-function envelope(node: Record<string, unknown>, batch: Record<string, unknown> = { download: { url: DOWNLOAD } }) {
+function envelope(node: Record<string, unknown>, batch: Record<string, unknown> = { download: { url: DOWNLOAD, source: 'tuna' } }) {
   return {
     version: 1,
     snapshotVersion: 'fixture-release-1',
@@ -52,16 +52,21 @@ function envelope(node: Record<string, unknown>, batch: Record<string, unknown> 
   }
 }
 
-test('批次级 download.url 解析为下载源，与候选同级', () => {
+test('批次级 download 解析为下载源与来源，与候选同级', () => {
   const parsed = parse(envelope(candidate()))!
   assert.ok(parsed)
   assert.equal(parsed.download.url, DOWNLOAD)
+  assert.equal(parsed.download.source, 'tuna')
   assert.equal(parsed.download.hostname, 'mirrors.tuna.tsinghua.edu.cn')
   assert.equal(parsed.download.explicitPort, null)
   assert.equal(parsed.download.effectivePort, 443)
   // 下载源不挂在候选上：候选只有上传端点。
   assert.equal(parsed.candidates[0].upload?.url, `https://${HOST}:${PORT}/upload`)
   assert.equal('download' in parsed.candidates[0], false)
+
+  // 节点来源按同一形状解析，只是标签不同。
+  const node = parse(envelope(candidate(), { download: { url: `https://${HOST}:${PORT}/download`, source: 'node' } }))!
+  assert.equal(node.download.source, 'node')
 })
 
 test('下载源缺失、非 https、带 query/fragment 或不是文件路径时整批拒绝', () => {
@@ -71,19 +76,24 @@ test('下载源缺失、非 https、带 query/fragment 或不是文件路径时�
     42,
     'https://mirrors.example.invalid/x.iso',
     {},
-    { url: 42 },
-    { url: `http://mirrors.example.invalid/x.iso` },
-    { url: `wss://mirrors.example.invalid/x.iso` },
+    { url: 42, source: 'tuna' },
+    { url: `http://mirrors.example.invalid/x.iso`, source: 'tuna' },
+    { url: `wss://mirrors.example.invalid/x.iso`, source: 'tuna' },
     // 镜像路径本身是稳定资源：带查询串或片段说明它不是预期的那份文件。
-    { url: `https://mirrors.example.invalid/x.iso?size=1` },
-    { url: `https://mirrors.example.invalid/x.iso#part` },
-    { url: `https://user@mirrors.example.invalid/x.iso` },
+    { url: `https://mirrors.example.invalid/x.iso?size=1`, source: 'tuna' },
+    { url: `https://mirrors.example.invalid/x.iso#part`, source: 'tuna' },
+    { url: `https://user@mirrors.example.invalid/x.iso`, source: 'tuna' },
     // 裸 origin 与根路径不构成一次下载。
-    { url: 'https://mirrors.example.invalid' },
-    { url: 'https://mirrors.example.invalid/' },
-    { url: `https://mirrors.example.invalid:0/x.iso` },
-    // 契约只给 url 一个键；夹带其它键说明发布方与契约不一致。
-    { url: DOWNLOAD, sha256: 'x' },
+    { url: 'https://mirrors.example.invalid', source: 'tuna' },
+    { url: 'https://mirrors.example.invalid/', source: 'tuna' },
+    { url: `https://mirrors.example.invalid:0/x.iso`, source: 'tuna' },
+    // 来源标签缺失、大小写不符或未知都说明发布方与契约不一致：客户端无法判断走哪条协议。
+    { url: DOWNLOAD },
+    { url: DOWNLOAD, source: 'TUNA' },
+    { url: DOWNLOAD, source: 'mirror' },
+    { url: DOWNLOAD, source: null },
+    // 契约只给 url 与 source 两个键；夹带其它键说明发布方与契约不一致。
+    { url: DOWNLOAD, source: 'tuna', sha256: 'x' },
   ]) {
     assert.equal(parse(envelope(candidate(), { download })), undefined, String(JSON.stringify(download)))
   }

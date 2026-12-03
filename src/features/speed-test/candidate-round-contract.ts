@@ -27,6 +27,15 @@ export interface CandidateEndpoint {
   readonly effectivePort: number
 }
 
+// 下行来源的协议族。客户端按它分派测量协议，不靠主机名或 URL 形状猜：
+// `tuna` 镜像认 Range 分段读，`node` 认自己的 `?size=`。
+export type DownloadSourceKind = 'tuna' | 'node'
+
+/** 批次级下载源：地址加一个显式的来源标签。 */
+export interface DownloadSource extends CandidateEndpoint {
+  readonly source: DownloadSourceKind
+}
+
 export interface RoundCandidate {
   readonly id: string
   readonly label: string
@@ -54,7 +63,7 @@ export interface RoundBinding {
 
 /** 适配器按这一轮的身份构造读数：绑定令牌之外还带本轮唯一下载源。 */
 export interface RoundIdentity extends RoundBinding {
-  readonly download: CandidateEndpoint
+  readonly download: DownloadSource
 }
 
 export interface CandidateBatch {
@@ -63,8 +72,8 @@ export interface CandidateBatch {
   readonly deadlineMs: number
   // 本轮唯一下载源（与 candidates 同级，由 Hub 按部署配置选定镜像或节点）。
   // 镜像与测速节点是两台不同主机，所以它不参与候选的同源检查，也不能由 socket 推导。
-  // 客户端只按收到的 URL 下载，不做运行时回退：这一轮下载失败就是本轮失败。
-  readonly download: CandidateEndpoint
+  // `source` 显式标出走哪条协议，客户端只按它分派，不做运行时回退：这一轮下载失败就是本轮失败。
+  readonly download: DownloadSource
   readonly candidates: readonly RoundCandidate[]
 }
 

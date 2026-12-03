@@ -1,4 +1,4 @@
-import type { CandidateBudget, CandidateEndpoint, RoundCandidate } from '../../features/speed-test/candidate-round-contract.ts'
+import type { CandidateBudget, CandidateEndpoint, DownloadSource, DownloadSourceKind, RoundCandidate } from '../../features/speed-test/candidate-round-contract.ts'
 import { MAX_BATCH_CANDIDATES } from '../../features/speed-test/candidate-round-contract.ts'
 
 export const CANDIDATE_BODY_MAX_BYTES = 32 * 1024
@@ -22,7 +22,7 @@ export interface CandidateDtoV1 {
   readonly snapshotVersion: string
   readonly asOfMs: number
   readonly expiresAtMs: number
-  readonly download: CandidateEndpoint
+  readonly download: DownloadSource
   readonly candidates: readonly RoundCandidate[]
 }
 
@@ -89,18 +89,29 @@ function budget(value: unknown): CandidateBudget | undefined {
 
 type ThroughputEndpoint = Pick<RoundCandidate, 'upload'>
 
-// 批次级下载源：与 `candidates` 同级的一个精确文件地址（镜像或节点）。
-// - `download` 必须存在且只带 `url`：缺失或夹带其它键说明发布方与契约不一致，整批拒绝。
-// - 必须是 https 绝对地址，且无 query、无 fragment：镜像路径本身是稳定资源，带查询串或片段
-//   说明它不是预期的那份文件，而客户端只按收到的 URL 下载，无法在运行时校验目标。
+// 批次级下载源：与 `candidates` 同级的一个精确文件地址（镜像或节点）加一个来源标签。
+// - `download` 必须存在且只带 `url` 与 `source`：缺失、夹带其它键或来源值未知都说明发布方
+//   与契约不一致，整批拒绝。
+// - `url` 必须是 https 绝对地址，且无 query、无 fragment：镜像路径本身是稳定资源，带查询串或
+//   片段说明它不是预期的那份文件，而客户端只按收到的 URL 下载，无法在运行时校验目标。
 // - 必须有路径：裸 origin 或根路径不构成一次下载。
+// - `source` 是协议族：`tuna` 走 Range 分段读，`node` 走自己的 `?size=`；客户端按它分派，
+//   不靠比对主机名或 URL 形状猜。
 // 这里不复用 `CandidateEndpoint` 的同源规则：镜像与节点本来就是两台不同主机。
-function downloadSource(value: unknown): CandidateEndpoint | undefined {
-  if (!record(value) || Object.keys(value).some(name => name !== 'url')) {
+const DOWNLOAD_SOURCE_KINDS: readonly DownloadSourceKind[] = ['tuna', 'node']
+
+function downloadSource(value: unknown): DownloadSource | undefined {
+  if (!record(value) || Object.keys(value).some(name => name !== 'url' && name !== 'source')) {
     return
   }
-  const source = endpoint(value.url, 'https')
-  return source && /^https:\/\/[^/]+\/.+/i.test(source.url) ? source : undefined
+  const kind = value.source
+  if (typeof kind !== 'string' || !DOWNLOAD_SOURCE_KINDS.includes(kind as DownloadSourceKind)) {
+    return
+  }
+  const parsed = endpoint(value.url, 'https')
+  return parsed && /^https:\/\/[^/]+\/.+/i.test(parsed.url)
+    ? { ...parsed, source: kind as DownloadSourceKind }
+    : undefined
 }
 
 // 返回 undefined 表示候选没有声明上传端点（该候选不具备可测吞吐方向，授权层会拒绝它）；
