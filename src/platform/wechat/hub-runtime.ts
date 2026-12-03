@@ -41,6 +41,8 @@ export const hubCommunityRuntime = assembly && communityIdentity
       community: assembly.community.client,
       identity: communityIdentity,
       createActionKey: assembly.community.createActionKey,
+      // 打开社区页时由页面调用一次：只在无会话冷启动下把快照提升为游客，已登录无效。
+      confirmGuestRead: assembly.community.confirmGuestRead,
       // 配图与文字共用同一会话内核；缺出口时页面闭锁配图能力。
       media: assembly.community.media,
     }
