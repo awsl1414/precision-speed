@@ -1,11 +1,11 @@
 import type { ContractIssue } from '../../platform/hub/contract.ts'
-import type { ScoreReportAttachment } from '../community/score-report.ts'
-import type { AuthorDraftPost, AuthorPostDetail } from './contracts.ts'
 import type { DraftTopic, DraftTopics, TopicSubmission } from '../community-hashtags/draft-topics.ts'
 import type { CommunityBoundDraftImage, CommunityMediaDraft } from '../community-media/index.ts'
+import type { ScoreReportAttachment } from '../community/score-report.ts'
 import type { TextPostDraft } from '../community/text-draft.ts'
 import type { CommunityConfirmationFactory, PostSubmissionInput } from '../community/write.ts'
 import type { IdentitySurface } from '../identity/contracts.ts'
+import type { AuthorDraftPost, AuthorPostDetail } from './contracts.ts'
 import type { ScoreAttachmentCandidate } from './score-attachment.ts'
 import type { CommunityAuthorSource } from './sources.ts'
 import { validateTopicName } from '../../../shared/community/topic-name.ts'
@@ -479,7 +479,10 @@ export function createAuthorDraftSubmission({
         draft.attempt = { command, outcome: 'uncertain' }
         retain(draft)
       })
-      if (!writeToken || !command?.attempt) {
+      // `writeToken` 只在 authorize 真的把命令发出去之后才有值，因此它已经表达了
+      // 「这次点到的是写请求」。`command.attempt` 只在结果未知时由写入器回填，
+      // 拿它当写入门槛会把确定的保存挡在外面：记录永不落地，页面停在确认弹层。
+      if (!writeToken || !command) {
         return result.status === 'failed' ? result.message : ''
       }
       if (identity.currentCredential()?.sessionToken !== writeToken) {
@@ -537,7 +540,7 @@ export function createAuthorDraftSubmission({
         }
         return 'message' in recovered ? recovered.message : result.message
       }
-      if (command.attempt.uncertain || attempt) {
+      if (command.attempt?.uncertain || attempt) {
         const recovered = await recover(draft, { command, outcome: 'uncertain' }, writeToken)
         return 'message' in recovered ? recovered.message : unknownMessage
       }
