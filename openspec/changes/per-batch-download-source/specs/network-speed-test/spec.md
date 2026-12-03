@@ -7,8 +7,8 @@
 客户端 SHALL 把下载源当作与 `candidates` 同级的批次级事实：一个响应只有一个下载源，候选不携带下载端点。
 
 - `download` MUST 位于响应顶层，只含 `url` 与 `source` 两个键；缺失、非对象或夹带其它键 MUST 整批拒收。
-- `download.url` MUST 是绝对 https 地址，MUST NOT 带 query 或 fragment，MUST 指向文件路径（裸 origin 与根路径不够）。
-- `download.source` MUST 取 `tuna` 或 `node`（区分大小写）；缺失或未知值 MUST 整批拒收。
+- `download.url` MUST 是绝对 https 地址，MUST NOT 带 query 或 fragment，MUST 指向文件路径。
+- `download.source` MUST 取 `tuna`、`apple` 或 `node`（区分大小写）；缺失或未知值 MUST 整批拒收。
 - 候选上的 `downloadUrl` MUST NOT 参与解析，残留不改变行为。
 - 客户端 MUST 按 `download.source` 分派协议，MUST NOT 靠主机名或 URL 形状猜来源。
 - 上传端点仍按候选下发，MUST 与 socket 同主机同端口、路径固定 `/upload`；下载源 MUST NOT 参与这条同源检查，也不得由 `socketUrl` 推导。
@@ -18,9 +18,14 @@
 - **WHEN** 响应顶层带 `download: { url: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso", source: "tuna" }`，候选只声明 `socketUrl` 与 `uploadUrl`
 - **THEN** 客户端接受该批次，把 `download` 作为本轮唯一下载源与协议分派依据，且候选上不产生任何下载端点字段。
 
+#### Scenario: apple 下行源被接受
+
+- **WHEN** 响应顶层带 `download: { url: "https://updates.cdn-apple.com/2026/ios/firmware/ios.ipsw", source: "apple" }`
+- **THEN** 客户端接受该批次，并按与 `tuna` 相同的路径测量：`Range` 分段、每段只接受 `206`，URL 上不带 `?size=`。
+
 #### Scenario: 下载源缺失或不合形
 
-- **WHEN** 响应没有 `download`，或 `download.url` 不是 https、带 query（如 `?size=1`）、带 fragment、带凭据、指向裸 origin，或 `download.source` 缺失、不是 `tuna`/`node`、大小写不符，或 `download` 夹带 `url`/`source` 以外的键
+- **WHEN** 响应没有 `download`，或 `download.url` 不是 https、带 query（如 `?size=1`）、带 fragment、带凭据、指向裸 origin，或 `download.source` 缺失、不是 `tuna`/`apple`/`node`、大小写不符，或 `download` 夹带 `url`/`source` 以外的键
 - **THEN** 整批按坏响应拒收，本轮不发起任何探测或吞吐请求。
 
 #### Scenario: 镜像故障不做运行时回退
@@ -32,16 +37,16 @@
 
 下行 MUST 按 `download.source` 分派为两条互不共用的请求形状，且都只用一条连接：
 
-- `tuna` 镜像 MUST 按固定段长的 `Range: bytes=<start>-<end>` 逐段请求、单连接顺序推进；每段 MUST 只接受 `206`（`416` 表示到文件尾），段间累计字节。
+- `tuna`、`apple` 镜像类来源 MUST 按固定段长的 `Range: bytes=<start>-<end>` 逐段请求、单连接顺序推进；每段 MUST 只接受 `206`（`416` 表示到文件尾），段间累计字节。
 - `node` 节点 MUST 用一次请求按剩余预算的 `?size=<N>` 精确下发，接受 `200`。
-- 两源都 MUST NOT 并发多连接：实测两端单连接已打满线路，多连接不提高读数、只把流量成倍放大。
+- 两类来源都 MUST NOT 并发多连接：实测两端单连接已打满线路，多连接不提高读数、只把流量成倍放大。
 - 结束判据 MUST 只由 `limits.deadlineMs` 与 `limits.maxBytes` 给出，MUST NOT 依赖 `content-length` 或 `success`/`complete` 到达。
 - 到点或达预算 MUST 用已读字节结算并中止在途请求；迟到分块 MUST NOT 改写已封存结果。
 - `tuna` 请求 MUST 带显式 `User-Agent`：TUNA 对无 UA 请求回 403。
 
 #### Scenario: 镜像按 Range 分段读取
 
-- **WHEN** 下载源为 `tuna`，客户端逐段发送 `Range` 请求
+- **WHEN** 下载源为 `tuna` 或 `apple`，客户端逐段发送 `Range` 请求
 - **THEN** 每段回 `206` 时该段字节计入样本并继续下一段；回非 `206` 的段不计入样本（`416` 按源已读完结算已完成的段）；到点或达预算即结算并中止在途段。
 
 #### Scenario: 节点按 size 一次下发
