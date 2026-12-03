@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 与本目录共用 Node 的离线测试入口。 */
 import type { PublicBoardSnapshot } from '../../src/features/ranking/anonymous-board.ts'
 import type { ComparisonSnapshot } from '../../src/features/ranking/anonymous-comparison.ts'
 import assert from 'node:assert/strict'

@@ -40,10 +40,16 @@
     "adapterId": "fixture-completion-v1",
     "expiresAtMs": 1796083260000,
     "socketUrl": "wss://node-a.example.invalid:51090/ws",
-    "control": {"kind": "https-request", "url": "https://node-a.example.invalid:51090/hello"},
-    "budget": {"selectionMaxMs": 1200, "selectionMaxRequests": 1,
-      "downloadMaxMs": 6000, "uploadMaxMs": 6000,
-      "downloadMaxBytes": 65536, "uploadMaxBytes": 65536, "totalMaxBytes": 131072}
+    "control": { "kind": "https-request", "url": "https://node-a.example.invalid:51090/hello" },
+    "budget": {
+      "selectionMaxMs": 1200,
+      "selectionMaxRequests": 1,
+      "downloadMaxMs": 6000,
+      "uploadMaxMs": 6000,
+      "downloadMaxBytes": 65536,
+      "uploadMaxBytes": 65536,
+      "totalMaxBytes": 131072
+    }
   }]
 }
 ```

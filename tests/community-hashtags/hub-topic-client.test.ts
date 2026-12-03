@@ -4,7 +4,7 @@ import type { CommunityResult } from '../../src/features/community/hub-r7-respon
 import type { CommunitySession, CommunitySessionPort } from '../../src/features/community/hub-r7-session.ts'
 import type { HubHttpRequest, HubHttpResponse } from '../../src/platform/hub/transport.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 与相邻话题测试共用 Node 原生运行器，无需引入 Vitest。
+
 import { test } from 'node:test'
 import { createHubTopicClient } from '../../src/features/community-hashtags/hub-topic-client.ts'
 import { createHubR7Community } from '../../src/features/community/hub-r7-client.ts'
@@ -29,14 +29,23 @@ const member = { kind: 'member', generation: 1, userId: 'aabbccdd-1234-4321-a123
 function request(input: HubHttpRequest) {
   let resolve!: (response: HubHttpResponse) => void
   let reject!: (error: Error) => void
-  const result = new Promise<HubHttpResponse>((yes, no) => { resolve = yes; reject = no })
+  const result = new Promise<HubHttpResponse>((yes, no) => {
+    resolve = yes
+    reject = no
+  })
   const call = {
     input,
     reply: (body: unknown, status = 200, extra = {}) => resolve({ status, headers: { ...headers, ...extra }, body }),
     reject: () => reject(new Error('fixture dependency outage')),
     cancelled: 0,
   }
-  return { call, result, cancel: () => { call.cancelled++ } }
+  return {
+    call,
+    result,
+    cancel: () => {
+      call.cancelled++
+    },
+  }
 }
 
 function fixture(initial: CommunitySession = member, options: Partial<HubTopicOptions> = {}, withSession = true) {
@@ -48,18 +57,32 @@ function fixture(initial: CommunitySession = member, options: Partial<HubTopicOp
   const posts: (ReturnType<typeof request>['call'] & { scope: CommunitySession })[] = []
   function change(latest: CommunitySession, notify = true) {
     scope = latest
-    if (notify)
+    if (notify) {
       listeners.forEach(listener => listener())
+    }
   }
-  const anonymous: AnonymousTopicPort = { appBase, environment, requestOnce(input) {
-    const task = request(input)
-    searches.push(task.call)
-    return task
-  } }
+  const anonymous: AnonymousTopicPort = {
+    appBase,
+    environment,
+    requestOnce(input) {
+      const task = request(input)
+      searches.push(task.call)
+      return task
+    },
+  }
   const session: CommunitySessionPort = {
-    appBase, environment,
-    current() { currentCalls++; return scope },
-    onChange(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
+    appBase,
+    environment,
+    current() {
+      currentCalls++
+      return scope
+    },
+    onChange(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
     requestOnce(expected, input) {
       assert.deepEqual(expected, scope)
       const task = request(input)
@@ -67,15 +90,24 @@ function fixture(initial: CommunitySession = member, options: Partial<HubTopicOp
       return task
     },
   }
-  const client = createHubTopicClient({ origin: 'https://fixture.invalid', app: 'test-speeds', environment,
-    anonymous, ...(withSession && { session }), postSummary, now: () => clock, ...options })
-  return { client, searches, posts, change, advance(ms: number) { clock += ms },
-    currentCalls: () => currentCalls, subscribers: () => listeners.size }
+  const client = createHubTopicClient({ origin: 'https://fixture.invalid', app: 'test-speeds', environment, anonymous, ...(withSession && { session }), postSummary, now: () => clock, ...options })
+  return {
+    client,
+    searches,
+    posts,
+    change,
+    advance(ms: number) {
+      clock += ms
+    },
+    currentCalls: () => currentCalls,
+    subscribers: () => listeners.size,
+  }
 }
 
 function cursorFrom(result: CommunityResult<HubTopicPage>): HubTopicCursor {
-  if (!result.ok || !result.value.nextCursor)
+  if (!result.ok || !result.value.nextCursor) {
     throw new Error('应返回续页句柄')
+  }
   return result.value.nextCursor
 }
 
@@ -85,8 +117,7 @@ function failure(code: string, status?: number, retryable = false) {
 const error = (code: string) => ({ code, message: 'fixture error', details: null })
 
 function expectedRequest(path: string) {
-  return { url: `${root}${path}`, method: 'GET', headers: { 'Cache-Control': 'no-store' },
-    credentials: 'omit', cache: 'no-store', redirect: 'error', retries: 0 }
+  return { url: `${root}${path}`, method: 'GET', headers: { 'Cache-Control': 'no-store' }, credentials: 'omit', cache: 'no-store', redirect: 'error', retries: 0 }
 }
 
 test('纯匿名端口发送字面编码的 Unicode 查询，完全不读取已登录会话', async () => {
@@ -110,8 +141,9 @@ test('搜索可省略精确项，支持发现、单字和连字符查询；拒�
     f.searches[index].reply({ items: [], asOfMs: 60 })
     assert.deepEqual(await task.result, { ok: true, value: { items: [], asOfMs: 60 } })
   }
-  for (const input of [{ query: '😀' }, { query: 'a'.repeat(21) }, { query: '\uD800' }, { query: 'a&b' }, { cursor: 'old' }, { limit: 21 }])
+  for (const input of [{ query: '😀' }, { query: 'a'.repeat(21) }, { query: '\uD800' }, { query: 'a&b' }, { cursor: 'old' }, { limit: 21 }]) {
     assert.deepEqual(await f.client.searchTopics(input as never).result, failure('BAD_REQUEST'))
+  }
   assert.equal(f.searches.length, 5)
 })
 
@@ -196,9 +228,7 @@ test('先验 B2 投影再把仅去除两字段的核心交给注入的 R7 guard'
   f.posts[0].reply(page([memberPost, second]))
   assert.deepEqual(await first.result, { ok: true, value: page([memberPost, second]) })
   assert.deepEqual(seen, [{ ...core, mine: true }, { ...core, postId: 'post-0', category: 'broadbandPlan' }])
-  const bad = [core, { ...post, topics: [...post.topics, post.topics[0]] }, { ...post, remainingTopicCount: 4 },
-    { ...post, topics: [], remainingTopicCount: 1 }, { ...post, topics: [post.topics[0], post.topics[0]] },
-    { ...post, remainingTopicCount: 0.5 }, { ...post, moreTopics: false }, // 有图数却没有首图是配图投影的违约形状。
+  const bad = [core, { ...post, topics: [...post.topics, post.topics[0]] }, { ...post, remainingTopicCount: 4 }, { ...post, topics: [], remainingTopicCount: 1 }, { ...post, topics: [post.topics[0], post.topics[0]] }, { ...post, remainingTopicCount: 0.5 }, { ...post, moreTopics: false }, // 有图数却没有首图是配图投影的违约形状。
     { ...post, imageCount: 1 }, { ...post, title: '' }]
   for (const [index, item] of bad.entries()) {
     const task = f.client.topicPosts(topic.topicId)
@@ -281,25 +311,33 @@ function composition() {
     },
     requestLoginCode: () => ({ result: Promise.resolve(`topic-login-${++loginCode}`), cancel: () => {} }),
   }, () => 50, {
-    environment, pathPrefix: '/precision-speed/community',
+    environment,
+    pathPrefix: '/precision-speed/community',
     access: ({ method, path }) => method === 'GET' && (path === '/posts' || path === '/topics/tag%2Fa/posts') ? 'public' : undefined,
   })
   const session = holder.community
   assert.ok(session)
   const { client, searches } = fixture(member, { ...target, session })
   const r7 = createHubR7Community({ ...target, environment, session })
-  return { client, r7, searches, calls, async signIn(userId: string = member.userId, token = bearer) {
-    const task = holder.loginFromIntent()
-    await Promise.resolve()
-    await Promise.resolve()
-    assert.equal(calls.at(-1)?.input.url, `${appBase}/sessions`)
-    calls.at(-1)!.reply({ token, token_type: 'Bearer', expires_at: '2031-01-01T00:00:00.012+00:00', user: { id: userId } }, 201)
-    const result = await task.result
-    assert.ok(result.ok)
-    if (result.value.kind === 'confirm-identity')
-      assert.deepEqual(holder.confirmIdentity(result.value.confirmation), { ok: true, value: { userId } })
-    assert.equal(session.current().kind, 'member')
-  } }
+  return {
+    client,
+    r7,
+    searches,
+    calls,
+    async signIn(userId: string = member.userId, token = bearer) {
+      const task = holder.loginFromIntent()
+      await Promise.resolve()
+      await Promise.resolve()
+      assert.equal(calls.at(-1)?.input.url, `${appBase}/sessions`)
+      calls.at(-1)!.reply({ token, token_type: 'Bearer', expires_at: '2031-01-01T00:00:00.012+00:00', user: { id: userId } }, 201)
+      const result = await task.result
+      assert.ok(result.ok)
+      if (result.value.kind === 'confirm-identity') {
+        assert.deepEqual(holder.confirmIdentity(result.value.confirmation), { ok: true, value: { userId } })
+      }
+      assert.equal(session.current().kind, 'member')
+    },
+  }
 }
 
 test('B6 当前 401 仅归原 B2 任务，同代 B2/R7 取消及清理，匿名搜索继续', async () => {
@@ -310,7 +348,10 @@ test('B6 当前 401 仅归原 B2 任务，同代 B2/R7 取消及清理，匿名�
   let cached: CommunityResult<HubTopicPage> | undefined = await first.result
   const cursor = cursorFrom(cached)
   let notifications = 0
-  f.client.onSessionChange(() => { cached = undefined; notifications++ })
+  f.client.onSessionChange(() => {
+    cached = undefined
+    notifications++
+  })
   const origin = f.client.topicPosts(topic.topicId, { cursor })
   const peer = f.client.topicPosts(topic.topicId)
   const r7Peer = f.r7.list()
@@ -357,7 +398,9 @@ test('B6 坏挑战闭锁旧代，但原 B2 任务没有授权归因', async () =
 test('帖子端口的裸 401 是协议失败，匿名搜索的解码仍独立', async () => {
   const f = fixture()
   let notifications = 0
-  f.client.onSessionChange(() => { notifications++ })
+  f.client.onSessionChange(() => {
+    notifications++
+  })
   const origin = f.client.topicPosts(topic.topicId)
   const peer = f.client.topicPosts(topic.topicId)
   const search = f.client.searchTopics()
@@ -379,12 +422,23 @@ test('同步换代后返回的原生任务也取消；取消失败只闭锁对�
   let cancelled = 0
   let scope: CommunitySession = member
   const f = fixture(member, { session: {
-    appBase, environment, current: () => scope,
-    onChange(notify) { listener = notify; return () => {} },
+    appBase,
+    environment,
+    current: () => scope,
+    onChange(notify) {
+      listener = notify
+      return () => {}
+    },
     requestOnce() {
       scope = { kind: 'guest', generation: 2 }
       listener()
-      return { result: Promise.resolve({ status: 200, headers, body: zero }), cancel() { cancelled++; throw new Error('无法取消') } }
+      return {
+        result: Promise.resolve({ status: 200, headers, body: zero }),
+        cancel() {
+          cancelled++
+          throw new Error('无法取消')
+        },
+      }
     },
   } })
   assert.deepEqual(await f.client.topicPosts(topic.topicId).result, failure('SESSION_CHANGED'))
@@ -412,7 +466,9 @@ test('B6 换号后晚到的旧 B2 401 不影响新账号、R7 在途请求或新
   const cursor = cursorFrom(await first.result)
   const r7Peer = f.r7.list()
   let notifications = 0
-  f.client.onSessionChange(() => { notifications++ })
+  f.client.onSessionChange(() => {
+    notifications++
+  })
   f.calls[1].reply(error('unauthorized'), 401, challenge)
   f.calls[4].reply({ items: [core], nextCursor: null, asOfMs: 50 })
   assert.deepEqual(await r7Peer.result, { ok: true, value: { items: [core], nextCursor: null, asOfMs: 50 } })

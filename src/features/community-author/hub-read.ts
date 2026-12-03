@@ -1,7 +1,7 @@
-import type { AuthorDraftPost, AuthorPostDetail, AuthorPostSummary } from './contracts.ts'
 import type { CommunityCursor, HubCommunityClient } from '../community/hub-r7-client.ts'
 import type { AuthorDetail, AuthorSummary } from '../community/hub-r7-contract.ts'
 import type { CommunityFailure } from '../community/hub-r7-response.ts'
+import type { AuthorDraftPost, AuthorPostDetail, AuthorPostSummary } from './contracts.ts'
 import { toReadError } from '../community/hub-read.ts'
 import { CommunityReadError } from '../community/index.ts'
 

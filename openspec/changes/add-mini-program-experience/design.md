@@ -43,24 +43,23 @@
 
 **挑战与客户端／OAS**：A 或 AG 401 仅 WWW-Authenticate: Bearer（AG 的缺/坏游客证据不触发自动登录或自动补签，须在原确认页处理）；任选 A/G 若已清楚选择 A 则保留原 Bearer challenge，已选 G 则仅 PrecisionGuest，缺头或无法选择时同时声明两个挑战（独立 header 值或等价列表）。登录专用路由收到 G 也是 401 Bearer。客户端依原请求模式区分 G 与 A/AG，游客失效只回到本机或重新获取游客凭证，不清账号会话、不触发现有登录拦截器；账号原登录/撤销流程照旧，失败不重放写。OAS 仅成绩标准路由新建 http scheme precisionGuest；A/G 用并列 Security Requirement（OR），AG 用原 bearer 与仅用于认领的 header apiKey 置于同一 requirement（AND）；匿名 security: []，未交付不发布。不得修改平台共用 auth、OAS Bearer 或其他路径。
 
-
 上报开关不是用户级接口：是否保存成绩由 Hub 部署配置决定（D-01），不按主体区分，也没有 `/me/results/reporting` 一类主体级开关路由，客户端不读写它。
 
-| Method / Path | operationId | 权限 | 请求 → 成功响应 |
-| --- | --- | --- | --- |
-| POST `/results/guest-credentials` | `issuePrecisionResultGuestCredential` | 匿名，无账号头 | 无正文 → 201 `{guestToken,expiresAtMs}`；只为本应用、不可预测、可撤销，无轮次和权限来自客户端 |
-| PUT `/results/{roundId}` | `savePrecisionResult` | G/A | `SaveBody={summary}`，轮次即幂等键；201 首写/200 同键同摘要，均 `Receipt` 含 `{resultId,revision,retainedUntilMs,comparisonKey}`；部署关闭远端保存时 200 `Receipt`，`result:{outcome:"disabled"}`，不落库 |
-| GET `/me/results` | `listOwnPrecisionResults` | G/A | `limit` 默认 20、1–50，`cursor` 可选 → 200 `{items:[PrivateResult],nextCursor,asOfMs}`，按 `completedAtMs DESC,resultId DESC`，每页重验本人、未到期 |
-| GET `/me/results/{resultId}` | `getOwnPrecisionResult` | G/A | 无 → 200 `PrivateResult` |
-| DELETE `/me/results/{resultId}` | `deleteOwnPrecisionResult` | G/A | `X-Expected-Revision` + 动作键 → 200 `Receipt`，同事务退出私读、榜单、对比；不承诺备份物理消除 |
-| POST `/me/results/{resultId}/claim-previews` | `previewPrecisionResultClaim` | AG | 无正文 → 201 `{claimToken,expiresAtMs,resultId,revision,summary,retainedUntilMs}`，仅已有未过期同应用游客成绩、当前会话；客户端确认 UI 展示当前账号目标与历史留存，不批量 |
-| PUT `/me/results/{resultId}/claim` | `claimPrecisionResult` | AG | `{claimToken}` + 动作键 → 200 `Receipt`；短票绑定应用、游客、原结果版、当前精确会话及该账号，取这些资格和领取期限最早；同票原动作才可查验/重放 |
-| GET `/me/results/{resultId}/publication-preview` | `previewPrecisionResultPublication` | A | 无 → 200 `{resultId,publicationRevision,state,publicItem,eligible,expiresAtMs}`；不可发布时 `publicItem:null`，仍可识别可撤回的已公开版；`leaderboard_enabled=false` 时 403 leaderboard_disabled；此接口不发布 |
-| PUT `/me/results/{resultId}/publication` | `publishPrecisionResult` | A | `{expectedPublicationRevision}` + 动作键 → 200 `Receipt`，含 `{resultId,publicationRevision,state,expiresAtMs}`；仅确认预览中的同一版及固定公开范围；`leaderboard_enabled=false` 时 403 leaderboard_disabled |
-| DELETE `/me/results/{resultId}/publication` | `withdrawPrecisionResultPublication` | A | `X-Expected-Publication-Revision` + 动作键 → 200 `Receipt`，含相同状态字段；已撤回/未公开按当前版幂等无副作用，不能撤掉未知新版；关榜后仍可撤回已公开的本人成绩 |
-| GET `/me/results/receipts/{action}/{key}` | `getPrecisionResultReceipt` | 原 G/A；claim 用原 AG | `action=save|delete|claim|publish|unpublish`，save 的 key 为 roundId，其他为原 `Idempotency-Key` → 200 `Receipt` 或 200 `{action,key,outcome:"unresolved"}`，后者不证明未提交；普通 404 不解释为确定失败 |
-| GET `/leaderboard` | `listPrecisionLeaderboard` | 匿名 | `leaderboard_enabled=false` 时 403 leaderboard_disabled；启用时 `limit`/`cursor` 如上 → 200 `{items:[PublicItem],nextCursor,asOfMs}`，`completedAtMs DESC,publishedAtMs DESC,publicationId DESC` |
-| POST `/leaderboard/comparisons` | `comparePrecisionLeaderboardSamples` | 匿名 | `comparison_enabled=false` 时 403 comparison_disabled；启用时 `{summary,comparisonKey?}` → 200 `{asOfMs,sampleCount,downloadPercentile,uploadPercentile}`；无写入、不缓存，使用 POST 避免读数或私有排除键进入 URL |
+| Method / Path                                    | operationId                           | 权限                  | 请求 → 成功响应                                                                                                                                                                                                   |
+| ------------------------------------------------ | ------------------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST `/results/guest-credentials`                | `issuePrecisionResultGuestCredential` | 匿名，无账号头        | 无正文 → 201 `{guestToken,expiresAtMs}`；只为本应用、不可预测、可撤销，无轮次和权限来自客户端                                                                                                                     |
+| PUT `/results/{roundId}`                         | `savePrecisionResult`                 | G/A                   | `SaveBody={summary}`，轮次即幂等键；201 首写/200 同键同摘要，均 `Receipt` 含 `{resultId,revision,retainedUntilMs,comparisonKey}`；部署关闭远端保存时 200 `Receipt`，`result:{outcome:"disabled"}`，不落库         |
+| GET `/me/results`                                | `listOwnPrecisionResults`             | G/A                   | `limit` 默认 20、1–50，`cursor` 可选 → 200 `{items:[PrivateResult],nextCursor,asOfMs}`，按 `completedAtMs DESC,resultId DESC`，每页重验本人、未到期                                                               |
+| GET `/me/results/{resultId}`                     | `getOwnPrecisionResult`               | G/A                   | 无 → 200 `PrivateResult`                                                                                                                                                                                          |
+| DELETE `/me/results/{resultId}`                  | `deleteOwnPrecisionResult`            | G/A                   | `X-Expected-Revision` + 动作键 → 200 `Receipt`，同事务退出私读、榜单、对比；不承诺备份物理消除                                                                                                                    |
+| POST `/me/results/{resultId}/claim-previews`     | `previewPrecisionResultClaim`         | AG                    | 无正文 → 201 `{claimToken,expiresAtMs,resultId,revision,summary,retainedUntilMs}`，仅已有未过期同应用游客成绩、当前会话；客户端确认 UI 展示当前账号目标与历史留存，不批量                                         |
+| PUT `/me/results/{resultId}/claim`               | `claimPrecisionResult`                | AG                    | `{claimToken}` + 动作键 → 200 `Receipt`；短票绑定应用、游客、原结果版、当前精确会话及该账号，取这些资格和领取期限最早；同票原动作才可查验/重放                                                                    |
+| GET `/me/results/{resultId}/publication-preview` | `previewPrecisionResultPublication`   | A                     | 无 → 200 `{resultId,publicationRevision,state,publicItem,eligible,expiresAtMs}`；不可发布时 `publicItem:null`，仍可识别可撤回的已公开版；`leaderboard_enabled=false` 时 403 leaderboard_disabled；此接口不发布    |
+| PUT `/me/results/{resultId}/publication`         | `publishPrecisionResult`              | A                     | `{expectedPublicationRevision}` + 动作键 → 200 `Receipt`，含 `{resultId,publicationRevision,state,expiresAtMs}`；仅确认预览中的同一版及固定公开范围；`leaderboard_enabled=false` 时 403 leaderboard_disabled      |
+| DELETE `/me/results/{resultId}/publication`      | `withdrawPrecisionResultPublication`  | A                     | `X-Expected-Publication-Revision` + 动作键 → 200 `Receipt`，含相同状态字段；已撤回/未公开按当前版幂等无副作用，不能撤掉未知新版；关榜后仍可撤回已公开的本人成绩                                                   |
+| GET `/me/results/receipts/{action}/{key}`        | `getPrecisionResultReceipt`           | 原 G/A；claim 用原 AG | `action=save\|delete\|claim\|publish\|unpublish`，save 的 key 为 roundId，其他为原 `Idempotency-Key` → 200 `Receipt` 或 200 `{action,key,outcome:"unresolved"}`，后者不证明未提交；普通 404 不解释为确定失败      |
+| GET `/leaderboard`                               | `listPrecisionLeaderboard`            | 匿名                  | `leaderboard_enabled=false` 时 403 leaderboard_disabled；启用时 `limit`/`cursor` 如上 → 200 `{items:[PublicItem],nextCursor,asOfMs}`，`completedAtMs DESC,publishedAtMs DESC,publicationId DESC`                  |
+| POST `/leaderboard/comparisons`                  | `comparePrecisionLeaderboardSamples`  | 匿名                  | `comparison_enabled=false` 时 403 comparison_disabled；启用时 `{summary,comparisonKey?}` → 200 `{asOfMs,sampleCount,downloadPercentile,uploadPercentile}`；无写入、不缓存，使用 POST 避免读数或私有排除键进入 URL |
 
 ## DTO 与资格
 

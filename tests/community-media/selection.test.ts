@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 项目使用 Node 自带运行器验证固定输入。
+
 import { test } from 'node:test'
 import { COMMUNITY_MAX_IMAGE_BYTES, COMMUNITY_MAX_IMAGES } from '../../src/features/community-media/index.ts'
 import { readable, setup } from './fixture.ts'

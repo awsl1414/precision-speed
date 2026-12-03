@@ -1,6 +1,6 @@
 import type { BoardRequest, BoardResponse, PublicBoardConfig } from '../../src/features/ranking/anonymous-board.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 与本目录共用 Node 的离线测试入口。
+
 import { test as it } from 'node:test'
 import { createAnonymousBoard } from '../../src/features/ranking/anonymous-board.ts'
 

@@ -44,7 +44,12 @@ function fixture(initial: CommunitySession = { kind: 'member', generation: 1, us
     appBase: base,
     environment: 'test',
     current: () => session,
-    onChange: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    onChange: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
     requestOnce: (reported, input, onTermination) => {
       assert.deepEqual(reported, session)
       const request = reported.kind === 'member'
@@ -66,12 +71,26 @@ function fixture(initial: CommunitySession = { kind: 'member', generation: 1, us
           }
           return reply
         }),
-        cancel: () => { cancelled = true; ++cancels },
+        cancel: () => {
+          cancelled = true
+          ++cancels
+        },
       }
     },
   }
   const options = { origin, app: 'precision-speed', environment: 'test', session: port, now: () => now }
-  return { client: createHubR7Community(options), options, requests, queue, change, setNow: (value: number) => { now = value }, cancels: () => cancels, invalidations: () => invalidations }
+  return {
+    client: createHubR7Community(options),
+    options,
+    requests,
+    queue,
+    change,
+    setNow: (value: number) => {
+      now = value
+    },
+    cancels: () => cancels,
+    invalidations: () => invalidations,
+  }
 }
 
 function success<T>(result: { ok: true, value: T } | { ok: false, error: { code: string } }): T {
@@ -84,7 +103,9 @@ function failed(result: { ok: boolean, error?: { code: string } }, code: string)
 }
 function deferred() {
   let respond!: (value: HubHttpResponse) => void
-  const promise = new Promise<HubHttpResponse>((resolve) => { respond = resolve })
+  const promise = new Promise<HubHttpResponse>((resolve) => {
+    respond = resolve
+  })
   return { promise, respond }
 }
 
@@ -137,7 +158,9 @@ test('空页仍翻页；游标绑定实例、读者、筛选、页长和根时�
   f.setNow(time)
   f.change('member', bob)
   failed(await client.list({ limit: 1, cursor }).result, 'CURSOR_INVALID')
-  for (const limit of [0, 51, 1.2, Number.NaN, '20', null]) { failed(await client.list({ limit: limit as number }).result, 'BAD_REQUEST') }
+  for (const limit of [0, 51, 1.2, Number.NaN, '20', null]) {
+    failed(await client.list({ limit: limit as number }).result, 'BAD_REQUEST')
+  }
   assert.equal(requests.length, 3)
 })
 
@@ -200,11 +223,17 @@ test('五项写操作只发送锁定形状；两种作者重提分别发保存�
 
 test('非法写形状、旧字段、坏话题项、伪造作者视图均零流量', () => {
   const { client, requests } = fixture()
-  for (const extra of [{ scoreReport: null }, { attachment: null }, { source: 'cloud' }, { topics: [{ topicId: 'a', name: 'b' }] }, { topics: [{ name: '' }] }, { imageIds: [''] }]) { failed(client.prepareFirstPost({ ...caption, ...extra }, action('new')), 'BAD_REQUEST') }
+  for (const extra of [{ scoreReport: null }, { attachment: null }, { source: 'cloud' }, { topics: [{ topicId: 'a', name: 'b' }] }, { topics: [{ name: '' }] }, { imageIds: [''] }]) {
+    failed(client.prepareFirstPost({ ...caption, ...extra }, action('new')), 'BAD_REQUEST')
+  }
   failed(client.prepareFirstPost({ ...caption, topics: Array.from({ length: 6 }, (_, index) => ({ name: `话题${index}a` })) }, action('many')), 'BAD_REQUEST')
   failed(client.prepareFirstPost({ ...caption, topics: [{ name: '甲a' }, { name: '甲a' }] }, action('dupe')), 'BAD_REQUEST')
-  for (const input of [{ retryUnchanged: true, expectedRevision: 1 }, { mode: 'retryUnchanged', expectedRevision: 1, body: '混用' }, { mode: 'revise', expectedRevision: 1 }, { mode: 'revise', expectedRevision: 1, body: '修订', draftId: 'd1' }]) { failed(client.prepareRevision('p1', input as never, action('new')), 'BAD_REQUEST') }
-  for (const key of ['', ' ', 'x\n', '中', 'x'.repeat(129)]) { failed(client.prepareFirstPost(caption, action(key)), 'BAD_REQUEST') }
+  for (const input of [{ retryUnchanged: true, expectedRevision: 1 }, { mode: 'retryUnchanged', expectedRevision: 1, body: '混用' }, { mode: 'revise', expectedRevision: 1 }, { mode: 'revise', expectedRevision: 1, body: '修订', draftId: 'd1' }]) {
+    failed(client.prepareRevision('p1', input as never, action('new')), 'BAD_REQUEST')
+  }
+  for (const key of ['', ' ', 'x\n', '中', 'x'.repeat(129)]) {
+    failed(client.prepareFirstPost(caption, action(key)), 'BAD_REQUEST')
+  }
   failed(client.prepareDeletePost('..', { expectedRevision: 1 }, action('delete')), 'BAD_REQUEST')
   failed(prepareAuthorRemoval(client, author, action('forged')), 'SESSION_CHANGED')
   assert.equal(requests.length, 0)
@@ -247,7 +276,9 @@ test('超时后仍是原确认：空草稿无归因、不能换新键或主体�
   const input = { ...caption, body: String(caption.body) }
   const meta = action('one')
   const first = success(client.prepareFirstPost(input, meta))
-  input.body = 'changed'; meta.key = 'changed'; meta.startedAtMs += 1
+  input.body = 'changed'
+  meta.key = 'changed'
+  meta.startedAtMs += 1
   queue.push(new Error('lost reply'))
   assert.equal((await client.confirm(first).result).attribution, 'unknown')
   failed(client.prepareFirstPost(caption, action('other')), 'CONFLICT')

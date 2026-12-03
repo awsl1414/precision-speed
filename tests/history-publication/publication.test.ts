@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 与历史和排行契约使用同一 Node 运行器。 */
 import type { ClaimReview, DeleteReview, PublishReview, WithdrawReview } from '../../src/features/history/publication.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'

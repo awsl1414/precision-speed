@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用仓库现有 Node 测试运行器。 */
 import type { RoundCandidate } from '../../src/features/speed-test/candidate-round-contract.ts'
 import type { MeasurementRequestOptions } from '../../src/platform/wechat/measurement-adapter.ts'
 import assert from 'node:assert/strict'

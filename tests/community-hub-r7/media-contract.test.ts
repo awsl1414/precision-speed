@@ -1,6 +1,6 @@
 import type { HubHttpRequest } from '../../src/platform/hub/transport.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 项目使用 Node 自带运行器验证固定合同形状。
+
 import { test } from 'node:test'
 import { communityMediaRoutes, readCancelledImages, readImageGrant, readImageSlots } from '../../src/features/community-media/hub-media-contract.ts'
 import { communityMediaAccess, communityMediaRequiresAction } from '../../src/features/community-media/hub-media.ts'

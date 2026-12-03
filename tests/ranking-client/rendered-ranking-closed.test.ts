@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器。 */
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -102,10 +101,15 @@ function host(directory: string) {
       const holder = instance.__wevu?.setupState?.[name]
       return holder && typeof holder === 'object' && 'value' in holder ? holder.value : holder
     }
-    return { data: instance.data, state, wxml, close: () => {
-      component.onUnload?.call(instance)
-      component.lifetimes.detached?.call(instance)
-    } }
+    return {
+      data: instance.data,
+      state,
+      wxml,
+      close: () => {
+        component.onUnload?.call(instance)
+        component.lifetimes.detached?.call(instance)
+      },
+    }
   }
   load(join(directory, 'app.js'))
   return { mount, forbiddenCalls, calls }

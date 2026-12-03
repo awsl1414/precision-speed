@@ -1,6 +1,6 @@
 import type { DraftTopics } from '../../src/features/community-hashtags/index.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 与仓库的纯规则测试共用 Node 原生运行器。
+
 import { test } from 'node:test'
 import {
   addDraftTopic,

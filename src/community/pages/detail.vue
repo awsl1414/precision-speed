@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { ReportTarget } from '../../features/moderation/contracts.ts'
 import type { PostDetail, ReplyItem } from '../../features/community/index'
 import type { CommunityPageState } from '../../features/community/pager'
 import type { IdentityPrompt } from '../../features/identity/index'
+import type { ReportTarget } from '../../features/moderation/contracts.ts'
 import { computed, onHide, onLoad, onResize, onShow, onUnload, ref, watch } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'

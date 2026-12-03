@@ -64,7 +64,14 @@ function deferred<T>() {
   let resolve!: (value: T) => void
   let cancels = 0
   const result = new Promise<T>(done => resolve = done)
-  return { result, resolve, cancel: () => { cancels++ }, cancels: () => cancels }
+  return {
+    result,
+    resolve,
+    cancel: () => {
+      cancels++
+    },
+    cancels: () => cancels,
+  }
 }
 
 function fakeClock() {
@@ -74,7 +81,9 @@ function fakeClock() {
     now: () => now,
     schedule(delay: number, fn: () => void) {
       timers.set(fn, now + delay)
-      return () => { timers.delete(fn) }
+      return () => {
+        timers.delete(fn)
+      }
     },
     move(ms: number, fireTimers = true) {
       now += ms
@@ -111,10 +120,13 @@ test('N01/N02: confirmed fields and additions; reject an entire structurally inv
     { ...response, candidates: [station, { ping_url: 'https://node-a.example.invalid' }] },
     { ...response, candidates: [station, { ...station, socketUrl: 'wss://node-b.example.invalid/ws' }] },
     { ...response, candidates: [station, { ...station, id: 'different', adapterId: 'unknown' }] },
-    { ...response, candidates: [
-      { ...station, socketUrl: 'wss://NODE-A.example.invalid' },
-      { ...station, id: 'b', socketUrl: 'wss://node-a.example.invalid:443/other' },
-    ] },
+    {
+      ...response,
+      candidates: [
+        { ...station, socketUrl: 'wss://NODE-A.example.invalid' },
+        { ...station, id: 'b', socketUrl: 'wss://node-a.example.invalid:443/other' },
+      ],
+    },
     withStation({ operator: undefined }),
     withStation({ label: 'line\nbreak' }),
     withStation({ expiresAtMs: response.expiresAtMs - 1 }),
@@ -180,18 +192,23 @@ test('N03: declared endpoints retain port form; HTTPS and WSS use distinct domai
 test('N02: once per active read, Retry-After fences user attempts, no automatic retry or fallback', skipNeedsFixture, async () => {
   const clock = fakeClock()
   let calls = 0
-  const read = createCandidateSourceV1({ clock, appKey: 'ps-a', isSupportedAdapter: () => false, request(input) {
-    calls++
-    assert.deepEqual(input, {
-      path: '/api/v1/apps/ps-a/precision-speed/speed-tests/candidates?use_ip_hint=false',
-      method: 'GET',
-      maxResponseBytes: 32768,
-      deadlineMs: 30100,
-    })
-    return operation(calls === 1
-      ? { status: 429, headers: { 'Retry-After': '2' }, body: body({ code: 'too_many_requests', message: '限流', details: null }) }
-      : { status: 200, headers: {}, body: body(response) })
-  } })
+  const read = createCandidateSourceV1({
+    clock,
+    appKey: 'ps-a',
+    isSupportedAdapter: () => false,
+    request(input) {
+      calls++
+      assert.deepEqual(input, {
+        path: '/api/v1/apps/ps-a/precision-speed/speed-tests/candidates?use_ip_hint=false',
+        method: 'GET',
+        maxResponseBytes: 32768,
+        deadlineMs: 30100,
+      })
+      return operation(calls === 1
+        ? { status: 429, headers: { 'Retry-After': '2' }, body: body({ code: 'too_many_requests', message: '限流', details: null }) }
+        : { status: 200, headers: {}, body: body(response) })
+    },
+  })
   const first = read(readRound)
   assert.equal((await read(readRound).result).kind, 'busy')
   assert.deepEqual(await first.result, { kind: 'rate-limited', retryAtMs: 2100 })
@@ -221,7 +238,9 @@ test('N02/N04: filter unknown adapters only after whole-batch validation and kee
     }
     else {
       assert.equal(outcome.kind, 'ready')
-      if (outcome.kind !== 'ready') { throw new Error('missing batch') }
+      if (outcome.kind !== 'ready') {
+        throw new Error('missing batch')
+      }
       assert.deepEqual(outcome.batch.candidates.map(candidate => candidate.id), [station.id, 'last'])
       assert.equal(outcome.batch.deadlineMs, 30_100)
       assert.equal(selectionDeadlineMs(outcome.batch, outcome.batch.candidates[0], 100, true), 1300)
@@ -233,7 +252,7 @@ test('N04: request consumes snapshot TTL and selection takes the lowest deadline
   for (const elapsed of [699, 700]) {
     const clock = fakeClock()
     clock.move(200)
-    const pending = deferred<{ status: number, headers: {}, body: ArrayBuffer }>()
+    const pending = deferred<{ status: number, headers: Record<string, string>, body: ArrayBuffer }>()
     const read = createCandidateSourceV1({ clock, appKey: 'ps-a', isSupportedAdapter: () => true, request: () => pending })
     const result = read(readRound).result
     clock.move(elapsed)
@@ -244,7 +263,9 @@ test('N04: request consumes snapshot TTL and selection takes the lowest deadline
     }
     else {
       assert.equal(outcome.kind, 'ready')
-      if (outcome.kind !== 'ready') { throw new Error('missing batch') }
+      if (outcome.kind !== 'ready') {
+        throw new Error('missing batch')
+      }
       const { batch } = outcome
       assert.equal(batch.deadlineMs, 1000)
       assert.equal(selectionDeadlineMs(batch, batch.candidates[0], 999, true), 1000)
@@ -255,13 +276,15 @@ test('N04: request consumes snapshot TTL and selection takes the lowest deadline
 test('N04/N05: candidate request cancellation and whole-round expiration discard late responses', skipNeedsFixture, async () => {
   for (const cancel of [true, false]) {
     const clock = fakeClock()
-    const pending = deferred<{ status: number, headers: {}, body: ArrayBuffer }>()
+    const pending = deferred<{ status: number, headers: Record<string, string>, body: ArrayBuffer }>()
     const read = createCandidateSourceV1({ clock, appKey: 'ps-a', isSupportedAdapter: () => true, request: () => pending })
     const attempt = read(readRound)
     if (cancel) {
       attempt.cancel()
     }
-    else { clock.move(30_000) }
+    else {
+      clock.move(30_000)
+    }
     assert.equal((await attempt.result).kind, cancel ? 'cancelled' : 'timeout')
     assert.equal(pending.cancels(), 1)
     pending.resolve({ status: 429, headers: { 'Retry-After': '10' }, body: body(null) })
@@ -300,18 +323,24 @@ function measurement(options: {
                 calls.push('download')
                 // 只留预算参数：阶段上下文另带供仪表盘展示的可选回调，不参与本用例的断言。
                 limits.push({ deadlineMs: limit.deadlineMs, maxBytes: limit.maxBytes })
-                if (options.waitForDownload) { return options.waitForDownload }
+                if (options.waitForDownload) {
+                  return options.waitForDownload
+                }
                 clock.move(1024)
                 return operation(options.download ?? downloadFact)
               },
               upload(limit) {
                 calls.push('upload')
                 limits.push({ deadlineMs: limit.deadlineMs, maxBytes: limit.maxBytes })
-                if (options.waitForUpload) { return options.waitForUpload }
+                if (options.waitForUpload) {
+                  return options.waitForUpload
+                }
                 clock.move(512)
                 return operation(options.upload ?? uploadFact)
               },
-              close: () => { calls.push('close') },
+              close: () => {
+                calls.push('close')
+              },
             }
           },
         }
@@ -404,7 +433,9 @@ test('N05: a capped upload at its own deadline is partial; cancellation hides ev
       job.cancel()
     }
     // 适配器在 1637 到点结算；这一层兜底定时器比它晚 250 ms 才触发。
-    else { clock.move(513 + 250) }
+    else {
+      clock.move(513 + 250)
+    }
     assert.equal((await job.result).kind, cancel ? 'cancelled' : 'partial')
     pending.resolve(uploadFact)
     assert.deepEqual(calls, ['open', 'download', 'upload', 'close'])
@@ -425,7 +456,9 @@ test('N04/N05: expired before opening, cancel, and a silent host all stay withou
       job.cancel()
     }
     // 宿主一直不回：适配器在 1200 到点结算，兜底定时器在 1450 触发。
-    else { clock.move(1350, true) }
+    else {
+      clock.move(1350, true)
+    }
     pending.resolve(downloadFact)
     assert.equal((await job.result).kind, mode === 'cancel' ? 'cancelled' : 'timeout')
     assert.deepEqual(calls, ['open', 'download', 'close'])

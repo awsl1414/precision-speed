@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 与本目录共用 Node 的离线测试入口。 */
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'

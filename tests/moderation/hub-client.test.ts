@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器，无需额外依赖。 */
 import type { HubCommunityPort, HubSessionSnapshot } from '../../src/platform/hub/community-port.ts'
 import type { HubHttpRequest, HubHttpResponse } from '../../src/platform/hub/transport.ts'
 import assert from 'node:assert/strict'

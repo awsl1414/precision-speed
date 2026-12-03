@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器。 */
 import type { V1State } from '../../src/features/speed-test/home/v1-round.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'

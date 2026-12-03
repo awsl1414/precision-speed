@@ -1,6 +1,6 @@
 import type { CommunityImageReadPort, ImageSource, ImageTile } from '../../src/features/community-media/read.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 项目使用 Node 自带运行器验证固定输入。
+
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createCommunityImageGroup } from '../../src/features/community-media/read.ts'

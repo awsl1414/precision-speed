@@ -38,18 +38,26 @@ const dependencyFailure = ['408/request_timeout', '500/internal_error', '502/bad
 
 export function decode<T>(response: HubHttpResponse, allowed: readonly number[], guard: (value: unknown) => value is T, submission: boolean): CommunityResult<{ status: number, data: T }> {
   const { status, body } = response
-  if (status === 401) { return sessionTermination(isUnauthorized(response) ? 'unauthorized' : 'invalid-401') }
-  if (!hasJsonResponseMetadata(response)) { return fail('PROTOCOL') }
+  if (status === 401) {
+    return sessionTermination(isUnauthorized(response) ? 'unauthorized' : 'invalid-401')
+  }
+  if (!hasJsonResponseMetadata(response)) {
+    return fail('PROTOCOL')
+  }
   if (allowed.includes(status)) {
     return guard(body) ? ok({ status, data: body }) : fail('PROTOCOL')
   }
-  if (!errorBody(body)) { return fail('PROTOCOL') }
+  if (!errorBody(body)) {
+    return fail('PROTOCOL')
+  }
 
   const { details } = body
   const pair = `${status}/${body.code}`
   if (pair === '429/too_many_requests' && details === null) {
     const seconds = responseHeader(response, 'retry-after')
-    if (seconds && /^\d+$/.test(seconds) && positive(Number(seconds))) { return fail('RATE_LIMITED', { status, retryAfterSeconds: Number(seconds) }) }
+    if (seconds && /^\d+$/.test(seconds) && positive(Number(seconds))) {
+      return fail('RATE_LIMITED', { status, retryAfterSeconds: Number(seconds) })
+    }
   }
   const safeIssues = issueDetails(details) ? details.issues : undefined
   // Hub 尚未交付的随帖能力（现为测速记录）固定回 422 not_implemented 并附 issues。配图已受理。
@@ -58,17 +66,37 @@ export function decode<T>(response: HubHttpResponse, allowed: readonly number[],
   if (pair === '422/not_implemented' && (details === null || safeIssues)) {
     return fail('NOT_IMPLEMENTED', { status, ...(safeIssues && { issues: safeIssues }) })
   }
-  if (badInput.includes(pair) && (details === null || safeIssues)) { return fail('BAD_REQUEST', { status, ...(safeIssues && { issues: safeIssues }) }) }
-  if (pair === '422/content_rejected' && safeIssues?.length && safeIssues.every(issue => issue.reason === 'rejected')) { return fail('CONTENT_REJECTED', { status, issues: safeIssues }) }
-  if (pair === '503/service_unavailable' && markedReview(details) && details.issues.length && details.issues.every(issue => issue.reason === 'unavailable')) { return fail('REVIEW_UNAVAILABLE', { status, issues: details.issues }) }
-  if (pair === '409/conflict' && submission && conflictDetails(details)) { return fail('CONFLICT', { status, receiptConflict: details.kind }) }
+  if (badInput.includes(pair) && (details === null || safeIssues)) {
+    return fail('BAD_REQUEST', { status, ...(safeIssues && { issues: safeIssues }) })
+  }
+  if (pair === '422/content_rejected' && safeIssues?.length && safeIssues.every(issue => issue.reason === 'rejected')) {
+    return fail('CONTENT_REJECTED', { status, issues: safeIssues })
+  }
+  if (pair === '503/service_unavailable' && markedReview(details) && details.issues.length && details.issues.every(issue => issue.reason === 'unavailable')) {
+    return fail('REVIEW_UNAVAILABLE', { status, issues: details.issues })
+  }
+  if (pair === '409/conflict' && submission && conflictDetails(details)) {
+    return fail('CONFLICT', { status, receiptConflict: details.kind })
+  }
   if (details === null) {
-    if (dependencyFailure.includes(pair)) { return fail('UNAVAILABLE', { status }) }
-    if (pair === '409/conflict') { return fail('CONFLICT', { status }) }
-    if (pair === '409/request_expired') { return fail('REQUEST_EXPIRED', { status }) }
-    if (pair === '404/not_found') { return fail('NOT_FOUND', { status }) }
-    if (pair === '403/forbidden') { return fail('FORBIDDEN', { status }) }
-    if (pair === '422/cursor_invalid') { return fail('CURSOR_INVALID', { status }) }
+    if (dependencyFailure.includes(pair)) {
+      return fail('UNAVAILABLE', { status })
+    }
+    if (pair === '409/conflict') {
+      return fail('CONFLICT', { status })
+    }
+    if (pair === '409/request_expired') {
+      return fail('REQUEST_EXPIRED', { status })
+    }
+    if (pair === '404/not_found') {
+      return fail('NOT_FOUND', { status })
+    }
+    if (pair === '403/forbidden') {
+      return fail('FORBIDDEN', { status })
+    }
+    if (pair === '422/cursor_invalid') {
+      return fail('CURSOR_INVALID', { status })
+    }
   }
   return fail('PROTOCOL')
 }

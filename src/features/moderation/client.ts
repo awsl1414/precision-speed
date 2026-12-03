@@ -1,7 +1,7 @@
 import type { CursorPage } from '../../platform/hub/dto.ts'
 import type { HubFailure } from '../../platform/hub/failure.ts'
-import { CommunityReadError } from '../community/index.ts'
 import type { ModerationDataByOperation, ModerationInputByOperation, ReportDetail, ReportItem } from './contracts.ts'
+import { CommunityReadError } from '../community/index.ts'
 
 export class ModerationError extends CommunityReadError {
   readonly retryable: boolean

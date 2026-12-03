@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器，无需额外依赖。 */
 import type { TestOptions } from 'node:test'
 import type { MeasurementGeneration, QualifiedCompletion, ReportingAuthorization, ReportingPorts, SaveBody, SaveOperation, ScopedResponse } from '../../src/features/result-reporting/contracts.ts'
 import type { CandidateDtoV1 } from '../../src/platform/speed-test/candidate-dto-v1.ts'
@@ -91,12 +90,18 @@ function harness(options: Partial<ReportingPorts> = {}) {
   const reads: SaveOperation[] = []
   let readBody: unknown = { action: 'save', key: roundId, outcome: 'unresolved' }
   let readStatus = 200
-  const receipt = { action: 'save', key: roundId, outcome: 'applied', appliedAtMs: save.summary.completedAtMs, result: {
-    resultId,
-    resultRevision: 'fixture-result-1',
-    retainedUntilMs: save.summary.completedAtMs + fixturePolicy.retentionMs,
-    comparisonKey: 'fixture-comparison-key',
-  } }
+  const receipt = {
+    action: 'save',
+    key: roundId,
+    outcome: 'applied',
+    appliedAtMs: save.summary.completedAtMs,
+    result: {
+      resultId,
+      resultRevision: 'fixture-result-1',
+      retainedUntilMs: save.summary.completedAtMs + fixturePolicy.retentionMs,
+      comparisonKey: 'fixture-comparison-key',
+    },
+  }
   const fact = (generation: MeasurementGeneration) => ({
     kind: 'qualified' as const,
     generation,
@@ -133,10 +138,21 @@ function harness(options: Partial<ReportingPorts> = {}) {
     },
     ...options,
   })
-  return { ...reporter, original, fact, receipt, response, writes, reads, setAuthorization: (next?: ReportingAuthorization) => auth = next, setNow: (next: number) => now = next, receiptRead: (status: number, body?: unknown) => {
-    readStatus = status
-    readBody = body
-  } }
+  return {
+    ...reporter,
+    original,
+    fact,
+    receipt,
+    response,
+    writes,
+    reads,
+    setAuthorization: (next?: ReportingAuthorization) => auth = next,
+    setNow: (next: number) => now = next,
+    receiptRead: (status: number, body?: unknown) => {
+      readStatus = status
+      readBody = body
+    },
+  }
 }
 
 it('N05: only the measurement core’s same-station complete outcome can produce a save', skipNeedsFixture, async () => {
@@ -164,22 +180,28 @@ it('N05: only the measurement core’s same-station complete outcome can produce
           candidateId: station.id,
           clock: { now: () => elapsed, schedule: () => () => {} },
           profile: 'wifi',
-          adapterFor: () => ({ authorize: () => endpointFingerprint, open: () => ({
-            close() {},
-            download() {
-              elapsed += 1100
-              return operation(d)
-            },
-            upload() {
-              elapsed += 900
-              return operation(u)
-            },
-          }) }),
+          adapterFor: () => ({
+            authorize: () => endpointFingerprint,
+            open: () => ({
+              close() {},
+              download() {
+                elapsed += 1100
+                return operation(d)
+              },
+              upload() {
+                elapsed += 900
+                return operation(u)
+              },
+            }),
+          }),
         })
-        return { cancel: job.cancel, result: job.result.then((outcome) => {
-          h.setNow(initialMs + elapsed)
-          return outcome.kind === 'complete' ? { ...h.fact(generation), download: outcome.download, upload: outcome.upload } : { kind: 'not-qualified' }
-        }) }
+        return {
+          cancel: job.cancel,
+          result: job.result.then((outcome) => {
+            h.setNow(initialMs + elapsed)
+            return outcome.kind === 'complete' ? { ...h.fact(generation), download: outcome.download, upload: outcome.upload } : { kind: 'not-qualified' }
+          }),
+        }
       } })
       const round = h.startRound()
       const local = await round.localResult
@@ -407,14 +429,18 @@ it('S02: wrong scope, wrong key, redacted, expired and malformed applied receipt
     const h = harness()
     const round = h.startRound()
     await round.localResult
-    h.response.resolve({ scope: { ...h.original.scope, ...(bad === 'scope' ? { appId: fixture.apps.b.id } : {}) }, status: 201, body: {
-      ...h.receipt,
-      ...(bad === 'key' ? { key: resultId } : {}),
-      ...(bad === 'action' ? { action: 'claim' } : {}),
-      result: bad === 'redacted'
-        ? null
-        : { ...h.receipt.result, ...(bad === 'expired' ? { retainedUntilMs: save.summary.completedAtMs } : {}), ...(bad === 'version' ? { resultRevision: 1 } : {}), ...(bad === 'comparison' ? { comparisonKey: '' } : {}) },
-    } })
+    h.response.resolve({
+      scope: { ...h.original.scope, ...(bad === 'scope' ? { appId: fixture.apps.b.id } : {}) },
+      status: 201,
+      body: {
+        ...h.receipt,
+        ...(bad === 'key' ? { key: resultId } : {}),
+        ...(bad === 'action' ? { action: 'claim' } : {}),
+        result: bad === 'redacted'
+          ? null
+          : { ...h.receipt.result, ...(bad === 'expired' ? { retainedUntilMs: save.summary.completedAtMs } : {}), ...(bad === 'version' ? { resultRevision: 1 } : {}), ...(bad === 'comparison' ? { comparisonKey: '' } : {}) },
+      },
+    })
     await round.dispatch()
     assert.equal(round.status().kind, 'pending', bad)
   }

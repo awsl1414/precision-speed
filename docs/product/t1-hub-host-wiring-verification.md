@@ -4,15 +4,15 @@
 
 ## 装配入口
 
-| 组成 | 位置 | 行为 |
-| --- | --- | --- |
-| 原生交换 | `src/platform/wechat/hub-exchange.ts` | 统一 `wx.request`：精确目标、`enableCache/enableProfile: false`、无凭据、限体、有界取消、剥离 URL 自带的 `_wx_redirect`；严格 UTF-8 与拒绝重复键的 JSON 解码。开发者工具在 `redirect: 'manual'` 时于发送时追加 `_wx_redirect=manual`，Hub 按设计拒绝未声明的查询键，发送前剥离挡不住，因此 T31 起按 D-09 在 DevTools 宿主下不发送该选项，真机仍禁跳转。 |
-| 会话宿主 | `src/platform/wechat/hub-trusted.ts` | 把内核 `HubHttpRequest` 解码后交给 `HubSessionHost`；`wx.login` 取码（`timeout` 有界、无法中止时只放弃等待）；`wx.getRandomValues` 供安全随机动作键。 |
-| 成绩出口 | `src/platform/hub/results-port.ts` | 独立路径绑定：只接受 `/precision-speed/me/results` 合同路由、`limit/cursor` 查询、`Issue` 头与写动作键；非成员一律拒绝。 |
-| 排行端口 | `src/platform/wechat/hub-trusted.ts` | 匿名榜单 GET 与比较 POST，复用同一精确目标与取消语义；`readEvidence` 返回 `undefined`，不伪造比较资格。 |
-| 门控 | `src/platform/wechat/hub-env.ts` | `VITE_PRECISION_SPEED_HUB_TRUSTED === '1'` 的判定只在这里读一次，受信装配与测速运行时共用同一个值。 |
-| 装配 | `src/platform/wechat/hub-trusted.ts` | 门控关闭（未配置）返回 `undefined`，调用方保持闭锁；门控打开即声明「这是正确配置的构建」，origin/app/部署/应用 UUID/偏差任何一项不合格都在模块导入期抛错，不再退化成与「未配置」相同的 `undefined`。 |
-| 页面 | `src/app.vue`、`src/pages/ranking/index.vue` | 应用启动绑定历史与话题单例；排行页把端口传给 `composeAnonymousRankingPage`。 |
+| 组成     | 位置                                         | 行为                                                                                                                                                                                                                                                                                                                                                    |
+| -------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 原生交换 | `src/platform/wechat/hub-exchange.ts`        | 统一 `wx.request`：精确目标、`enableCache/enableProfile: false`、无凭据、限体、有界取消、剥离 URL 自带的 `_wx_redirect`；严格 UTF-8 与拒绝重复键的 JSON 解码。开发者工具在 `redirect: 'manual'` 时于发送时追加 `_wx_redirect=manual`，Hub 按设计拒绝未声明的查询键，发送前剥离挡不住，因此 T31 起按 D-09 在 DevTools 宿主下不发送该选项，真机仍禁跳转。 |
+| 会话宿主 | `src/platform/wechat/hub-trusted.ts`         | 把内核 `HubHttpRequest` 解码后交给 `HubSessionHost`；`wx.login` 取码（`timeout` 有界、无法中止时只放弃等待）；`wx.getRandomValues` 供安全随机动作键。                                                                                                                                                                                                   |
+| 成绩出口 | `src/platform/hub/results-port.ts`           | 独立路径绑定：只接受 `/precision-speed/me/results` 合同路由、`limit/cursor` 查询、`Issue` 头与写动作键；非成员一律拒绝。                                                                                                                                                                                                                                |
+| 排行端口 | `src/platform/wechat/hub-trusted.ts`         | 匿名榜单 GET 与比较 POST，复用同一精确目标与取消语义；`readEvidence` 返回 `undefined`，不伪造比较资格。                                                                                                                                                                                                                                                 |
+| 门控     | `src/platform/wechat/hub-env.ts`             | `VITE_PRECISION_SPEED_HUB_TRUSTED === '1'` 的判定只在这里读一次，受信装配与测速运行时共用同一个值。                                                                                                                                                                                                                                                     |
+| 装配     | `src/platform/wechat/hub-trusted.ts`         | 门控关闭（未配置）返回 `undefined`，调用方保持闭锁；门控打开即声明「这是正确配置的构建」，origin/app/部署/应用 UUID/偏差任何一项不合格都在模块导入期抛错，不再退化成与「未配置」相同的 `undefined`。                                                                                                                                                    |
+| 页面     | `src/app.vue`、`src/pages/ranking/index.vue` | 应用启动绑定历史与话题单例；排行页把端口传给 `composeAnonymousRankingPage`。                                                                                                                                                                                                                                                                            |
 
 新增环境键（公开形状见 `.env.example`）：`VITE_PRECISION_SPEED_HUB_TRUSTED`、`_ORIGIN`、`_APP`、`_ENVIRONMENT`、`_APP_ID`、`_CLOCK_SKEW_MS`。`TRUSTED` 缺省或不是 `1` 即闭锁；`TRUSTED=1` 时其余键不合格会让构建立即失败。
 

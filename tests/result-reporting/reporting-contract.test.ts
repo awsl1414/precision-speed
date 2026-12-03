@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器，无需额外依赖。 */
 import type { MeasurementRun, QualifiedCompletion, ReportingAuthorization, ReportingPorts, SaveBody, SaveOperation, ScopedResponse, Summary } from '../../src/features/result-reporting/contracts.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { ContractIssue } from '../../platform/hub/contract.ts'
 import type { AuthorPostDetail, AuthorPostSummary } from '../../features/community-author/contracts.ts'
 import type { CommunityPageState } from '../../features/community/pager'
+import type { ContractIssue } from '../../platform/hub/contract.ts'
 import { computed, onHide, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
 import AuthorDeleteAction from '../../features/community-author/AuthorDeleteAction.vue'

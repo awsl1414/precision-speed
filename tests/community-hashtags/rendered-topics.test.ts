@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器。 */
 import type { TestContext } from 'node:test'
 import type { HubHttpRequest, HubHttpResponse } from '../../src/platform/hub/transport.ts'
 import assert from 'node:assert/strict'
@@ -131,17 +130,23 @@ function host(directory: string) {
       component.onShow.call(instance)
     }
     const wxml = read(`${path}.wxml`)
-    return { data: instance.data, emitted, wxml, tap(label: string, type = 'tap', detail = {}) {
-      const tag = wxml.match(new RegExp(`<[^>]+data-wi-${type}="[^"]+"[^>]*>[^<]*${label}`))?.[0]
-        ?? wxml.split('><').find(tag => tag.includes(label) && tag.includes(`data-wi-${type}=`))
-      const wi = tag?.match(new RegExp(`data-wi-${type}="([^"]+)"`))?.[1]
-      assert.ok(wi, `${path}: ${label}`)
-      const wd = tag?.includes(`data-wd-${type}="1"`) ? 1 : undefined
-      instance.__weapp_vite_inline({ type, detail, currentTarget: { dataset: { wi, wd } } })
-    }, close: () => {
-      component.onUnload?.call(instance)
-      component.lifetimes.detached?.call(instance)
-    } }
+    return {
+      data: instance.data,
+      emitted,
+      wxml,
+      tap(label: string, type = 'tap', detail = {}) {
+        const tag = wxml.match(new RegExp(`<[^>]+data-wi-${type}="[^"]+"[^>]*>[^<]*${label}`))?.[0]
+          ?? wxml.split('><').find(tag => tag.includes(label) && tag.includes(`data-wi-${type}=`))
+        const wi = tag?.match(new RegExp(`data-wi-${type}="([^"]+)"`))?.[1]
+        assert.ok(wi, `${path}: ${label}`)
+        const wd = tag?.includes(`data-wd-${type}="1"`) ? 1 : undefined
+        instance.__weapp_vite_inline({ type, detail, currentTarget: { dataset: { wi, wd } } })
+      },
+      close: () => {
+        component.onUnload?.call(instance)
+        component.lifetimes.detached?.call(instance)
+      },
+    }
   }
   load(join(directory, 'app.js'))
   return { calls, mount, navigation, toast, cancellations, controls, forbiddenCalls, currentReads: () => currentReads }

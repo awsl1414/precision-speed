@@ -3,7 +3,7 @@ import type { ScoreAttachmentView } from './score-attachment'
 import SpeedMetrics from '../../components/SpeedMetrics.vue'
 import { scoreAttachmentReadingsNote } from '../community/score-attachment'
 
-const props = defineProps<{
+defineProps<{
   record: ScoreAttachmentView
   preview?: boolean
   /** 附件当前不可随帖发布时的说明；草稿摘要与发布确认用它提醒，而不是只等提交被拒。 */

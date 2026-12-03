@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { ReportTarget } from './contracts.ts'
 import type { IdentityPrompt } from '../identity/contracts.ts'
+import type { ReportTarget } from './contracts.ts'
 import type { ReportPromptState } from './report-prompt.ts'
 import { computed, onUnmounted, ref, watch } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'

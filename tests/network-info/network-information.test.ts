@@ -1,7 +1,7 @@
 import type { NetworkDetails, NetworkSummary, PublicIpSource, SignalStrength } from '../../src/features/network-info/index.ts'
 import type { ConnectionType } from '../../src/features/speed-test/index.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 用项目指定的 Node 版本运行测试，避免增加测试依赖。
+
 import { test } from 'node:test'
 import { createNetworkInformation, formatNetworkSummary, initialNetworkDetails } from '../../src/features/network-info/index.ts'
 import { readIpAddress } from '../../src/features/network-info/ip-address.ts'

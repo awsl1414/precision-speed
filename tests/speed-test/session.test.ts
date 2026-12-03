@@ -13,7 +13,7 @@ import type {
   SpeedTestThroughputSample,
 } from '../../src/features/speed-test/index.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 项目用 Node 自带运行器执行固定样本，无需增加测试依赖。
+
 import { test } from 'node:test'
 import { applicableCandidates, rankCandidates } from '../../src/features/speed-test/candidates.ts'
 import { createSpeedTest, getSpeedTestTrafficLimits } from '../../src/features/speed-test/index.ts'

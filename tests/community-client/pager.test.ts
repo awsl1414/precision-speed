@@ -1,8 +1,8 @@
-import type { CursorPage } from '../../src/platform/hub/dto.ts'
 import type { PostSummary } from '../../src/features/community/index.ts'
 import type { CommunityPageState } from '../../src/features/community/pager.ts'
+import type { CursorPage } from '../../src/platform/hub/dto.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 复用项目的 Node 内置测试运行器。
+
 import { test } from 'node:test'
 import { CommunityReadError } from '../../src/features/community/index.ts'
 import { createCommunityPager } from '../../src/features/community/pager.ts'

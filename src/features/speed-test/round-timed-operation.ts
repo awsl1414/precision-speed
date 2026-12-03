@@ -1,8 +1,8 @@
 import type { RoundClock, RoundOperation } from './candidate-round-contract.ts'
 
-export type TimedOutcome<T> =
-  | { readonly kind: 'received', readonly value: T }
-  | { readonly kind: 'timeout' | 'cancelled' | 'failed' }
+export type TimedOutcome<T>
+  = | { readonly kind: 'received', readonly value: T }
+    | { readonly kind: 'timeout' | 'cancelled' | 'failed' }
 
 export function runTimedOperation<T>(
   clock: RoundClock,

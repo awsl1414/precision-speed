@@ -2,7 +2,7 @@ import type { CommunityImageLease } from '../../src/features/community-media/con
 import type { HubMediaHttpRequest, HubMediaSend } from '../../src/features/community-media/platform.ts'
 import type { WechatCommunityMediaStorageOptions, WechatCommunityMediaUploadHost } from '../../src/platform/wechat/community-media.ts'
 import assert from 'node:assert/strict'
-// eslint-disable-next-line test/no-import-node-test -- 项目使用 Node 自带运行器验证固定输入。
+
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { communityMediaPath, communityMediaRoutes } from '../../src/features/community-media/hub-media-contract.ts'

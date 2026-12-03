@@ -1,7 +1,7 @@
 import type { WechatCommunityMediaSourceHost } from '../../src/platform/wechat/community-media.ts'
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
-// eslint-disable-next-line test/no-import-node-test -- 项目使用 Node 自带运行器验证固定输入。
+
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { crc32 } from 'node:zlib'
@@ -144,14 +144,18 @@ test('草稿根据本机字节和微信检查保留静态图，并分别反馈�
     createLocalImageId: () => String(++id),
     currentCredential: () => null,
   })
-  assert.deepEqual(await draft.select('album'), { status: 'added', addedCount: 3, issues: [
-    { index: 3, reason: 'unsupported-format' },
-    { index: 4, reason: 'unsupported-format' },
-    { index: 5, reason: 'unsupported-format' },
-    { index: 6, reason: 'unsupported-format' },
-    { index: 7, reason: 'damaged' },
-    { index: 8, reason: 'damaged' },
-  ] })
+  assert.deepEqual(await draft.select('album'), {
+    status: 'added',
+    addedCount: 3,
+    issues: [
+      { index: 3, reason: 'unsupported-format' },
+      { index: 4, reason: 'unsupported-format' },
+      { index: 5, reason: 'unsupported-format' },
+      { index: 6, reason: 'unsupported-format' },
+      { index: 7, reason: 'damaged' },
+      { index: 8, reason: 'damaged' },
+    ],
+  })
   assert.deepEqual(decodes, ['wxfile://tmp_real.jpg', 'wxfile://tmp_webp', 'wxfile://tmp_webp_aligned', 'wxfile://tmp_decode_failure'])
   assert.deepEqual(canvasPaths, ['wxfile://tmp_webp', 'wxfile://tmp_webp_aligned'])
   assert.deepEqual(draft.getSnapshot().images.map(image => [image.mime, image.sizeBytes]), [
@@ -162,11 +166,15 @@ test('草稿根据本机字节和微信检查保留静态图，并分别反馈�
 
   const snapshot = draft.getSnapshot()
   currentPaths = ['wxfile://tmp_large', 'wxfile://tmp_missing', 'wxfile://tmp_permission']
-  assert.deepEqual(await draft.select('album'), { status: 'added', addedCount: 0, issues: [
-    { index: 0, reason: 'too-large' },
-    { index: 1, reason: 'damaged' },
-    { index: 2, reason: 'processing-failed' },
-  ] })
+  assert.deepEqual(await draft.select('album'), {
+    status: 'added',
+    addedCount: 0,
+    issues: [
+      { index: 0, reason: 'too-large' },
+      { index: 1, reason: 'damaged' },
+      { index: 2, reason: 'processing-failed' },
+    ],
+  })
   assert.deepEqual(draft.getSnapshot(), snapshot)
   assert.deepEqual(reads, [...files.keys()])
 })

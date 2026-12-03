@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 与本目录共用 Node 的离线测试入口。 */
 import type { TestOptions } from 'node:test'
 import type { SpeedHistoryRecord } from '../../src/features/history/index.ts'
 import type { BoardRequest, BoardResponse } from '../../src/features/ranking/anonymous-board.ts'

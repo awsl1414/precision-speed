@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器。 */
 import type { TestContext } from 'node:test'
 import type { HubHttpResponse } from '../../src/platform/hub/transport.ts'
 import assert from 'node:assert/strict'

@@ -4,20 +4,20 @@
 
 ## 固定输入
 
-| 输入 | 基线 | 跟踪补丁＋有序未跟踪摘要的 SHA-256 |
-| --- | --- | --- |
-| 前端 `ps-c1-private-results` 修后候选 | `fc3b7d77071c1aceab2bb24dc380f8c2d28c29c0` | `1ee87abf6b75271ad4e5cc8986dfac6257fef92d3aa9ab491a18db6a448f203d` |
+| 输入                                         | 基线                                       | 跟踪补丁＋有序未跟踪摘要的 SHA-256                                 |
+| -------------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------ |
+| 前端 `ps-c1-private-results` 修后候选        | `fc3b7d77071c1aceab2bb24dc380f8c2d28c29c0` | `1ee87abf6b75271ad4e5cc8986dfac6257fef92d3aa9ab491a18db6a448f203d` |
 | Hub 受控合同 `ps-b4-publication-persistence` | `f024ee442cf089d88711bac5c6085c762e6838b8` | `f75fa0f49032f18a1de8a10ba179b9b7cc12384e501ea8037633ef992e290a9d` |
 
 按 Miniapp Hub `docs/miniapps/precision-speed/score-review-recovery.md` 的算法复算；独立核对 `ps-c1-b3-loopback/target/c1-recovery` 的二进制补丁、NUL 分隔路径、522 个跟踪文件及 38 个未跟踪散列。仅从冻结副本恢复获准的源码和定向测试，没有复制用户主树。复用原四段回环与恢复窄复核（修后 3/3）；本轮不重跑 TCP、Cargo 或 PostgreSQL。两仓对照既有 `add-mini-program-experience` A2F、`add-network-speed-test`、B6 `add-hub-session-client` 及 Hub `add-precision-speed-result-reporting`；Hub 合同、OpenAPI、Bruno、使用及运行状态无变化。原发布规格与新目标分别保留，未变更任务勾选。
 
 ## 页面入口与闭锁位置
 
-| 入口 | 实际值链和可用范围 |
-| --- | --- |
-| 首页 | 页面启动 `speedTestHome.start`；`ReportingControls`、`OwnerManagement` 各消费实际单例导出。`speed-test-runtime.ts` 直接调用 `createWechatSpeedTestHome`，用既有 `wx.request` 匿名取候选并直连选中测速站；不新增本机历史。告知、同意／撤回、私传查证和本人列表／逐条确认等接线已在候选中，但真实宿主默认不显示或发起这些操作。两个登录入口使用同一 `signIn`，上报告知跟随 B6 失效，不读取旧 token。 |
-| 排行 | `speedTestPublicRead` → `hub-board` / `hub-comparison`，本人标记 → `speedTestOwner.openPublicState`；时间格式化单独成纯模块，未保留 `presentation.ts` 的旧排行类型边。候选中榜单只读，比对独立且须知情后明确发起，不带身份；撤回须核对当前版。真实宿主默认显示榜单未配置，仅「去测速」可用；不虚构空榜、比较资格或本人标记。未授权提示指向测速页，不加载旧登录。 |
-| 历史列表／详情 | 共用 `speedHistory`，`createSpeedHistoryDetail()` 从同一工厂使用原 `wx` 本机快照。无证关联仅本机确认删除，不读旧 journal，不上传／迁移；本机写失败只重试本机。只有注入确证关联才开启原主体核对和当版撤回；不可核实保留待查，默认不展示登录或撤回按钮。 |
+| 入口           | 实际值链和可用范围                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 首页           | 页面启动 `speedTestHome.start`；`ReportingControls`、`OwnerManagement` 各消费实际单例导出。`speed-test-runtime.ts` 直接调用 `createWechatSpeedTestHome`，用既有 `wx.request` 匿名取候选并直连选中测速站；不新增本机历史。告知、同意／撤回、私传查证和本人列表／逐条确认等接线已在候选中，但真实宿主默认不显示或发起这些操作。两个登录入口使用同一 `signIn`，上报告知跟随 B6 失效，不读取旧 token。 |
+| 排行           | `speedTestPublicRead` → `hub-board` / `hub-comparison`，本人标记 → `speedTestOwner.openPublicState`；时间格式化单独成纯模块，未保留 `presentation.ts` 的旧排行类型边。候选中榜单只读，比对独立且须知情后明确发起，不带身份；撤回须核对当前版。真实宿主默认显示榜单未配置，仅「去测速」可用；不虚构空榜、比较资格或本人标记。未授权提示指向测速页，不加载旧登录。                                   |
+| 历史列表／详情 | 共用 `speedHistory`，`createSpeedHistoryDetail()` 从同一工厂使用原 `wx` 本机快照。无证关联仅本机确认删除，不读旧 journal，不上传／迁移；本机写失败只重试本机。只有注入确证关联才开启原主体核对和当版撤回；不可核实保留待查，默认不展示登录或撤回按钮。                                                                                                                                             |
 
 首个阻断是实际 `speed-test-runtime.ts` 没有提供受信 `HubHost`，因此 `createScopedHub` 不构造会话；现有匿名 `request.ts` 的 `redirect: 'manual'` 只是调用形状，不是微信宿主不跟随重定向的证据。恢复前须在目标宿主证明单次无重定向／无缓存／无重试的凭据传输、超时与隔离存储，明确换号／不确定时的 B6 失效路径（`/me` 无法检测微信换号），并由授权方核准实际作用域和能力装配。私传／比较还分别需要可信登记、熵和当次资格，私传需要批准的上报告知、同意与留存策略；关联还需要确证来源和生命周期（明确无关联与暂不可核实）。本轮不新增环境键、代理、生产策略或 fallback；没有借运行开关启用远端成绩。旧发布库存与未结清旧动作仍走各自授权与迁移裁决。
 

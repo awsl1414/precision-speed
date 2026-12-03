@@ -1,4 +1,3 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器，无需额外依赖。 */
 import type { IdentitySnapshot, IdentityState } from '../../src/features/identity/contracts.ts'
 import type { WechatRequest } from '../../src/platform/wechat/request.ts'
 import assert from 'node:assert/strict'
