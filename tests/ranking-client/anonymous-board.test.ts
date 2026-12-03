@@ -15,7 +15,7 @@ const headers = [
   ['x-request-id', 'synthetic-1'],
 ] as const
 
-function publicItem(id = '1', completedAtMs = NOW - 1000) {
+function publicItem(id = '1', completedAtMs = NOW - 1000, extra: { downloadBps?: number, uploadBps?: number } = {}) {
   return {
     publicationId: `d0000000-0000-4000-8000-00000000000${id}`,
     methodId: 'fixture-method-a',
@@ -26,6 +26,7 @@ function publicItem(id = '1', completedAtMs = NOW - 1000) {
     publishedAtMs: NOW - 500,
     expiresAtMs: completedAtMs + WINDOW,
     source: 'userShare',
+    ...extra,
   }
 }
 
@@ -289,6 +290,45 @@ it('分页拒不前进的游标、跨页逆序及过时水位，游标失效可�
   h.page()
   await pending
   assert.equal(h.board.getSnapshot().status, 'empty')
+})
+
+it('按下行速率倒序校验同页与跨页顺序，上行高但下行低仍排后', async () => {
+  const h = harness()
+  // 下行高但上行低：只有下行参与排序，因此它必须排前面。
+  const faster = publicItem('5', NOW - 2000, { downloadBps: 80_000_000, uploadBps: 1_000_000 })
+  const slower = publicItem('6', NOW - 1000, { downloadBps: 8_000_000, uploadBps: 90_000_000 })
+  let pending = h.board.refresh()
+  h.page([faster, slower])
+  await pending
+  assert.deepEqual(h.board.getSnapshot().items, [faster, slower])
+
+  pending = h.board.refresh()
+  h.page([slower, faster])
+  await pending
+  assert.deepEqual(h.board.getSnapshot().failure, { kind: 'protocol' })
+
+  // 下行相同时按完成时间倒序。
+  const later = publicItem('7', NOW - 1000, { downloadBps: 12_000_000 })
+  const earlier = publicItem('8', NOW - 3000, { downloadBps: 12_000_000 })
+  pending = h.board.refresh()
+  h.page([later, earlier])
+  await pending
+  assert.deepEqual(h.board.getSnapshot().items, [later, earlier])
+
+  pending = h.board.refresh()
+  h.page([earlier, later])
+  await pending
+  assert.deepEqual(h.board.getSnapshot().failure, { kind: 'protocol' })
+
+  // 跨页边界：上一页尾项下行低于下一页首项即违约。
+  pending = h.board.refresh()
+  h.page([slower], 'c1')
+  await pending
+  h.advance(NOW + 1)
+  pending = h.board.loadMore()
+  h.page([faster], 'c2', NOW + 1)
+  await pending
+  assert.deepEqual(h.board.getSnapshot().failure, { kind: 'protocol' })
 })
 
 it('新刷新取代分页；取消完成不等待端口，晚到失败和成功都被忽略', async () => {
