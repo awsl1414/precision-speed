@@ -45,6 +45,10 @@ dist/web
 /.tmp/
 *.tsbuildinfo
 
+# 小程序代码上传密钥（miniprogram-ci 用）：泄露即可上传任意代码，绝不入库
+/.keys/
+*.key
+
 # 编辑器与临时文件
 .idea/
 *.swp

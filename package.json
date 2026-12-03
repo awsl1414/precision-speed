@@ -45,6 +45,7 @@
     "eslint": "^10.15.0",
     "figma-console-mcp": "2.1.1",
     "miniprogram-api-typings": "^5.3.1",
+    "miniprogram-ci": "^2.1.31",
     "stylelint": "^18.1.0",
     "typescript": "^6.0.3",
     "vite": "8.4.0",
