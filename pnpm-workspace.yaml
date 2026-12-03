@@ -13,9 +13,18 @@ allowBuilds:
   weapp-tailwindcss: false
 
 # 项目技能通过 RuleSync sources 安装。
+# 带 build 的条目由 `pnpm approve-builds` 生成：pnpm 12 不再静默跳过未声明的
+# 构建脚本，而是让整个 install 以 ERR_PNPM_IGNORED_BUILDS 失败，全新 worktree
+# 因此装不上依赖。这三者是传递依赖，脚本只打印提示或生成 CLI 包装。
 permissions:
+  core-js:
+    build: true
   figma-console-mcp:
     skills: false
+  less:
+    build: true
+  protobufjs:
+    build: true
   weapp-vite:
     skills: false
   wevu:
