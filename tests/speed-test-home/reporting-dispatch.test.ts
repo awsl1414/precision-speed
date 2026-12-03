@@ -22,6 +22,8 @@ const NODE_ID = 'site-a'
 const FINGERPRINT = 'fixture-endpoint-fingerprint'
 const SNAPSHOT = 'fixture-snapshot-1'
 const COMPLETED_LATENCY_MS = 28
+// 三次正式往返 [28, 34, 19] 取最小值：中位数会得 28，末样本会得 19。
+const REPORTED_LATENCY_MS = 19
 
 const candidateBody = {
   version: 1,
@@ -289,7 +291,7 @@ test('R01: 测速成功后台自动上报一次，正文只有 summary 与 inten
     completedAtMs: CLOCK_BASE + 2_092,
     downloadBps: 512_000,
     uploadBps: 1_024_000,
-    latencyMs: COMPLETED_LATENCY_MS,
+    latencyMs: REPORTED_LATENCY_MS,
   })
   assert.equal(r.reporting.status(), 'sending')
   // 同一原键只允许多一次在途写意向：本机围栏只会保留一份已发出的保存。

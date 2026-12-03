@@ -3,7 +3,7 @@ import type { CandidateBatch, CandidateRead, RoundCandidate, RoundOperation } fr
 import type { SpeedTestClock, SpeedTestDependencies, SpeedTestMetrics, SpeedTestNetworkType, SpeedTestRunningState, SpeedTestStopped, SpeedTestStopReason } from '../contracts.ts'
 import { measureCandidate } from '../candidate-measurement.ts'
 import { ROUND_LIMIT_MS, selectionDeadlineMs } from '../candidate-round-contract.ts'
-import { CONNECTION_LIMIT_MS, latencyMedian, PING_LIMIT_MS } from '../measurement.ts'
+import { CONNECTION_LIMIT_MS, latencyMin, PING_LIMIT_MS } from '../measurement.ts'
 import { runTimedOperation } from '../round-timed-operation.ts'
 
 export interface CandidateControlReading extends RoundIdentity {
@@ -246,7 +246,7 @@ export function createV1RoundSession(deps: Dependencies) {
     if (active !== run) {
       return
     }
-    const latencyMs = latencyMedian(latency.map(elapsedMs => ({ elapsedMs })))
+    const latencyMs = latencyMin(latency.map(elapsedMs => ({ elapsedMs })))
     run.completed = { latencyMs }
     run.phase = 'download'
     progress(run, 'download')
