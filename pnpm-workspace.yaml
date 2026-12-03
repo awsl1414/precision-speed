@@ -12,6 +12,13 @@ allowBuilds:
   esbuild: false
   weapp-tailwindcss: false
 
+  # pnpm 12 对任何未在此声明的带脚本依赖直接报错 ERR_PNPM_IGNORED_BUILDS，
+  # 不再静默跳过。这三者是传递依赖，脚本只用于打印提示或生成 CLI 包装，
+  # 关掉不影响构建。
+  core-js: false
+  less: false
+  protobufjs: false
+
 # 项目技能通过 RuleSync sources 安装。
 permissions:
   figma-console-mcp:
