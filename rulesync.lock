@@ -272,6 +272,24 @@
         "figma-slides"
       ],
       "skillsPath": "skills"
+    },
+    "alibaba/open-code-review": {
+      "requestedRef": "main",
+      "resolvedRef": "e3142916961c8c74e5dfcf2b83090ef9bc9deac6",
+      "resolvedAt": "2026-12-03T11:59:46.166Z",
+      "skills": {
+        "open-code-review": {
+          "integrity": "sha256-bb405c6b15ed65cdc7f6f766d810f3ea75da052d660b6c3b997a6db363424bae"
+        },
+        "open-code-review-delegate": {
+          "integrity": "sha256-0edbe6a9ff7eb151978de1311115b9e443925cd4bfaa437068653568fe506b22"
+        }
+      },
+      "skillSelection": [
+        "open-code-review",
+        "open-code-review-delegate"
+      ],
+      "skillsPath": "skills"
     }
   }
 }

@@ -26,6 +26,12 @@
       "skills": ["weapp-vite-best-practices", "weapp-vite-vue-sfc-best-practices", "wevu-best-practices"]
     },
     {
+      "source": "https://github.com/alibaba/open-code-review.git",
+      "transport": "git",
+      "path": "skills",
+      "skills": ["open-code-review", "open-code-review-delegate"]
+    },
+    {
       "source": "https://github.com/Fission-AI/OpenSpec.git",
       "transport": "git",
       "ref": "v2.2.0",
