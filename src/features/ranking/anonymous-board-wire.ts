@@ -146,8 +146,13 @@ function readItem(value: unknown, asOfMs: number): PublicBoardItem | undefined {
   return Object.freeze({ publicationId, methodId, completedAtMs, downloadBps, uploadBps, latencyMs, publishedAtMs, expiresAtMs, source })
 }
 
+/**
+ * 榜单顺序由 Hub 决定，客户端只校验、不重排：下行速率降序为主键，依次接完成时间、公开时间、
+ * `publicationId` 降序。上行速率只展示，不参与排序。负数表示 a 排在 b 之前；返回正数意味着
+ * 本页或跨页边界与 Hub 约定相反，调用方一律判 `protocol`。
+ */
 export function boardOrder(a: PublicBoardItem, b: PublicBoardItem): number {
-  return b.completedAtMs - a.completedAtMs || b.publishedAtMs - a.publishedAtMs
+  return b.downloadBps - a.downloadBps || b.completedAtMs - a.completedAtMs || b.publishedAtMs - a.publishedAtMs
     || (a.publicationId === b.publicationId ? 0 : a.publicationId < b.publicationId ? 1 : -1)
 }
 
