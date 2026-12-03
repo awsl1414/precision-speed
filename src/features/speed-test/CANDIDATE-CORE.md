@@ -11,6 +11,7 @@
 - 适配器只在确认应用层有效结束后归一化方向事实（内部边界，不是帧格式）。两方向都带 `snapshotVersion`、`endpointFingerprint`、`measurementRound`、`direction`、`validEnd` 和 `elapsedMs`；下载还带 `effectiveBytes`，上传还带 `serverReceivedBytes` 和 `ackRound`。握手及 `send` 完成不产生事实，活性标记不得计入有效载荷。到点结算时用窗口内已收字节与末块（或末个已完成段）时间，不用定时器实际触发时间，避免把样本挤到窗口外。`limited` 只表示因达到字节上限而提前结束，与时间窗长短无关；单向有效至多得到 `partial`，不填零。`complete` 只证明同站同轮双向完成，不等于成绩资格；必需时延、口径、落地与上报不在此切片内。
 - 上传按固定长度段串行发送（默认 8 MiB，可注入）：每段各自带 `Content-Length`、各自校验 `upload size:<N>` 回执，段内复用同一缓冲区，峰值内存是段长而不是整个预算。T80 实测该节点按请求计字节，12 段 8 MiB 加 1 段 4 MiB 的回执之和等于单段 100 MiB 的 `upload size:104857600`。
 - `selectionDeadlineMs` 提供共享起点下单站的截止计算。`home/v1-round.ts` 负责并行选站、正式时延、阶段交接与封存；页面及已有 App 生命周期桥只转交可见性与取消事件。
+- 现役 V1 内核在 `home/v1-round.ts` 的 `readNow` 检测时钟回拨与非有限值，命中即当轮以 `timing` 终止，不会把已经发生的读数当成有效样本，也不会重新挂表。注入时钟一旦回拨，按秒节流与截止判据都会失真，平台层换单调源（`src/platform/wechat/speed-test-runtime.ts` 的 `now: Date.now`）须按 `AGENTS.md` 在真实微信 IDE + 目标基础库探测后再用，探测前不要改动现役源。
 
 ## 定向验证
 

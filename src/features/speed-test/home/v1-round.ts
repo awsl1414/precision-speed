@@ -3,7 +3,7 @@ import type { CandidateBatch, CandidateRead, RoundCandidate, RoundOperation } fr
 import type { SpeedTestClock, SpeedTestDependencies, SpeedTestMetrics, SpeedTestNetworkType, SpeedTestRunningState, SpeedTestStopped, SpeedTestStopReason } from '../contracts.ts'
 import { measureCandidate } from '../candidate-measurement.ts'
 import { ROUND_LIMIT_MS, selectionDeadlineMs } from '../candidate-round-contract.ts'
-import { CONNECTION_LIMIT_MS, latencyMin, PING_LIMIT_MS } from '../measurement.ts'
+import { CONNECTION_LIMIT_MS, latencyMin, PING_LIMIT_MS, SpeedTestError } from '../measurement.ts'
 import { runTimedOperation } from '../round-timed-operation.ts'
 
 export interface CandidateControlReading extends RoundIdentity {
@@ -87,6 +87,8 @@ interface Run {
   reading: number | null
   // 上一次实时读数发布时的时钟，用于按秒节流。
   readingAt?: number
+  // 本轮最近一次从宿主时钟读到的时间。注入时钟未必单调，所有读点都要经过 readNow。
+  lastNow: number
 }
 
 // 仪表盘实时读数的发布间隔。高带宽下 onChunk 每秒可达数十次，逐块 publish 会让状态
@@ -160,10 +162,34 @@ export function createV1RoundSession(deps: Dependencies) {
     finish(run, { status: 'stopped', roundId: run.id, reason, completed: run.completed, ...details(run), ...(failedPhase ? { failedPhase } : {}) })
   }
 
-  function progress(run: Run, phase: SpeedTestRunningState['phase'], flags?: Pick<SpeedTestRunningState, 'checkingConnection' | 'waitingForCandidates'>) {
+  // 只发布运行态，不读时钟：起测那一拍要在返回句柄前把 connecting 播出去。
+  function publishRunning(run: Run, phase: SpeedTestRunningState['phase'], flags?: Pick<SpeedTestRunningState, 'checkingConnection' | 'waitingForCandidates'>) {
     if (active === run) {
       publish({ status: 'running', roundId: run.id, phase, reading: run.reading, completed: run.completed, ...details(run), ...flags })
     }
+  }
+
+  // 注入时钟是本轮唯一的时间轴，非有限值或回拨都说明计时不可信：本轮按计时失败终止，
+  // 已发生的读数不再当作有效样本。旧路径（session.ts 的 checkTime）同样在每拍校验单调性。
+  // 先终止再抛错，宿主即使吞掉异常也不会让轮次停在运行态，也不会重新挂表。
+  function readNow(run: Run): number {
+    const at = clock.now()
+    if (!Number.isFinite(at) || at < run.lastNow) {
+      stop(run, 'timing')
+      throw new SpeedTestError('timing')
+    }
+    run.lastNow = at
+    return at
+  }
+
+  // 阶段推进前统一校验时钟：回拨后 `at - readingAt` 的节流判据恒为真、
+  // `deadlineMs - now()` 的截止判据恒为负，读数与超时判定都会失真。
+  function progress(run: Run, phase: SpeedTestRunningState['phase'], flags?: Pick<SpeedTestRunningState, 'checkingConnection' | 'waitingForCandidates'>) {
+    if (active !== run) {
+      return
+    }
+    readNow(run)
+    publishRunning(run, phase, flags)
   }
 
   // 进入新阶段：上一阶段的实时读数不能停在仪表盘上冒充本阶段读数，先回到待测占位。
@@ -180,7 +206,14 @@ export function createV1RoundSession(deps: Dependencies) {
     if (active !== run || run.phase !== direction) {
       return
     }
-    const at = clock.now()
+    // 上报来自适配器的数据回调，异常不能抛回宿主连接；readNow 已经按计时失败终止本轮。
+    let at: number
+    try {
+      at = readNow(run)
+    }
+    catch {
+      return
+    }
     if (run.readingAt !== undefined && at - run.readingAt < READING_INTERVAL_MS) {
       return
     }
@@ -190,7 +223,7 @@ export function createV1RoundSession(deps: Dependencies) {
     }
     run.readingAt = at
     run.reading = rate
-    progress(run, direction)
+    publishRunning(run, direction)
   }
 
   // 延迟阶段每次采样完成即更新仪表盘。三次采样的聚合方式（中位数或最小值）由测量口径
@@ -217,7 +250,7 @@ export function createV1RoundSession(deps: Dependencies) {
 
   async function measure(run: Run, batch: CandidateBatch, networkType: SpeedTestNetworkType) {
     const weak = networkType === '2g' || networkType === '3g' || networkType === 'unknown'
-    const selectionStarted = clock.now()
+    const selectionStarted = readNow(run)
     const approved = batch.candidates.flatMap((candidate) => {
       const adapter = deps.adapterFor(candidate.adapterId)
       const endpointFingerprint = adapter?.authorize(candidate)
@@ -229,8 +262,9 @@ export function createV1RoundSession(deps: Dependencies) {
           }) }]
         : []
     }).slice(0, weak ? 2 : 3)
-    if (active !== run || !approved.length || clock.now() >= batch.deadlineMs) {
-      stop(run, clock.now() >= batch.deadlineMs ? 'timeout' : 'measurement-unavailable')
+    const approvedAt = readNow(run)
+    if (active !== run || !approved.length || approvedAt >= batch.deadlineMs) {
+      stop(run, approvedAt >= batch.deadlineMs ? 'timeout' : 'measurement-unavailable')
       return
     }
     progress(run, 'connecting')
@@ -238,7 +272,7 @@ export function createV1RoundSession(deps: Dependencies) {
       return
     }
     async function control(node: (typeof approved)[number], purpose: 'selection' | 'latency', deadlineMs: number) {
-      const started = clock.now()
+      const started = readNow(run)
       const outcome = await track(run, () => runTimedOperation(clock, deadlineMs, () => {
         if (active !== run) {
           throw new Error('inactive round')
@@ -249,10 +283,11 @@ export function createV1RoundSession(deps: Dependencies) {
         return { kind: outcome.kind }
       }
       const reading = outcome.value
+      const ended = readNow(run)
       const { snapshotVersion, endpointFingerprint, measurementRound } = node.identity
       return reading?.validEnd === true && reading.snapshotVersion === snapshotVersion
         && reading.endpointFingerprint === endpointFingerprint && reading.measurementRound === measurementRound
-        && Number.isFinite(reading.elapsedMs) && reading.elapsedMs >= 0 && reading.elapsedMs <= clock.now() - started
+        && Number.isFinite(reading.elapsedMs) && reading.elapsedMs >= 0 && reading.elapsedMs <= ended - started
         ? { kind: 'valid' as const, elapsedMs: reading.elapsedMs }
         : { kind: 'failed' as const }
     }
@@ -261,7 +296,10 @@ export function createV1RoundSession(deps: Dependencies) {
       const probe = await control(node, 'selection', selectionDeadlineMs(batch, node.candidate, selectionStarted, weak))
       return { node, elapsedMs: probe.elapsedMs }
     }))
-    if (active !== run || clock.now() >= batch.deadlineMs) {
+    if (active !== run) {
+      return
+    }
+    if (readNow(run) >= batch.deadlineMs) {
       stop(run, 'timeout')
       return
     }
@@ -280,7 +318,7 @@ export function createV1RoundSession(deps: Dependencies) {
       if (active !== run) {
         return
       }
-      const sample = await control(selected.node, 'latency', Math.min(batch.deadlineMs, clock.now() + PING_LIMIT_MS))
+      const sample = await control(selected.node, 'latency', Math.min(batch.deadlineMs, readNow(run) + PING_LIMIT_MS))
       if (sample.elapsedMs === undefined) {
         stop(run, sample.kind === 'timeout' ? 'timeout' : 'protocol', 'latency')
         return
@@ -324,9 +362,10 @@ export function createV1RoundSession(deps: Dependencies) {
     if (active !== run) {
       return
     }
-    if (measured.kind !== 'complete' || clock.now() >= batch.deadlineMs) {
+    const settledAt = readNow(run)
+    if (measured.kind !== 'complete' || settledAt >= batch.deadlineMs) {
       const reason = measured.kind === 'timeout' || (measured.kind === 'partial' && measured.reason === 'timeout')
-        || clock.now() >= batch.deadlineMs
+        || settledAt >= batch.deadlineMs
         ? 'timeout'
         : 'protocol'
       stop(run, reason, run.phase)
@@ -440,6 +479,7 @@ export function createV1RoundSession(deps: Dependencies) {
         completed: {},
         limited: {},
         reading: null,
+        lastNow: started,
       }
       active = run
       let useIpHint = false
@@ -451,7 +491,7 @@ export function createV1RoundSession(deps: Dependencies) {
       }
       if (active === run) {
         run.releases.add(clock.schedule(ROUND_LIMIT_MS, () => stop(run, 'timeout', run.phase)))
-        progress(run, 'connecting', { checkingConnection: true })
+        publishRunning(run, 'connecting', { checkingConnection: true })
         void execute(run, useIpHint).catch(() => stop(run, 'network', run.phase))
       }
       return handle
