@@ -1,21 +1,20 @@
-import type { AuthorScoreAttachment } from '../../../shared/cloud/community-author.ts'
 import type { SpeedUnit } from '../speed-units/index.ts'
-import { historyNetworkLabels } from '../history/format.ts'
+import type { ScoreReportAttachment } from './score-report.ts'
 import { formatLatency, formatSpeed } from '../speed-units/index.ts'
 
-type ScoreReadings = Pick<AuthorScoreAttachment, 'downloadBps' | 'uploadBps' | 'latencyMs' | 'networkType'>
+type ScoreReadings = Pick<ScoreReportAttachment, 'downloadBps' | 'uploadBps' | 'latencyMs'>
 
-const sourceLabels: Record<AuthorScoreAttachment['source'], string> = { userShared: '用户分享' }
+const sourceLabels: Record<ScoreReportAttachment['source'], string> = { userShare: '用户分享' }
 
 /** 来源名与帖子详情共用一份，避免「用户分享」在多处各写一遍后漂移。 */
-export const scoreAttachmentSourceLabel = sourceLabels.userShared
+export const scoreAttachmentSourceLabel = sourceLabels.userShare
 
 /**
  * 帖子附件当前不可随帖发布时的说明。
  *
- * Hub 携带 `scoreReport` 一律回 422 `not_implemented`（T36 §4）；配图已按社区配图契约受理，
- * 不再属于这条说明。文案写在附件说明旁边，由装配层决定是否给出，页面只管展示一个
- * 「当前不可用」事实。
+ * Hub 携带 `scoreReport` 一律回 `501 not_implemented`（契约第 6 节：已设计、当前未交付）；
+ * 配图已按社区配图契约受理，不再属于这条说明。文案写在附件说明旁边，由装配层决定是否给出，
+ * 页面只管展示一个「当前不可用」事实。
  *
  * D-10 要求功能区保持一体、不隐藏，所以在选择器里、选中后和确认发布前都如实说明，
  * 不让用户把草稿写完、点下发布才被拒。
@@ -28,20 +27,16 @@ export const scoreAttachmentUnpublishedNotice = '随帖附带测速记录的能�
 export const scoreAttachmentReadingsNote = '延迟为请求延迟。用户分享的设备读数，未经测速服务独立验证。'
 
 /**
- * 「附带成绩」标识统一成「来源 · 节点 · 网络」（T29 C5，取 §60 的信息最全版）。
- * 来源先说明这是谁的数据，节点与网络再说清跑在什么条件下；缺哪项就跳过哪项，
- * 不留下孤立的「 · 」分隔符。
+ * 读数展示：只有下载、上传与延迟三项。
+ *
+ * 契约第 6 节的附件快照不含节点与网络制式（D-06 不暴露节点），因此这里不再产出
+ * 「来源 · 节点 · 网络」这种把不存在的字段拼进文案的 byline。
  */
-export function formatScoreAttachmentByline(input: { readonly source?: string, readonly nodeLabel: string, readonly network: string }): string {
-  return [input.source, input.nodeLabel, input.network].filter(Boolean).join(' · ')
-}
-
 export function formatScoreAttachmentReadings(readings: ScoreReadings, unit: SpeedUnit) {
   const download = formatSpeed(readings.downloadBps / 1_000_000, unit)
   const upload = formatSpeed(readings.uploadBps / 1_000_000, unit)
   const latency = formatLatency(readings.latencyMs)
   return {
-    network: historyNetworkLabels[readings.networkType],
     metrics: {
       download: { value: download, ariaLabel: `下载 ${download}` },
       upload: { value: upload, ariaLabel: `上传 ${upload}` },
@@ -50,13 +45,11 @@ export function formatScoreAttachmentReadings(readings: ScoreReadings, unit: Spe
   }
 }
 
-export function presentPublicScoreAttachment(attachment: AuthorScoreAttachment, unit: SpeedUnit) {
+export function presentPublicScoreAttachment(attachment: ScoreReportAttachment, unit: SpeedUnit) {
   const source = sourceLabels[attachment.source]
-  const readings = formatScoreAttachmentReadings(attachment, unit)
   return {
-    nodeLabel: attachment.nodeLabel,
     source,
-    byline: formatScoreAttachmentByline({ source, nodeLabel: attachment.nodeLabel, network: readings.network }),
-    ...readings,
+    byline: source,
+    ...formatScoreAttachmentReadings(attachment, unit),
   }
 }

@@ -1,28 +1,20 @@
 import type { Category, PublishedSubmission, TopicChoice } from './hub-r7-contract.ts'
 import type { CommunityRequestBody } from './hub-r7-session.ts'
-import { arrayOf, category, id, integer, pathSegment, positive, publishedSubmission, removed, replyReceipt, shape, text, topicChoices } from './hub-r7-contract.ts'
+import type { ScoreReport } from './score-report.ts'
+import { arrayOf, category, id, pathSegment, positive, publishedSubmission, removed, replyReceipt, shape, text, topicChoices } from './hub-r7-contract.ts'
+import { isScoreReport } from './score-report.ts'
 
 /**
- * 发帖附带内容：话题、图片、测速记录按页面已有 DTO 形状透传，不在这里剥离或改写。
- * Hub 目前只实现了话题字段；图片与测速记录会原样发出，由 Hub 判定未知字段。
+ * 发帖附带内容：话题、图片与测速记录。
+ *
+ * 图片已由 Hub 受理；测速记录按契约第 6 节是 `{resultId, expectedRevision}`——引用一条本人
+ * 私存成绩，而不是重传一份测速报告。旧云信封里的 `v/roundId/nodeId/methodId/networkType`
+ * 不再发出，它们属于旧报告模型，Hub 只认私存 ID 与不透明版本。
  */
 export interface PostAttachments {
   readonly topics?: readonly TopicChoice[]
   readonly imageIds?: readonly string[]
-  readonly scoreReport?: ScoreReportAttachment
-}
-
-export interface ScoreReportAttachment {
-  readonly v: 1
-  readonly roundId: string
-  readonly nodeId: string
-  readonly methodId: string
-  readonly finishedAtMs: number
-  readonly downloadBps: number
-  readonly uploadBps: number
-  readonly latencyMs: number
-  readonly networkType: string
-  readonly deviceModel?: string
+  readonly scoreReport?: ScoreReport
 }
 
 export interface FirstPost extends PostAttachments {
@@ -52,17 +44,7 @@ export interface WriteSpec<T> {
   }
 }
 
-const scoreReport = shape<ScoreReportAttachment>({
-  v: (value): value is 1 => value === 1,
-  roundId: text,
-  nodeId: text,
-  methodId: text,
-  finishedAtMs: integer,
-  downloadBps: integer,
-  uploadBps: integer,
-  latencyMs: integer,
-  networkType: text,
-}, { deviceModel: text })
+const scoreReport = isScoreReport
 const attachments = {
   topics: topicChoices(5),
   imageIds: (value: unknown): value is readonly string[] => arrayOf(id)(value) && value.length <= 9 && new Set(value).size === value.length,

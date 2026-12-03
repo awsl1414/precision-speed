@@ -1,4 +1,4 @@
-import type { CloudFailureV1, IdentitySessionData } from '../../../shared/cloud/index.ts'
+import type { HubFailure } from '../../platform/hub/failure.ts'
 
 export interface IdentityCredential {
   readonly sessionToken: string
@@ -16,12 +16,23 @@ export type IdentityAction
     | 'report'
     | 'moderate'
 
-export type IdentityFailure = Readonly<CloudFailureV1['error']>
+export type IdentityFailure = Readonly<HubFailure>
+
+/**
+ * 会话投影，字段与 Hub 契约 5.2 的 `GET /me/context` 一致。
+ *
+ * 没有 `expiresAtMs`：Hub 会话的到期由内核按凭证实例与代次判断，页面拿到的只是当前投影；
+ * `nickname` 在读上下文前是 `null`，页面不得据此展示伪造昵称。
+ */
+export interface IdentitySession {
+  readonly nickname: string | null
+  readonly canModerate: boolean
+}
 
 export type IdentityState
   = | { readonly status: 'guest' | 'logging-in' | 'expired' }
     | { readonly status: 'failed', readonly error: IdentityFailure }
-    | { readonly status: 'valid', readonly identity: Readonly<IdentitySessionData> }
+    | { readonly status: 'valid', readonly identity: Readonly<IdentitySession> }
 
 export interface IdentityPrompt {
   readonly action: IdentityAction

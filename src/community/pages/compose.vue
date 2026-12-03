@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DraftScoreAttachment } from '../../features/community-author/score-attachment'
+import type { ScoreAttachmentCandidate } from '../../features/community-author/score-attachment'
 import type { TextareaEvent } from '../../features/community-hashtags/compose-body'
 import type { BodyTopicTrigger, DraftTopicSelection } from '../../features/community-hashtags/index'
 import type { CommunityImageSelectionFailure, CommunityImageSource, CommunityMediaSnapshot } from '../../features/community-media/index'
@@ -29,9 +29,8 @@ import { useCommunityImageGroup } from '../../features/community-media/read-runt
 import { categoryLabels } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { formatTextLimitHint, textLimits } from '../../features/community/text-draft'
-import { speedHistory, speedUnitPreference } from '../../features/history/runtime'
+import { hubHistoryResults, speedUnitPreference } from '../../features/history/runtime'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
-import { rankingScoreCatalog } from '../../features/ranking/ranking-services'
 import { goBack, openPage, selectTab, syncTabBar } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
@@ -150,7 +149,7 @@ const prefillPending = computed(() => prefillState.value === 'loading')
 const prefillFailed = computed(() => prefillState.value === 'error')
 const unit = ref(speedUnitPreference.getUnit())
 const scoreOverlay = ref<'picker' | 'preview'>()
-const scoreCandidates = ref<readonly DraftScoreAttachment[]>([])
+const scoreCandidates = ref<readonly ScoreAttachmentCandidate[]>([])
 const scoreReadFailed = ref(false)
 const scoreRows = computed(() => scoreCandidates.value.map(record => presentScoreAttachment(record, unit.value)))
 const selectedScore = computed(() => current.value.confirmedAttachment
@@ -349,6 +348,7 @@ onLoad((options) => {
 onShow(() => {
   layout.value = readWindowLayout()
   unit.value = speedUnitPreference.getUnit()
+  void refreshScores()
   if (mayResume) {
     void resume()
   }
@@ -586,14 +586,21 @@ function confirmStopUpload() {
   syncTabBar()
 }
 
-function refreshScores() {
-  const records = listScoreAttachments(speedHistory, rankingScoreCatalog)
+// 附件选择器的数据源是 Hub 的 `GET /me/results`：只有已上报成功的私存成绩才有 `resultId`，
+// 本机历史里的记录在客户端拿不到这个 ID，本来就无法被引用（#139）。
+let scoreReadVersion = 0
+async function refreshScores() {
+  const version = ++scoreReadVersion
+  const records = await listScoreAttachments(hubHistoryResults)
+  if (unloaded || version !== scoreReadVersion) {
+    return
+  }
   scoreReadFailed.value = records.status === 'read-failed'
   scoreCandidates.value = records.status === 'ready' ? records.value : []
 }
 
 function openScorePicker() {
-  refreshScores()
+  void refreshScores()
   scoreOverlay.value = 'picker'
   syncTabBar(true)
 }
@@ -619,7 +626,7 @@ function closeScoreOverlay() {
   syncTabBar()
 }
 
-function editScoreAttachment(record?: DraftScoreAttachment) {
+function editScoreAttachment(record?: ScoreAttachmentCandidate) {
   current.value.scoreAttachment = record
   current.value.scoreIssue = undefined
   error.value = ''
@@ -628,8 +635,8 @@ function editScoreAttachment(record?: DraftScoreAttachment) {
 
 function selectScore(id: string) {
   if (scoreOverlay.value === 'picker' && !editLocked.value) {
-    const record = scoreCandidates.value.find(candidate => candidate.report.roundId === id)
-    if (id === current.value.scoreAttachment?.report.roundId) {
+    const record = scoreCandidates.value.find(candidate => candidate.report.resultId === id)
+    if (id === current.value.scoreAttachment?.report.resultId) {
       closeScoreOverlay()
     }
     else if (record) {
@@ -976,7 +983,7 @@ async function back() {
           <text v-if="failedImages" class="compose-images-retained">草稿已保留。</text>
         </view>
         <view id="compose-score-section" class="compose-score">
-          <button v-if="!hasConfirmedAttachment" class="compose-score__entry" :disabled="formLocked" @tap="openScoreAttachment">
+          <button v-if="!hasConfirmedAttachment && scoreCandidates.length" class="compose-score__entry" :disabled="formLocked" @tap="openScoreAttachment">
             <text>{{ selectedScore ? '测速记录' : '添加测速记录' }}</text>
             <text class="compose-score__entry-hint">{{ selectedScore ? '查看' : '选填' }} ›</text>
           </button>

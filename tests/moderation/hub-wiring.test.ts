@@ -124,12 +124,12 @@ test('门控开启时举报走 Hub：成员会话发 POST /reports，请求体�
   const session = await sources.identity.ensureSession('report')
   assert.equal(session.status, 'ready')
 
-  const mutation = sources.newMutation()
-  assert.ok(mutation)
+  const actionKey = sources.newActionKey()
+  assert.ok(actionKey)
   const pending = sources.client.submit(
     { targetType: 'reply', targetId: REPORT_ID, reason: 'inappropriate' },
     session.credential.sessionToken,
-    mutation,
+    actionKey,
   )
   await settle()
   const call = fake.calls.at(-1)!
@@ -138,7 +138,7 @@ test('门控开启时举报走 Hub：成员会话发 POST /reports，请求体�
   assert.equal(call.header.Authorization, `Bearer ${TOKEN}`)
   assert.equal(call.header['Cache-Control'], 'no-store')
   assert.equal(call.header['Content-Type'], 'application/json')
-  assert.equal(call.header['Idempotency-Key'], mutation.requestId)
+  assert.equal(call.header['Idempotency-Key'], actionKey)
   // 契约已删除客户端动作时间头。
   assert.equal(call.header['X-Mutation-Started-At-Ms'], undefined)
   assert.deepEqual(JSON.parse(new TextDecoder().decode(call.data!)), {
@@ -165,9 +165,9 @@ test('举报自己的内容按 Hub 403 如实失败;无会话时零请求', asyn
   await answerContext(fake)
   const session = await sources.identity.ensureSession('report')
   assert.equal(session.status, 'ready')
-  const mutation = sources.newMutation()
-  assert.ok(mutation)
-  const pending = sources.client.submit({ targetType: 'post', targetId: REPORT_ID, reason: 'spam' }, session.credential.sessionToken, mutation)
+  const actionKey = sources.newActionKey()
+  assert.ok(actionKey)
+  const pending = sources.client.submit({ targetType: 'post', targetId: REPORT_ID, reason: 'spam' }, session.credential.sessionToken, actionKey)
   await settle()
   fake.calls.at(-1)!.reply(403, { code: 'forbidden', message: 'provider text must not escape', details: null })
   await failure(pending, 'FORBIDDEN')
@@ -209,14 +209,14 @@ test('维护三路径经同一会话出口发出，非维护者按 403 落到 FO
   assert.deepEqual(loaded.imageIds, [])
   assert.equal(loaded.targetRevision, 2)
 
-  const mutation = sources.newMutation()
-  assert.ok(mutation)
-  const resolved = sources.client.takeDown({ reportId: REPORT_ID, expectedTargetRevision: 2 }, session.credential.sessionToken, mutation)
+  const actionKey = sources.newActionKey()
+  assert.ok(actionKey)
+  const resolved = sources.client.takeDown({ reportId: REPORT_ID, expectedTargetRevision: 2 }, session.credential.sessionToken, actionKey)
   await settle()
   const resolveCall = fake.calls.at(-1)!
   assert.equal(resolveCall.method, 'POST')
   assert.equal(resolveCall.url, `${ROOT}/reports/${REPORT_ID}/resolution`)
-  assert.equal(resolveCall.header['Idempotency-Key'], mutation.requestId)
+  assert.equal(resolveCall.header['Idempotency-Key'], actionKey)
   assert.deepEqual(JSON.parse(new TextDecoder().decode(resolveCall.data!)), { expectedTargetRevision: 2 })
   resolveCall.reply(200, { reportId: REPORT_ID, state: 'processed', outcome: 'takenDown', processedAtMs: 2 })
   assert.deepEqual(await resolved, { reportId: REPORT_ID, state: 'processed', outcome: 'takenDown', processedAtMs: 2 })

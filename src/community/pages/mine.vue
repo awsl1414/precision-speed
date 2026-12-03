@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { AuthorPostDetail, AuthorPostSummary } from '../../../shared/cloud/community-author'
-import type { CloudIssueV1 } from '../../../shared/cloud/index'
+import type { ContractIssue } from '../../platform/hub/contract.ts'
+import type { AuthorPostDetail, AuthorPostSummary } from '../../features/community-author/contracts.ts'
 import type { CommunityPageState } from '../../features/community/pager'
 import { computed, onHide, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
@@ -154,7 +154,7 @@ function more() {
   void pager?.loadMore()
 }
 
-function issueLabel(issue: CloudIssueV1) {
+function issueLabel(issue: ContractIssue) {
   if (issue.field === 'imageIds' || issue.field === 'topics') {
     return `第 ${(issue.index ?? 0) + 1} ${issue.field === 'imageIds' ? '张图片' : '个话题'}`
   }
@@ -263,7 +263,7 @@ async function returnToCommunity() {
             <text v-if="content.imageCount" class="author-meta">{{ content.imageCount }} 张图片</text>
             <CommunityPostImages v-if="tiles.length" :tiles="tiles" @open="images.open" @render-error="images.failedToRender" />
             <view v-if="content.attachment" class="author-attachment">
-              <text>{{ content.attachment.nodeLabel }}</text>
+              <text>用户分享的测速记录</text>
               <text class="author-meta">
                 下载 {{ formatSpeed(content.attachment.downloadBps / 1000000) }} · 上传 {{ formatSpeed(content.attachment.uploadBps / 1000000) }} · 延迟 {{ formatLatency(content.attachment.latencyMs) }}
               </text>

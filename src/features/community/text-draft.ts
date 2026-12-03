@@ -1,7 +1,7 @@
-import type { CommunityInputByOperation } from '../../../shared/cloud/community.ts'
 import type { CommunityCategory } from './contracts.ts'
+import type { CommunityWriteInputByOperation } from './write.ts'
 
-type PostInput = CommunityInputByOperation['community.submitPost']
+type PostInput = CommunityWriteInputByOperation['community.submitPost']
 
 export interface TextPostDraft {
   category: CommunityCategory | ''
@@ -87,7 +87,7 @@ export function validatePostDraft(draftId: string, draft: TextPostDraft): { inpu
   return { input: { draftId, category: draft.category, title: title.text, body: body.text, imageIds: [], topics: [] } }
 }
 
-export function validateReplyDraft(postId: string, draft: string): { input: CommunityInputByOperation['community.createReply'] } | ValidationFailure {
+export function validateReplyDraft(postId: string, draft: string): { input: CommunityWriteInputByOperation['community.createReply'] } | ValidationFailure {
   const body = validateText(draft, '回复', textLimits.reply)
   return 'error' in body ? body : { input: { postId, body: body.text } }
 }

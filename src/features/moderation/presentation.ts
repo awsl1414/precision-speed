@@ -1,4 +1,4 @@
-import type { ReportItem, ReportReason } from '../../../shared/cloud/moderation.ts'
+import type { ReportItem, ReportReason } from './contracts.ts'
 import { ModerationError } from './client.ts'
 
 export const reportReasons = [
@@ -24,7 +24,7 @@ export function describeModerationError(error: unknown, fallback: string): strin
     if (error.code === 'RATE_LIMITED') {
       return '操作过于频繁，请稍后重试。'
     }
-    if (error.code === 'UNSUPPORTED_VERSION' || error.code === 'BAD_REQUEST') {
+    if (error.code === 'BAD_REQUEST') {
       return '请更新小程序后重试。'
     }
   }

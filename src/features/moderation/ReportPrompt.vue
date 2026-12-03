@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ReportTarget } from '../../../shared/cloud/moderation.ts'
+import type { ReportTarget } from './contracts.ts'
 import type { IdentityPrompt } from '../identity/contracts.ts'
 import type { ReportPromptState } from './report-prompt.ts'
 import { computed, onUnmounted, ref, watch } from 'wevu'
@@ -26,7 +26,7 @@ const navigating = ref(false)
 const prompt = createReportPrompt({
   identity,
   submit: moderation.submit,
-  newMutation: moderationSources.newMutation,
+  newActionKey: moderationSources.newActionKey,
   publish: value => state.value = value,
 })
 

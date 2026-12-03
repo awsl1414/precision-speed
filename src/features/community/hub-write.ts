@@ -1,12 +1,13 @@
-import type { CloudErrorCode, CloudFailureV1, CloudIssueV1 } from '../../../shared/cloud/index.ts'
+import type { HubFailure } from '../../platform/hub/failure.ts'
 import type { IdentityAction } from '../identity/contracts.ts'
 import type { HubCommunityIdentity } from '../identity/hub-identity.ts'
-import type { ScoreReportAttachment } from './hub-r7-actions.ts'
 import type { HubCommunityClient } from './hub-r7-client.ts'
-import type { Issue, TopicChoice } from './hub-r7-contract.ts'
+import type { TopicChoice } from './hub-r7-contract.ts'
 import type { ConfirmedAction } from './hub-r7-ledger.ts'
 import type { CommunityFailure } from './hub-r7-response.ts'
+import type { ScoreReport } from './score-report.ts'
 import type { CommunityConfirmationFactory, CommunityWriteOperation, ConfirmationState, Outcome, WriteCommand, WritePreparation } from './write.ts'
+import { hubErrorCodes } from './hub-read.ts'
 import { describeWriteError } from './write.ts'
 
 /**
@@ -28,7 +29,7 @@ interface SubmitInput {
   readonly body?: string
   readonly imageIds?: readonly string[]
   readonly topics?: readonly TopicChoice[]
-  readonly scoreReport?: ScoreReportAttachment
+  readonly scoreReport?: ScoreReport
   readonly postId?: string
   readonly expectedRevision?: number
   readonly retryUnchanged?: boolean
@@ -46,33 +47,13 @@ const actions: Record<CommunityWriteOperation, IdentityAction> = {
   'community.deleteReply': 'delete-community-content',
 }
 
-const codes: Record<CommunityFailure['code'], CloudErrorCode> = {
-  UNAVAILABLE: 'UNAVAILABLE',
-  AUTH_REQUIRED: 'AUTH_REQUIRED',
-  SESSION_CHANGED: 'AUTH_REQUIRED',
-  CANCELLED: 'UNAVAILABLE',
-  PROTOCOL: 'UNAVAILABLE',
-  BAD_REQUEST: 'BAD_REQUEST',
-  CURSOR_INVALID: 'CURSOR_INVALID',
-  CONFLICT: 'CONFLICT',
-  REQUEST_EXPIRED: 'REQUEST_EXPIRED',
-  FORBIDDEN: 'FORBIDDEN',
-  NOT_FOUND: 'NOT_FOUND',
-  CONTENT_REJECTED: 'CONTENT_REJECTED',
-  REVIEW_UNAVAILABLE: 'REVIEW_UNAVAILABLE',
-  RATE_LIMITED: 'RATE_LIMITED',
-  NOT_IMPLEMENTED: 'NOT_IMPLEMENTED',
-}
+const codes = hubErrorCodes
 
-function cloudIssue(issue: Issue): CloudIssueV1 {
-  return { field: issue.field, reason: issue.reason, ...(issue.index === undefined ? {} : { index: issue.index }) }
-}
-
-function cloudError(failure: CommunityFailure): CloudFailureV1['error'] {
+function pageFailure(failure: CommunityFailure): HubFailure {
   return {
     code: codes[failure.code],
     retryable: failure.retryable,
-    ...(failure.issues?.length ? { issues: failure.issues.map(cloudIssue) } : {}),
+    ...(failure.issues?.length ? { issues: failure.issues } : {}),
   }
 }
 
@@ -254,7 +235,7 @@ export function createHubCommunityWriter(
           const action = { key, startedAtMs: now() }
           const prepared = prepare(client, op, source.input, action)
           if (!prepared.ok || !prepared.value) {
-            const error = cloudError(prepared.error ?? { code: 'BAD_REQUEST', retryable: false })
+            const error = pageFailure(prepared.error ?? { code: 'BAD_REQUEST', retryable: false })
             return { status: 'failed', message: describeWriteError(error, op), error }
           }
           handle = prepared.value
@@ -277,10 +258,10 @@ export function createHubCommunityWriter(
         if (result.attribution === 'unknown') {
           const action = actionsByCommand.get(source)
           if (action) {
-            source.attempt = { mutation: { requestId: action.key, startedAtMs: action.startedAtMs }, nickname: '', uncertain: true }
+            source.attempt = { actionKey: action.key, startedAtMs: action.startedAtMs, nickname: '', uncertain: true }
           }
         }
-        const error = cloudError(result.error)
+        const error = pageFailure(result.error)
         return { status: 'failed', message: describeWriteError(error, op), error }
       }
       catch {

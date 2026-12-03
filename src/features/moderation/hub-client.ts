@@ -1,14 +1,10 @@
-import type { CloudMutationV1, CloudPageV1 } from '../../../shared/cloud/index.ts'
-import type {
-  ModerationDataByOperation,
-  ReportDetail,
-  ReportItem,
-} from '../../../shared/cloud/moderation.ts'
+import type { CursorPage } from '../../platform/hub/dto.ts'
 import type { HubCommunityPort, HubCommunityTermination, HubSessionSnapshot } from '../../platform/hub/community-port.ts'
 import type { HubBodyValue, HubHttpRequest, HubHttpResponse, HubTask } from '../../platform/hub/transport.ts'
 import type { WirePage } from '../community/hub-r7-contract.ts'
 import type { CommunityFailure } from '../community/hub-r7-response.ts'
 import type { ModerationPort } from './client.ts'
+import type { ModerationDataByOperation, ReportDetail, ReportItem } from './contracts.ts'
 import { requestPolicy } from '../../platform/hub/transport.ts'
 import { integer, pathSegment, positive, record, string, text } from '../community/hub-r7-contract.ts'
 import { decode, fail, ok, sessionTermination } from '../community/hub-r7-response.ts'
@@ -162,12 +158,12 @@ export function createHubModerationClient(input: HubCommunityPort | undefined): 
     return current
   }
 
-  function action(mutation: CloudMutationV1): { key: string, startedAtMs: number } {
-    if (!mutation || !ACTION_KEY.test(mutation.requestId)
-      || !Number.isSafeInteger(mutation.startedAtMs) || mutation.startedAtMs < 0) {
+  // 契约只保留动作键，已删除客户端动作时间头；形状不合规是调用方错误，不是协议错误。
+  function action(actionKey: string): { key: string } {
+    if (typeof actionKey !== 'string' || !ACTION_KEY.test(actionKey)) {
       throw new ModerationError({ code: 'BAD_REQUEST', retryable: false })
     }
-    return { key: mutation.requestId, startedAtMs: mutation.startedAtMs }
+    return { key: actionKey }
   }
 
   function send<T>(
@@ -176,7 +172,7 @@ export function createHubModerationClient(input: HubCommunityPort | undefined): 
     path: string,
     statuses: readonly number[],
     guard: Guard<T>,
-    write?: { readonly action: { readonly key: string, readonly startedAtMs: number }, readonly body?: HubBodyValue },
+    write?: { readonly action: { readonly key: string }, readonly body?: HubBodyValue },
   ): HubTask<T> {
     if (!port) {
       // 缺端口时不给宿主发任何请求，按不可用拒绝。
@@ -255,17 +251,17 @@ export function createHubModerationClient(input: HubCommunityPort | undefined): 
   }
 
   return {
-    async submit(input, sessionToken, mutation) {
+    async submit(input, sessionToken, actionKey) {
       const session = sessionFor(sessionToken)
       const body: HubBodyValue = Object.freeze({ targetType: input.targetType, targetId: input.targetId, reason: input.reason })
-      return await send(session, 'POST', '/reports', [200, 201], isConfirmation, { action: action(mutation), body }).result
+      return await send(session, 'POST', '/reports', [200, 201], isConfirmation, { action: action(actionKey), body }).result
     },
     async list(input, sessionToken) {
       const session = sessionFor(sessionToken)
       const query = pageQuery(input)
       const limit = input.limit ?? 20
       const page = await send(session, 'GET', `/reports${query}`, [200], (value): value is WireReportPage => isWirePage(value, limit)).result
-      return { items: page.items.map(toItem), nextCursor: page.nextCursor, asOfMs: page.asOfMs } satisfies CloudPageV1<ReportItem>
+      return { items: page.items.map(toItem), nextCursor: page.nextCursor, asOfMs: page.asOfMs } satisfies CursorPage<ReportItem>
     },
     async detail(reportId, sessionToken) {
       const session = sessionFor(sessionToken)
@@ -276,7 +272,7 @@ export function createHubModerationClient(input: HubCommunityPort | undefined): 
       const detail = await send(session, 'GET', `/reports/${id}`, [200], (value): value is WireDetail => isWireDetail(value) && value.reportId === reportId).result
       return toDetail(detail)
     },
-    async takeDown(input, sessionToken, mutation) {
+    async takeDown(input, sessionToken, actionKey) {
       const session = sessionFor(sessionToken)
       const id = pathSegment(input.reportId)
       if (!id) {
@@ -289,7 +285,7 @@ export function createHubModerationClient(input: HubCommunityPort | undefined): 
         `/reports/${id}/resolution`,
         [200],
         (value): value is ModerationDataByOperation['moderation.takeDown'] => isResolution(value) && value.reportId === input.reportId,
-        { action: action(mutation), body },
+        { action: action(actionKey), body },
       ).result
       return resolution
     },

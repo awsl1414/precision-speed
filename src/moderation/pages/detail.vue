@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import type { CloudMutationV1 } from '../../../shared/cloud/index.ts'
-import type { ReportDetail } from '../../../shared/cloud/moderation.ts'
+import type { ReportDetail } from '../../features/moderation/contracts.ts'
 import { onHide, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
@@ -22,7 +21,7 @@ import { readWindowLayout } from '../../platform/wechat/window-layout.ts'
 definePageJson({ navigationBarTitleText: '举报详情', disableScroll: true })
 
 const layout = ref(readWindowLayout())
-const { identity, client: moderation, newMutation } = moderationSources
+const { identity, client: moderation, newActionKey } = moderationSources
 const images = useCommunityImageGroup()
 const { tiles } = images
 const { state: access, login, run, confirmLogin, cancelLogin } = useModerationAccess()
@@ -38,7 +37,7 @@ const canRetrySave = ref(true)
 let reportId = ''
 let unloaded = false
 let reportToken: string | undefined
-let attempt: { revision: number, mutation: CloudMutationV1 } | undefined
+let attempt: { revision: number, actionKey: string } | undefined
 
 function clearReport() {
   reportToken = undefined
@@ -170,14 +169,14 @@ async function takeDown() {
       let pending = attempt
       if (!pending) {
         // 安全随机源池空时不能拿伪随机充当幂等键，只能如实拒绝这次写入。
-        const mutation = newMutation()
-        if (!mutation) {
+        const actionKey = newActionKey()
+        if (!actionKey) {
           throw new ModerationError({ code: 'UNAVAILABLE', retryable: true })
         }
-        pending = { revision: current.targetRevision, mutation }
+        pending = { revision: current.targetRevision, actionKey }
         attempt = pending
       }
-      return moderation.takeDown({ reportId, expectedTargetRevision: pending.revision }, token, pending.mutation)
+      return moderation.takeDown({ reportId, expectedTargetRevision: pending.revision }, token, pending.actionKey)
     }, 'write')
     if (unloaded) {
       return

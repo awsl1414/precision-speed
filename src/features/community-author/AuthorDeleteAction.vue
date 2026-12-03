@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AuthorPostSummary } from '../../../shared/cloud/community-author'
+import type { AuthorPostSummary } from './contracts.ts'
 import { onUnmounted, ref } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
 import { bindCommunityOwnership } from '../community/ownership'

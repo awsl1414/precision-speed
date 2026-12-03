@@ -1,5 +1,5 @@
-import type { CommunityImageVariant } from '../../../shared/cloud/media.ts'
 import type { CommunityMediaRequest } from './contracts.ts'
+import type { CommunityImageVariant } from './hub-media-contract.ts'
 
 export type ImageReadScope
   = | { view: 'public' }

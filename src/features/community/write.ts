@@ -1,24 +1,70 @@
-import type { CommunityDataByOperation, CommunityInputByOperation, CommunityMutationOperation } from '../../../shared/cloud/community.ts'
-import type { CloudFailureV1, CloudMutationV1 } from '../../../shared/cloud/index.ts'
+import type { HubFailure } from '../../platform/hub/failure.ts'
 import type { EnsureSessionResult, IdentityPrompt } from '../identity/contracts.ts'
+import type { CommunityCategory, ReplyItem } from './contracts.ts'
+import type { TopicChoice } from './hub-r7-contract.ts'
+import type { ScoreReport } from './score-report.ts'
 
-type Operation = CommunityMutationOperation
-type TextSubmission = CommunityInputByOperation['community.submitPost']
-export type PostSubmissionInput = TextSubmission
-type WriteInputs = Omit<CommunityInputByOperation, 'community.submitPost'> & { 'community.submitPost': PostSubmissionInput }
-type TextSubmissionReceipt = CommunityDataByOperation['community.submitPost']
-type WriteData = Omit<CommunityDataByOperation, 'community.submitPost'> & {
-  'community.submitPost': TextSubmissionReceipt | (Omit<TextSubmissionReceipt, 'state' | 'publishedAtMs'> & { state: 'pending' })
+// 页面组装的写入意图与回执。字段名与 Hub 契约第 5.1 节一致；线上 DTO 与守卫在
+// `hub-r7-actions.ts`，页面与确认层只用这里声明的命令形状。
+
+/** 提交（首发或修订）。修订分支带 `postId` 与该版 `expectedRevision`。 */
+export type PostSubmissionInput = {
+  draftId: string
+  category: CommunityCategory
+  title: string
+  body: string
+  imageIds: readonly string[]
+  scoreReport?: ScoreReport
+  topics?: readonly TopicChoice[]
+} & (
+  | { postId?: never, expectedRevision?: never, reuseConfirmedAttachment?: never, retryUnchanged?: never }
+  | { postId: string, expectedRevision: number, reuseConfirmedAttachment?: true, retryUnchanged?: true }
+)
+
+/** Hub 的提交响应：`Submission`。待审没有 `publishedAtMs`。 */
+export type SubmittedPost = {
+  postId: string
+  revision: number
+  submittedAtMs: number
+} & ({ state: 'published', publishedAtMs: number } | { state: 'pending' })
+
+export interface CommunityWriteInputByOperation {
+  'community.submitPost': PostSubmissionInput
+  'community.createReply': { postId: string, body: string }
+  'community.deletePost': { postId: string, expectedRevision: number, unpublishedOnly?: true }
+  'community.deleteReply': { replyId: string }
 }
-type Data<Op extends Operation> = WriteData[Op]
-type WriteFailure = CloudFailureV1['error']
 
-export type CommunityWriteOperation = Operation
+export interface CommunityWriteDataByOperation {
+  'community.submitPost': SubmittedPost
+  'community.createReply': { reply: ReplyItem, replyCount: number }
+  'community.deletePost': { removed: true }
+  'community.deleteReply': { removed: true }
+}
+
+export type CommunityWriteOperation = keyof CommunityWriteInputByOperation
+
+type Operation = CommunityWriteOperation
+type Data<Op extends Operation> = CommunityWriteDataByOperation[Op]
+type WriteFailure = HubFailure
+
+/**
+ * 一次确认用的动作键与本地计时。
+ *
+ * `actionKey` 就是出站的 `Idempotency-Key`；`startedAtMs` 只用于页面自己的重试窗口判断，
+ * 契约已删除客户端动作时间头，它不会被发送，也不构成服务端的过期依据。
+ */
+export interface WriteAttempt {
+  readonly actionKey: string
+  readonly startedAtMs: number
+  readonly nickname: string
+  readonly uncertain: boolean
+}
 
 export interface WriteCommand<Op extends Operation> {
   readonly op: Op
-  readonly input: WriteInputs[Op]
-  attempt?: { mutation: CloudMutationV1, nickname: string, uncertain: boolean }
+  readonly input: CommunityWriteInputByOperation[Op]
+  attempt?: WriteAttempt
 }
 
 export interface WritePreparation<Op extends Operation> {
@@ -38,7 +84,7 @@ export function newCommunityId() {
   return `community-${idPrefix}-${++sequence}`
 }
 
-export function communityCommand<Op extends Operation>(op: Op, input: WriteInputs[Op]): WriteCommand<Op> {
+export function communityCommand<Op extends Operation>(op: Op, input: CommunityWriteInputByOperation[Op]): WriteCommand<Op> {
   return { op, input }
 }
 
@@ -59,7 +105,7 @@ export function describePostScoreError(error: WriteFailure): string {
   if (issues?.some(issue => issue.reason === 'unsupported')) {
     return notImplemented('测速记录')
   }
-  if (error.code === 'INVALID_SCORE' || error.code === 'SCORE_EXPIRED' || (error.code === 'BAD_REQUEST' && issues?.length)) {
+  if (error.code === 'BAD_REQUEST' && issues?.length) {
     return '这条测速记录无法使用。请更换或移除测速记录后重新确认。'
   }
   return ''
@@ -98,8 +144,6 @@ export function describeWriteError(error: WriteFailure, op: Operation): string {
     case 'CONFLICT': return '内容状态已变化。请查看最新状态后重新确认。'
     case 'REQUEST_EXPIRED': return '本次请求已过期。请先在社区查看是否已发布或删除。'
     case 'RATE_LIMITED': return '操作过于频繁，请稍后重试。'
-    case 'UPLOAD_EXPIRED': return '图片上传已过期，请重新确认后上传。'
-    case 'MEDIA_INVALID': return '图片不可用，请检查配图后重新确认。'
     default: return '暂时无法完成操作，请稍后重试。'
   }
 }
