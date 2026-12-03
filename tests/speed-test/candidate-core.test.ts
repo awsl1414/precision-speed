@@ -267,14 +267,15 @@ function measurement(options: {
             return {
               download(limit) {
                 calls.push('download')
-                limits.push(limit)
+                // 只留预算参数：阶段上下文另带供仪表盘展示的可选回调，不参与本用例的断言。
+                limits.push({ deadlineMs: limit.deadlineMs, maxBytes: limit.maxBytes })
                 if (options.waitForDownload) { return options.waitForDownload }
                 clock.move(1024)
                 return operation(options.download ?? downloadFact)
               },
               upload(limit) {
                 calls.push('upload')
-                limits.push(limit)
+                limits.push({ deadlineMs: limit.deadlineMs, maxBytes: limit.maxBytes })
                 if (options.waitForUpload) { return options.waitForUpload }
                 clock.move(512)
                 return operation(options.upload ?? uploadFact)

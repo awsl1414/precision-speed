@@ -1,4 +1,4 @@
-import type { MeasurementConnection, RoundIdentity } from '../../features/speed-test/candidate-measurement.ts'
+import type { MeasurementConnection, PhaseLimits, RoundIdentity } from '../../features/speed-test/candidate-measurement.ts'
 import type { RoundCandidate, RoundClock, RoundOperation } from '../../features/speed-test/candidate-round-contract.ts'
 import type { CandidateControlReading, V1MeasurementAdapter } from '../../features/speed-test/home/v1-round.ts'
 
@@ -320,7 +320,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     }
   }
 
-  function download(candidate: RoundCandidate, identity: RoundIdentity, limits: { readonly deadlineMs: number, readonly maxBytes: number }): RoundOperation<unknown> {
+  function download(candidate: RoundCandidate, identity: RoundIdentity, limits: PhaseLimits): RoundOperation<unknown> {
     const { deadlineMs, maxBytes } = limits
     const endpoint = candidate.download
     if (!endpoint || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || deadlineMs <= clock.now()) {
@@ -495,6 +495,12 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       lane.lastAt = at
       lane.chunkBytes += size
       const received = lanes.reduce((sum, entry) => sum + countedBytes(entry), 0)
+      // 实时读数复用最终结算的起点（各连接里最早的首块到达）与累计字节，只做展示、
+      // 不回写样本：首块到达时耗时还是 0，换算不出速率，从第二块起才有可展示的值。
+      const windowStartAt = windowStart()
+      if (windowStartAt !== undefined && at > windowStartAt) {
+        limits.onProgress?.(received, at - windowStartAt)
+      }
       if (received >= maxBytes) {
         // 到达预算即停，多到的尾字节不计入样本，也不继续消耗流量。
         succeed(maxBytes, at)
@@ -568,7 +574,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     }
   }
 
-  function upload(candidate: RoundCandidate, identity: RoundIdentity, limits: { readonly deadlineMs: number, readonly maxBytes: number }): RoundOperation<unknown> {
+  function upload(candidate: RoundCandidate, identity: RoundIdentity, limits: PhaseLimits): RoundOperation<unknown> {
     const { deadlineMs, maxBytes } = limits
     const endpoint = candidate.upload
     if (!endpoint || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || deadlineMs <= clock.now()) {
@@ -589,6 +595,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     let cancelWatchdog: (() => void) | undefined
     let settled = false
     let confirmed = 0
+    let firstReceiptAt: number | undefined
     let lastReceiptAt = startedAt
     let resolve!: (value: unknown) => void
     let reject!: (reason: unknown) => void
@@ -703,6 +710,11 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
             }
             confirmed += size
             lastReceiptAt = at
+            // 实时读数以首段回执为起点，与下载同口径；首段回执时耗时还是 0，从第二段起上报。
+            firstReceiptAt ??= at
+            if (at > firstReceiptAt) {
+              limits.onProgress?.(confirmed, at - firstReceiptAt)
+            }
             if (confirmed >= maxBytes) {
               succeed(at)
               return

@@ -12,6 +12,11 @@ export interface SpeedTestRequest<T> {
   readonly abort: () => void
 }
 
+// 运行态实时读数上报：测量实现在收到数据块或上传回执时，按累计字节与该方向已用耗时回调。
+// 消费方只把它换算成仪表盘读数（`SpeedTestRunningState.reading`）；方向读数仍只由测量
+// 结束时的结算产出，两条路径互不写入对方的字段。
+export type SpeedTestProgressReporter = (bytes: number, elapsedMs: number) => void
+
 export interface SpeedTestRequestContext {
   readonly roundId: string
   readonly seq: number
@@ -142,6 +147,8 @@ export interface SpeedTestRunningState extends SpeedTestMeasurementDetails {
   readonly phase: SpeedTestPhase
   readonly checkingConnection?: true
   readonly waitingForCandidates?: true
+  // 当前阶段的实时读数：延迟阶段为毫秒，下载/上传阶段为 Mbps；本阶段还没有可证实的
+  // 数值时为 null，不填零。它只服务仪表盘展示，最终成绩看 `SpeedTestMetrics`。
   readonly reading: number | null
   readonly completed: Partial<SpeedTestMetrics>
 }

@@ -1,4 +1,5 @@
 import type { CandidateBatch, RoundCandidate, RoundClock, RoundOperation } from './candidate-round-contract.ts'
+import type { SpeedTestProgressReporter } from './contracts.ts'
 import { runTimedOperation } from './round-timed-operation.ts'
 
 export interface RoundIdentity {
@@ -10,6 +11,8 @@ export interface RoundIdentity {
 export interface PhaseLimits {
   readonly deadlineMs: number
   readonly maxBytes: number
+  // 适配器在收到数据块或回执时按累计字节回调；缺省表示调用方不需要实时读数。
+  readonly onProgress?: SpeedTestProgressReporter
 }
 
 export interface MeasurementConnection {
@@ -43,6 +46,8 @@ interface MeasurementInput {
   readonly adapterFor: (id: string) => MeasurementAdapter | undefined
   readonly isCurrent?: () => boolean
   readonly onDownload?: (reading: DirectionReading) => void
+  // 方向在前，适配器只报本方向的累计量；实时读数不参与 outcome 里的方向读数。
+  readonly onProgress?: (direction: 'download' | 'upload', bytes: number, elapsedMs: number) => void
 }
 
 // 适配器在自己的截止时间（limits.deadlineMs）用已观测字节结算一个方向；宿主回调可能晚于
@@ -114,7 +119,12 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
     const phase = async (direction: 'download' | 'upload', maxMs: number, maxBytes: number) => {
       const startedMs = clock.now()
       const deadlineMs = Math.min(batch.deadlineMs, startedMs + maxMs)
-      const limits = Object.freeze({ deadlineMs, maxBytes })
+      const limits = Object.freeze({
+        deadlineMs,
+        maxBytes,
+        // 始终提供上报入口：本层没有实时消费方时由这一层丢弃，适配器不需要知道自己是不是被观察。
+        onProgress: (bytes: number, elapsedMs: number) => input.onProgress?.(direction, bytes, elapsedMs),
+      })
       const operation = runTimedOperation(clock, deadlineMs + HOST_SETTLE_GRACE_MS, () => {
         if (!isCurrent()) {
           throw new Error('inactive round')
