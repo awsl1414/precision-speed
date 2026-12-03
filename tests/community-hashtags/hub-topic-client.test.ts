@@ -95,7 +95,7 @@ test('纯匿名端口发送字面编码的 Unicode 查询，完全不读取已�
   const task = f.client.searchTopics({ query, limit: 2 })
   assert.deepEqual(f.searches[0].input, expectedRequest(`/topics?query=${encodeURIComponent(query)}&limit=2`))
   const match = { ...topic, name: 'Café' }
-  const result = { items: [match, { ...topic, topicId: 'prefix', name: 'Café 慢' }], exactTopicId: match.topicId }
+  const result = { items: [match, { ...topic, topicId: 'prefix', name: 'Café 慢' }], asOfMs: 61, exactTopicId: match.topicId }
   f.searches[0].reply(result)
   assert.deepEqual(await task.result, { ok: true, value: result })
   assert.equal(f.currentCalls(), 0)
@@ -107,8 +107,8 @@ test('搜索可省略精确项，支持发现、单字和连字符查询；拒�
   for (const [index, query] of [undefined, '', '　# ', '宽', '-'].entries()) {
     const task = f.client.searchTopics(query === undefined ? {} : { query })
     assert.deepEqual(f.searches[index].input, expectedRequest(`/topics?${query === undefined ? '' : `query=${encodeURIComponent(query)}&`}limit=20`))
-    f.searches[index].reply({ items: [] })
-    assert.deepEqual(await task.result, { ok: true, value: { items: [] } })
+    f.searches[index].reply({ items: [], asOfMs: 60 })
+    assert.deepEqual(await task.result, { ok: true, value: { items: [], asOfMs: 60 } })
   }
   for (const input of [{ query: '😀' }, { query: 'a'.repeat(21) }, { query: '\uD800' }, { query: 'a&b' }, { cursor: 'old' }, { limit: 21 }])
     assert.deepEqual(await f.client.searchTopics(input as never).result, failure('BAD_REQUEST'))
@@ -135,16 +135,37 @@ test('搜索预算、服务输入错误、限流及断连不产生空成功或�
 
 test('搜索严格检查精确项、计数和响应边界', async () => {
   const f = fixture()
+  // Hub 的 TopicSearch 响应必须带 `asOfMs`（本次读取快照的可信毫秒时点）；缺它或类型不对都算违约。
   const malformed = [
-    { items: [], exactTopicId: null }, { items: [], exactTopicId: 'missing' },
-    { items: [{ ...topic, publicPostCount: 0 }] }, { items: [{ ...topic, name: 'Cafe\u0301' }] },
-    { items: [topic, { ...topic, topicId: 'other' }] }, { ok: true, data: { items: [] } }, { items: [], cursor: null },
+    { items: [] },
+    { items: [], exactTopicId: null },
+    { items: [], exactTopicId: 'missing' },
+    { items: [{ ...topic, publicPostCount: 0 }], asOfMs: 60 },
+    { items: [{ ...topic, name: 'Cafe\u0301' }], asOfMs: 60 },
+    { items: [topic, { ...topic, topicId: 'other' }], asOfMs: 60 },
+    { ok: true, data: { items: [], asOfMs: 60 } },
+    { items: [], cursor: null, asOfMs: 60 },
+    { items: [], asOfMs: '60' },
+    { items: [], asOfMs: 60, total: 0 },
   ]
   for (const [index, body] of malformed.entries()) {
     const task = f.client.searchTopics({ limit: 1 })
     f.searches[index].reply(body)
     assert.deepEqual(await task.result, failure('PROTOCOL'))
   }
+})
+
+test('Hub 现行 TopicSearch 响应（含 asOfMs）通过搜索契约，空结果不再被误判为违约', async () => {
+  const f = fixture()
+  const empty = f.client.searchTopics({ limit: 1 })
+  f.searches[0].reply({ items: [], asOfMs: 1750000000000 })
+  assert.deepEqual(await empty.result, { ok: true, value: { items: [], asOfMs: 1750000000000 } })
+  const hit = f.client.searchTopics({ query: '宽带', limit: 2 })
+  const body = { items: [topic], asOfMs: 1750000000001, exactTopicId: topic.topicId }
+  f.searches[1].reply(body)
+  assert.deepEqual(await hit.result, { ok: true, value: body })
+  assert.equal(f.searches.length, 2)
+  assert.equal(f.currentCalls(), 0)
 })
 
 test('已知零帖与未知话题分开，只有真正游客才走游客代次', async () => {
@@ -309,8 +330,8 @@ test('B6 当前 401 仅归原 B2 任务，同代 B2/R7 取消及清理，匿名�
   assert.equal(f.client.current()?.kind, 'unavailable')
   assert.deepEqual(await f.client.topicPosts(topic.topicId).result, failure('UNAVAILABLE', undefined, true))
   assert.equal(f.calls.length, 5)
-  f.searches[0].reply({ items: [topic] })
-  assert.deepEqual(await search.result, { ok: true, value: { items: [topic] } })
+  f.searches[0].reply({ items: [topic], asOfMs: 60 })
+  assert.deepEqual(await search.result, { ok: true, value: { items: [topic], asOfMs: 60 } })
   assert.equal(f.searches[0].cancelled, 0)
   assert.equal(f.searches.length, 1)
   await f.signIn()
@@ -370,8 +391,8 @@ test('同步换代后返回的原生任务也取消；取消失败只闭锁对�
   assert.equal(cancelled, 1)
   assert.deepEqual(await f.client.topicPosts(topic.topicId).result, failure('UNAVAILABLE', undefined, true))
   const search = f.client.searchTopics()
-  f.searches[0].reply({ items: [] })
-  assert.deepEqual(await search.result, { ok: true, value: { items: [] } })
+  f.searches[0].reply({ items: [], asOfMs: 60 })
+  assert.deepEqual(await search.result, { ok: true, value: { items: [], asOfMs: 60 } })
 })
 
 test('B6 换号后晚到的旧 B2 401 不影响新账号、R7 在途请求或新游标', async () => {
@@ -428,7 +449,7 @@ test('请求失效、主动取消及销毁都屏蔽晚到成功；没有回退�
   search.cancel()
   assert.deepEqual(await search.result, failure('CANCELLED'))
   assert.equal(f.searches[0].cancelled, 1)
-  f.searches[0].reply({ items: [topic] })
+  f.searches[0].reply({ items: [topic], asOfMs: 60 })
   f.change({ kind: 'guest', generation: 2 }, false)
   f.posts[0].reply(page([post]))
   assert.deepEqual(await posts.result, failure('SESSION_CHANGED'))
@@ -458,6 +479,6 @@ test('错权威/应用/环境及无会话端口闭锁受影响入口', async () 
   const anonymousOnly = fixture(member, {}, false)
   assert.deepEqual(await anonymousOnly.client.topicPosts(topic.topicId).result, failure('UNAVAILABLE', undefined, true))
   const task = anonymousOnly.client.searchTopics()
-  anonymousOnly.searches[0].reply({ items: [] })
-  assert.deepEqual(await task.result, { ok: true, value: { items: [] } })
+  anonymousOnly.searches[0].reply({ items: [], asOfMs: 60 })
+  assert.deepEqual(await task.result, { ok: true, value: { items: [], asOfMs: 60 } })
 })

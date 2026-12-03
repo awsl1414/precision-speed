@@ -135,7 +135,7 @@ const topicRows = computed(() => topics.value.map((topic, index) => ({
 const topicsFull = computed(() => topics.value.length >= maxDraftTopics)
 const topicLimitMessage = '已选满 5 个，移除后可以继续添加。'
 const topicCountLabel = computed(() => `${topics.value.length} / ${maxDraftTopics}`)
-const topicAddLabel = computed(() => topics.value.length ? '＋ 继续添加' : '＃ 添加话题')
+const topicAddLabel = computed(() => topics.value.length ? '＋ 继续添加' : '＃ 关联话题')
 const pickerOpen = ref(false)
 const pickerQuery = ref('')
 const pickerFromBody = ref(false)

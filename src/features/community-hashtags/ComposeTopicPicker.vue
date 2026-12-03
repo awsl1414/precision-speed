@@ -104,7 +104,7 @@ function selectTopic(topicId?: string) {
     open
     kind="sheet"
     long-content
-    title="添加话题"
+    title="关联话题"
     dismiss-label="关闭"
     :bottom-inset="bottomInset"
     :top-inset="topInset"
@@ -162,7 +162,7 @@ function selectTopic(topicId?: string) {
       <button class="community-primary topic-picker__full" @tap="selectTopic()">
         创建 #{{ candidate }}
       </button>
-      <text class="topic-picker__hint">名称将保留在草稿中。</text>
+      <text class="topic-picker__hint">帖子公开后，其他人才能找到这个话题。</text>
     </view>
   </ActionOverlay>
 </template>
