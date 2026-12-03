@@ -14,7 +14,7 @@
 
 - M0 合成夹具原文：前端基线 `fc3b7d7:openspec/changes/adapt-community-to-miniapp-hub/contract-fixtures.md`（Hub M0 `94d5889`）；旧 F8 的新 CloudBase 动作、旧 F9 的 V1 兼容以及空富字段等只供历史定位。
 - 前端原可选候选 `awsl1414/precision-speed-community-client-spec@a9af2cf` 的同路径 `tasks.md` 记录：Node 24.22.3 新套件 31/31；全套 133/135，基线 `45946b3` 重现两项旧信封夹具失败；定向 lint、类型、默认/受控/误配置微信构建和严格规格通过，全仓 lint 仍有既有问题。其受控选择及只读标志、独立会话、旧回执和合成上传只作历史证据；实际供应商未签、真实附件未开放。`dev@fc3b7d7` 不含该提交，不移植旧双路径或视作 C2 实测。
-- Hub B1 归档记录是受控文字/维护，不是标准启动或目标 R7；见 Hub `docs/miniapps/precision-speed/dispatch-plan.md` 的「R7-D 作者删除与案件保全对账」「B6 会话适配与回环联验对账」。R7-D 原报告位于 `task_101aef5155ac` 候选归档（Rust 维护 4/4、文字 7/7，既有 Bruno 19/19、26/26；新增删除序列待补 Bruno）。B6 前端候选 `docs/product/hub-session-verification.md` 与 Hub B6b `task_0a902189fe8f` 配对（已有 20 次会话回环 HTTP，不含社区消费者写入）。不把候选计为已合入。
+- Hub B1 归档记录是受控文字/维护，不是标准启动或目标 R7；见 Hub `docs/miniapps/precision-speed/dispatch-plan.md` 的「R7-D 作者删除与案件保全对账」「B6 会话适配与回环联验对账」。R7-D 原报告位于 `task_101aef5155ac` 候选归档（Rust 维护 4/4、文字 7/7，既有 Bruno 19/19、26/26；新增删除序列待补 Bruno）。B6 前端候选 `docs/product/hub-session-verification.md`（`ps-b6-hub-session` 工位产物，未合入本仓）与 Hub B6b `task_0a902189fe8f` 配对（已有 20 次会话回环 HTTP，不含社区消费者写入）。不把候选计为已合入。
 
 ## 2. 固定输入
 

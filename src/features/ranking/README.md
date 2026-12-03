@@ -11,7 +11,7 @@
 ## 生产引用：现状与迁移边界
 
 - 历史页已改接 Hub 本人成绩端口（`features/history/hub-results-*`）：本机记录与远端私存分开，预览、上榜、撤回、远端删除、认领和原回执查证都走同一会话作用域，不再使用本模块的旧云排行客户端、发布日志或微信会话。
-- `src/pages/community/compose.vue` → `features/community-author/score-attachment.ts` 与 `features/history/runtime.ts` 的 `hubHistoryResults`。附件选择器直接读 Hub 的 `GET /me/results`，用私存 `resultId` 和不透明私存版本组装 `{resultId, expectedRevision}`，不接受本机历史、旧登记或榜单 ID。
+- `src/community/pages/compose.vue` → `features/community-author/score-attachment.ts` 与 `features/history/runtime.ts` 的 `hubHistoryResults`。附件选择器直接读 Hub 的 `GET /me/results`，用私存 `resultId` 和不透明私存版本组装 `{resultId, expectedRevision}`，不接受本机历史、旧登记或榜单 ID。
 - 社区读写、作者、登录和举报维护只有 Hub 一个来源：`features/community-author/sources.ts` 与 `features/moderation/sources.ts` 在 `platform/wechat/hub-runtime.ts` 的受信装配成功时给出 Hub 端口，未装配时给出闭锁端口。页面只看装配层给出的结论，不按后端分支。
 - 配图走 `features/community-media` 的 Hub 出口；随帖测速附件 Hub 尚未交付，带附件的提交会被 Hub 以未实现拒绝。用户已选的图片和附件不会被剥离后照发。
 - 旧云排行客户端（`client.ts`、`page-state.ts`、`view-state.ts` 与 `RankingCloudPort`、`tests/ranking-client/{client,page-state}.test.ts`）已在 S0 删除，排行只保留 Hub 榜单与匿名比较。
@@ -24,10 +24,12 @@
 
 ```sh
 PS_SCORE_FIXTURE=/path/to/fixture-v1.json node --test tests/ranking-client/{anonymous-board,anonymous-ranking-page}.test.ts
-VITE_PRECISION_SPEED_HUB_ORIGIN=https://hub.example.invalid VITE_PRECISION_SPEED_HUB_APP=ps-a VITE_PRECISION_CLOUD_ENV=ps-cloud-fixture pnpm build:web
+VITE_PRECISION_SPEED_HUB_ORIGIN=https://hub.example.invalid VITE_PRECISION_SPEED_HUB_APP=ps-a pnpm build:web
 PS_RANKING_CHROME=/path/to/Chrome node --test tests/ranking-client/rendered-ranking.test.ts
 ```
 
-实测 Node 26.13.1 / weapp-vite 7.12.2 / Chrome 158：排行、历史公开和广告共 85 个相关合成用例通过；另一个真实编译 Web 页的离线测试通过。定向 `vue-tsc --strict`（继承 `.weapp-vite/tsconfig.app.json`，入口限排行页、比较组件和生成声明）、`tsc --strict`、`eslint --max-warnings 0`、两份 SFC 的 Stylelint、微信和 Web 构建均通过；Web 有体积提示。定向 OpenSpec `add-mini-program-experience` 严格校验通过，未更改任务或规格。额外运行项目级 `pnpm typecheck` 仍在未改的 `src/features/community-hashtags/hub-topic-client.test.ts` 报 Node 声明和分支收窄错误。
+该命令原先注入的 `VITE_PRECISION_CLOUD_ENV` 已随退云删除：`src/` 内已无该键的读取方，保留它只会让读者以为构建仍有云环境分支。
+
+实测 Node 26.13.1 / weapp-vite 7.12.2 / Chrome 158：排行、历史公开和广告共 85 个相关合成用例通过；另一个真实编译 Web 页的离线测试通过。定向 `vue-tsc --strict`（继承 `.weapp-vite/tsconfig.app.json`，入口限排行页、比较组件和生成声明）、`tsc --strict`、`eslint --max-warnings 0`、两份 SFC 的 Stylelint、微信和 Web 构建均通过；Web 有体积提示。定向 OpenSpec `add-mini-program-experience` 严格校验通过，未更改任务或规格。额外运行项目级 `pnpm typecheck` 仍在未改的 `src/features/community-hashtags/hub-topic-client.test.ts`（该测试文件此后已不在仓内，记录保留原样）报 Node 声明和分支收窄错误。
 
 本切片未运行全仓测试、真实 Hub 联调、微信 IDE 或真机；需在获准端口和可信比较资格链分别接入后做正向验收。

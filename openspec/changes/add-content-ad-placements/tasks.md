@@ -2,8 +2,8 @@
 
 ## 1. 广告位
 
-- [x] 1.1 接入帖子详情广告位并保持写回复固定。本地验证零条、一条和两条以上有效回复的门槛，覆盖待重试图片、操作暂停及固定栏可读区域。 [列表回归](../../../tests/advertising/inline-ad-list.test.ts) · [宿主测试](../../../tests/advertising/inline-ad-host.test.ts) · [公开帖子详情](../../../src/pages/community/detail.vue)
-- [x] 1.2 接入话题与历史列表广告位。话题按筛选和移除后的可见帖子计数，在分页达标、刷新降至门槛以下及恢复后分别验证；历史沿用第五条后的锚点和门槛回归。 [列表回归](../../../tests/advertising/inline-ad-list.test.ts) · [列表门槛测试](../../../tests/advertising/session.test.ts) · [历史列表](../../../src/pages/history/index.vue) · [话题页](../../../src/pages/community/topic.vue)
+- [x] 1.1 接入帖子详情广告位并保持写回复固定。本地验证零条、一条和两条以上有效回复的门槛，覆盖待重试图片、操作暂停及固定栏可读区域。 [列表回归](../../../tests/advertising/inline-ad-list.test.ts) · [宿主测试](../../../tests/advertising/inline-ad-host.test.ts) · [公开帖子详情](../../../src/community/pages/detail.vue)
+- [x] 1.2 接入话题与历史列表广告位。话题按筛选和移除后的可见帖子计数，在分页达标、刷新降至门槛以下及恢复后分别验证；历史沿用第五条后的锚点和门槛回归。 [列表回归](../../../tests/advertising/inline-ad-list.test.ts) · [列表门槛测试](../../../tests/advertising/session.test.ts) · [历史列表](../../../src/history/pages/index.vue) · [话题页](../../../src/community/pages/topic.vue)
 
 ## 2. 展示策略和验收
 

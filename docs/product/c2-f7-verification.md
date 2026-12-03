@@ -2,10 +2,12 @@
 
 `PS.COMMUNITY.C2-F7.Apply` · Orca `task_f1ccf8bc54b3`。已交付**未接页面、未注册、未启用**的小程序专属传输和业务确认接缝。仅用离线替身验证前端，不签 F7 双仓联验、正式 2.2 或完整 C2，不批准合入或发布。
 
+本页提到的 `src/platform/wechat/{community-hub,community-hub-wire,community-hub-http,hub-session,hub-session-wire}.ts`、`src/features/community/hub-text-controller.ts`、`src/features/community-author/hub-author-actions.ts` 与 `tests/community-hub/*` 均为候选工位产物，未合入本仓；引用它们只为保存当时的候选证据，不代表仓内存在。
+
 ## 固定输入与逐文件恢复
 
 - 初始工位干净；前端 `HEAD` 与 `dev` 前后均为 `fc3b7d77071c1aceab2bb24dc380f8c2d28c29c0`。按主树[双仓收尾](openspec-stage-closeout.md)、`adapt-community-to-miniapp-hub` 活动变更 F7/F8 与第 8 节、Hub `add-precision-speed-community` 3.x 核对。前端基线快照中的 `moreTopics` 和旧 F8 回退示例是历史记录，本候选使用现行 `remainingTopicCount` 及同源待查；未改规格或勾选。
-- 唯一前端底稿：`~/orca/workspaces/precision-speed/ps-c2-text-owner`。10 个实现/测试文件按路径 C locale 排序，`shasum -a 256` 原行再散列为 `321e8df4f9050106602c3b9faad095aa96e454f69f188f2450a3ad60ad24da8a`（不含报告及下述 B6）。`src/platform/wechat/hub-session.ts` 为 `bbfc1c2e1fbd437aefb5298dd8ed05b10bb9d59d3c06c13e05ca7c839f8352c2`，`src/platform/wechat/hub-session-wire.ts` 为 `0f5fe1e4a04383f7c4d0be15ac795ab10c43a1c3b89d272a12b09b1f860fbcd0`。逐项复原后 12/12；结束时回读源工位与归档原件，各 12/12，**原件未变化**，B6 在本候选也未改变。不复制源报告、本机配置、构建注册或历史 CloudBase 兼容。
+- 唯一前端底稿：`~/orca/workspaces/precision-speed/ps-c2-text-owner`。10 个实现/测试文件按路径 C locale 排序，`shasum -a 256` 原行再散列为 `321e8df4f9050106602c3b9faad095aa96e454f69f188f2450a3ad60ad24da8a`（不含报告及下述 B6）；下述 B6 的会话内核与 wire 两个文件为 `ps-b6-hub-session` 工位产物、未合入本仓，当时散列分别为 `bbfc1c2e1fbd437aefb5298dd8ed05b10bb9d59d3c06c13e05ca7c839f8352c2`（会话内核）和 `0f5fe1e4a04383f7c4d0be15ac795ab10c43a1c3b89d272a12b09b1f860fbcd0`（wire）。逐项复原后 12/12；结束时回读源工位与归档原件，各 12/12，**原件未变化**，B6 在本候选也未改变。不复制源报告、本机配置、构建注册或历史 CloudBase 兼容。
 - Hub 基线 `f024ee442cf089d88711bac5c6085c762e6838b8` 的 R7+B2 标准装配候选。只读 `~/.local/state/miniapp-hub/orca-closeout/r7-b2-runtime.Wwf0muyl/`：`candidate.patch` SHA-256 `31ce9c5f015ca16b74b19f96e98537dfa1f08e0838ccaa75592e34c60faddd50`；只从候选 `docs/api/openapi.json` 验 SHA-256 `ce477724cc9d10fc1a6f246c15cc11baa9f55daf8fbe83af841d768cd76a0b64`。OpenAPI 和 10 个话题 Bruno 源文件与归档逐项一致。已有 `bruno-topics.log`/`topics-summary.json`：10/10 请求场景、10 测试断言及 10 响应断言，0 缺失/跳过；这些是已核 Hub 输出，不计作本次前端证据。逐项对照正规化 Café 查询/`exactTopicId`、概要前两项＋余 1、详情全量、编码 `%25` 错误、重复名之后原位置 2 的拒审、末帖删除后零帖直达/搜索消失。工作区 P2 头像擦除路径实际 `408`、预期 `204`，候选不签工作区通过或发布；本轮不启动 Hub、库或原执行工位，不重跑先前 79 请求文字双仓回环。
 
 ## 接缝与合同边界

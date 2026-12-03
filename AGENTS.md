@@ -33,8 +33,10 @@ Precision Speed 是使用 weapp-vite、wevu 和 Vue SFC 的微信网络测速小
 
 ## 后端接入与迁移
 
-- 首版使用微信云开发。页面和业务逻辑调用稳定的业务接口，微信云开发 SDK、云环境标识与厂商特有的请求和错误格式由适配层处理。根据运行环境注入服务入口与接入配置。
-- 新增后端能力时，先定义业务输入、输出和失败语义，再实现当前需要的云开发接入。为自有后端预留同一接口，并通过同一组契约用例验证接入方。根据实际迁移需求补齐新后端实现。
+- Miniapp Hub 是唯一后端。微信云开发已退出：`wx.cloud`、云函数与云环境标识均已从代码和构建中删除，不得重新引入，也不保留第二条后端路径、双写、代理或回退。
+- Hub 只经受信装配接入。`src/platform/wechat/hub-runtime.ts` 是唯一装配入口，页面与业务模块只调用 `src/platform/hub/*` 的稳定接口（会话、成绩、社区）；接线细节、鉴权与错误格式留在该层，页面不直接拼 HTTP、不读环境变量。
+- 配置经 `VITE_PRECISION_SPEED_HUB_*` 注入，门控 `VITE_PRECISION_SPEED_HUB_TRUSTED` 不是 `1` 即闭锁：关闭或缺配置时对应路径零请求、零登录，只保留本机能力，不降级到其他后端。
+- 新增后端能力时，先定义业务输入、输出和失败语义，再实现 Hub 接入；为同一接口保留契约用例，验证接入方而不只验证 HTTP 形状。
 
 ## 文档职责
 
@@ -79,7 +81,7 @@ Precision Speed 是使用 weapp-vite、wevu 和 Vue SFC 的微信网络测速小
 
 - This project supports both `weapp-vite` and `wv` CLI commands.
 - Treat `weapp-vite dev` and `wv dev` as equivalent forms.
-- Prefer project scripts such as `pnpm dev`, `pnpm build`, `pnpm open`, and `pnpm g` before ad-hoc shell commands.
+- Prefer project scripts such as `pnpm dev`, `pnpm build`, `pnpm open`, `pnpm spec`, and `pnpm typecheck` before ad-hoc shell commands.
 - Use `weapp-vite prepare` or `wv prepare` when managed support files under `.weapp-vite/` need to be refreshed.
 - Prefer `weapp-vite screenshot` or `wv screenshot` for mini-program screenshot acceptance.
 - Prefer `weapp-vite compare` or `wv compare` for mini-program screenshot diff, baseline comparison, and visual regression checks.
