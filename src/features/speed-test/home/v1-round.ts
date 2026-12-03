@@ -83,7 +83,15 @@ interface Run {
   phase?: Exclude<SpeedTestRunningState['phase'], 'connecting'>
   probeMs?: number
   controlKind?: RoundCandidate['control']['kind']
+  // 仪表盘实时读数；只服务运行态展示，不进入 completed 与最终成绩。
+  reading: number | null
+  // 上一次实时读数发布时的时钟，用于按秒节流。
+  readingAt?: number
 }
+
+// 仪表盘实时读数的发布间隔。高带宽下 onChunk 每秒可达数十次，逐块 publish 会让状态
+// 变更以 chunk 频率打进渲染层（setData），反而拖慢测速本身。
+const READING_INTERVAL_MS = 1_000
 
 const candidateFailure: Record<Exclude<CandidateRead['kind'], 'ready'>, V1StopReason> = {
   'cancelled': 'cancelled',
@@ -154,8 +162,45 @@ export function createV1RoundSession(deps: Dependencies) {
 
   function progress(run: Run, phase: SpeedTestRunningState['phase'], flags?: Pick<SpeedTestRunningState, 'checkingConnection' | 'waitingForCandidates'>) {
     if (active === run) {
-      publish({ status: 'running', roundId: run.id, phase, reading: null, completed: run.completed, ...details(run), ...flags })
+      publish({ status: 'running', roundId: run.id, phase, reading: run.reading, completed: run.completed, ...details(run), ...flags })
     }
+  }
+
+  // 进入新阶段：上一阶段的实时读数不能停在仪表盘上冒充本阶段读数，先回到待测占位。
+  function enter(run: Run, phase: Exclude<SpeedTestRunningState['phase'], 'connecting'>) {
+    run.phase = phase
+    run.reading = null
+    run.readingAt = undefined
+    progress(run, phase)
+  }
+
+  // 实时读数按 READING_INTERVAL_MS 节流；首个有效上报直接放行，避免等满一个间隔才出现读数。
+  function report(run: Run, direction: Direction, bytes: number, elapsedMs: number) {
+    // 方向对不上说明上报来自已结束的方向，不能写进当前阶段的读数。
+    if (active !== run || run.phase !== direction) {
+      return
+    }
+    const at = clock.now()
+    if (run.readingAt !== undefined && at - run.readingAt < READING_INTERVAL_MS) {
+      return
+    }
+    const rate = bytes * 8 / (elapsedMs * 1000)
+    if (!Number.isFinite(rate) || rate <= 0) {
+      return
+    }
+    run.readingAt = at
+    run.reading = rate
+    progress(run, direction)
+  }
+
+  // 延迟阶段每次采样完成即更新仪表盘。三次采样的聚合方式（中位数或最小值）由测量口径
+  // 决定，这里只暴露已经测到的那一个值，不在展示层参与聚合。
+  function publishSample(run: Run, elapsedMs: number) {
+    if (active !== run) {
+      return
+    }
+    run.reading = elapsedMs
+    progress(run, 'latency')
   }
 
   function track<T>(run: Run, create: () => RoundOperation<T>): Promise<T> {
@@ -229,8 +274,7 @@ export function createV1RoundSession(deps: Dependencies) {
     run.probeMs = selected.elapsedMs
     const { candidate, identity, adapter } = selected.node
     run.controlKind = candidate.control.kind
-    run.phase = 'latency'
-    progress(run, 'latency')
+    enter(run, 'latency')
     const latency: number[] = []
     for (let index = 0; index < 3; index++) {
       if (active !== run) {
@@ -242,14 +286,14 @@ export function createV1RoundSession(deps: Dependencies) {
         return
       }
       latency.push(sample.elapsedMs)
+      publishSample(run, sample.elapsedMs)
     }
     if (active !== run) {
       return
     }
     const latencyMs = latencyMedian(latency.map(elapsedMs => ({ elapsedMs })))
     run.completed = { latencyMs }
-    run.phase = 'download'
-    progress(run, 'download')
+    enter(run, 'download')
     if (active !== run) {
       return
     }
@@ -273,9 +317,9 @@ export function createV1RoundSession(deps: Dependencies) {
       isCurrent: () => active === run,
       onDownload(reading) {
         receiveDirection('download', reading)
-        run.phase = 'upload'
-        progress(run, 'upload')
+        enter(run, 'upload')
       },
+      onProgress: (direction, bytes, elapsedMs) => report(run, direction, bytes, elapsedMs),
     }))
     if (active !== run) {
       return
@@ -395,6 +439,7 @@ export function createV1RoundSession(deps: Dependencies) {
         releases: new Set(),
         completed: {},
         limited: {},
+        reading: null,
       }
       active = run
       let useIpHint = false
