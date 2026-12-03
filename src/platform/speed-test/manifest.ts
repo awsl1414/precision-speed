@@ -16,7 +16,7 @@ function variableMethod(profile: 'wifi' | 'conservative', methodId: string) {
     uploadStepBytes: 32 * 1024,
     maxDownloadBytes: (wifi ? 8 : 2) * 1024 * 1024,
     maxUploadBytes: (wifi ? 4 : 1) * 1024 * 1024,
-    sampling: '延迟三次取中位数，下载与上传各取一个探针和一个正式样本。正式样本以 1250 ms 为目标，取档位内的整步长',
+    sampling: '延迟三次取最小值，下载与上传各取一个探针和一个正式样本。正式样本以 1250 ms 为目标，取档位内的整步长',
     timing: '从调用到完整响应。吞吐按两个样本的合规字节之和与耗时之和计算',
     byteRules: '下载为未压缩的确长二进制，上传为原始二进制并由服务端完整回执确认有效字节',
   })

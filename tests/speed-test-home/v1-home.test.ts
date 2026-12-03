@@ -199,7 +199,7 @@ async function direction(r: Rig, kind: 'download' | 'upload', override: object =
   await setImmediate()
 }
 
-test('N01/N05/N06: 已配置的匿名候选、原轮隐私快照、固定站点双向、时延中位数及当次投影', async () => {
+test('N01/N05/N06: 已配置的匿名候选、原轮隐私快照、固定站点双向、时延最小值及当次投影', async () => {
   const r = rig()
   const seen: string[] = []
   const stop = r.home.subscribe(({ state }) => seen.push(state.status === 'running' ? state.phase : state.status))
@@ -236,7 +236,7 @@ test('N01/N05/N06: 已配置的匿名候选、原轮隐私快照、固定站点�
     probeMs: 11,
     controlKind: 'https-request',
     budgetLimited: { upload: true },
-    result: { nodeLabel: node.label, completedAt: clockMs + 1628, networkType: 'wifi', latencyMs: 28, downloadMbps: 0.512, uploadMbps: 1.024 },
+    result: { nodeLabel: node.label, completedAt: clockMs + 1628, networkType: 'wifi', latencyMs: 19, downloadMbps: 0.512, uploadMbps: 1.024 },
   })
   assert.deepEqual(await round.completion, {
     ...r.calls[0].identity,
@@ -244,7 +244,7 @@ test('N01/N05/N06: 已配置的匿名候选、原轮隐私快照、固定站点�
     nodeLabel: node.label,
     networkType: 'wifi',
     completedAtMs: clockMs + 1628,
-    latencyMs: 28,
+    latencyMs: 19,
     download: { bytes: 65536, elapsedMs: 1024, limited: false },
     upload: { bytes: 65536, elapsedMs: 512, limited: true },
   })
@@ -364,7 +364,7 @@ test('N05: 上传不同轮回执或无响应时保留证实的下行，不产完
     assert.equal(await handle.completion, undefined)
     assert.equal(state.failedPhase, 'upload')
     assert.equal(state.reason, timeout ? 'timeout' : 'protocol')
-    assert.deepEqual(state.completed, { latencyMs: 28, downloadMbps: 0.512 })
+    assert.deepEqual(state.completed, { latencyMs: 19, downloadMbps: 0.512 })
     assert.equal(r.calls.length, 6)
     assert.equal(r.closes, 1)
   }
@@ -575,7 +575,7 @@ test('S01/S02/F08: 首页重复开始同一轮，本机先保存，原动作一�
     nodeLabel: node.label,
     completedAt: clockMs + 1628,
     networkType: 'wifi',
-    latencyMs: 28.25,
+    latencyMs: 19,
     downloadMbps: 0.512,
     uploadMbps: 1.024,
   }, legacy] })
@@ -585,7 +585,7 @@ test('S01/S02/F08: 首页重复开始同一轮，本机先保存，原动作一�
     nodeId: node.id,
     methodId: score.summary.methodId,
     completedAtMs: clockMs + 1628,
-    latencyMs: 28,
+    latencyMs: 19,
     downloadBps: 512_000,
     uploadBps: 1_024_000,
   } } }])

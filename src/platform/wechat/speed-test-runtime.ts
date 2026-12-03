@@ -6,7 +6,7 @@ import { REPORTING_POLICY_DEFAULTS } from '../speed-test/reporting'
 import { createWechatCandidatePort } from './candidates'
 import { hubTrustedEnabled } from './hub-env'
 import { hubTrustedReportingSources } from './hub-runtime'
-import { createWechatMeasurementAdapter, SPEEDTEST_CN_V2_ADAPTER_ID, SPEEDTEST_CN_V2_METHOD_ID } from './measurement-adapter'
+import { createWechatMeasurementAdapter, SPEEDTEST_CN_V3_ADAPTER_ID, SPEEDTEST_CN_V3_METHOD_ID } from './measurement-adapter'
 import { networkInformation, wechatSpeedTestConnection } from './network'
 import { createWechatReportingPort } from './reporting-port'
 
@@ -33,7 +33,7 @@ const trusted = hubTrustedEnabled
       return {
         clock,
         candidates: createWechatCandidatePort({ clock }),
-        adapterFor: (id: string) => id === SPEEDTEST_CN_V2_ADAPTER_ID ? adapter : undefined,
+        adapterFor: (id: string) => id === SPEEDTEST_CN_V3_ADAPTER_ID ? adapter : undefined,
       }
     })()
   : undefined
@@ -44,7 +44,7 @@ const trusted = hubTrustedEnabled
 const reporting = trusted && hubTrustedReportingSources
   ? createWechatReportingPort({
       ...hubTrustedReportingSources,
-      methodId: SPEEDTEST_CN_V2_METHOD_ID,
+      methodId: SPEEDTEST_CN_V3_METHOD_ID,
       policy: REPORTING_POLICY_DEFAULTS,
       now: clock.calendarNow,
     })

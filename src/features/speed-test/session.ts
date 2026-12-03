@@ -29,7 +29,7 @@ import {
   FORMAL_SAMPLE_LIMIT_MS,
   formalSampleBytes,
   getSpeedTestTrafficLimits,
-  latencyMedian,
+  latencyMin,
   PING_LIMIT_MS,
   PROBE_LIMIT_MS,
   ROUND_LIMIT_MS,
@@ -368,14 +368,14 @@ export function createSpeedTest(deps: SpeedTestDependencies): SpeedTestSession {
   async function measureLatency(round: Round, channel: SpeedTestChannel): Promise<number> {
     showProgress(round, 'latency', null)
     const samples: SpeedTestLatencySample[] = []
-    let median = 0
+    let lowest = 0
     for (let i = 0; i < 3; i++) {
       const sample = await send(round, PING_LIMIT_MS, context => channel.ping(context))
       samples.push(sample)
-      median = latencyMedian(samples)
-      showProgress(round, 'latency', median)
+      lowest = latencyMin(samples)
+      showProgress(round, 'latency', lowest)
     }
-    return median
+    return lowest
   }
 
   async function measureThroughput(

@@ -7,7 +7,7 @@ import type {
 
 export const ROUND_LIMIT_MS = 30_000
 export const CONNECTION_LIMIT_MS = 1_000
-export const PING_LIMIT_MS = 2_000
+export const PING_LIMIT_MS = 2_500
 export const PROBE_LIMIT_MS = 3_000
 export const FORMAL_SAMPLE_LIMIT_MS = 8_000
 export const DOWNLOAD_PROBE_BYTES = 64 * 1024
@@ -55,17 +55,20 @@ export function getSpeedTestTrafficLimits(connection: ConnectionType): {
   }
 }
 
-export function latencyMedian(samples: readonly SpeedTestLatencySample[]): number {
-  const elapsed = samples.map(({ elapsedMs }) => {
+// 正式延迟取三次往返中的最小值：中位数会掺入排队与主线程抖动，最小值才接近链路本身的下界。
+// 三次采样之间不做任何重试或替换，取消、超时与失败同样按原样终止本轮。
+export function latencyMin(samples: readonly SpeedTestLatencySample[]): number {
+  let lowest = Number.POSITIVE_INFINITY
+  for (const { elapsedMs } of samples) {
     if (!Number.isFinite(elapsedMs) || elapsedMs < 0) {
       throw new SpeedTestError('timing')
     }
-    return elapsedMs
-  }).sort((a, b) => a - b)
-  const middle = Math.floor(elapsed.length / 2)
-  return elapsed.length % 2 === 0
-    ? elapsed[middle - 1] / 2 + elapsed[middle] / 2
-    : elapsed[middle]
+    lowest = Math.min(lowest, elapsedMs)
+  }
+  if (!Number.isFinite(lowest)) {
+    throw new SpeedTestError('timing')
+  }
+  return lowest
 }
 
 export function formalSampleBytes(probe: SpeedTestThroughputSample, limit: number): number {

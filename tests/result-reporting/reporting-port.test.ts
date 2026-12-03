@@ -23,7 +23,7 @@ const POLICY = Object.freeze({ maxSubmitAgeMs: 3_600_000, receiptWindowMs: 604_8
 const CREDENTIAL_TTL_MS = 86_400_000
 const SUMMARY = Object.freeze({
   nodeId: 'fixture-site-a',
-  methodId: 'speedtest-cn-v2',
+  methodId: 'speedtest-cn-v3',
   completedAtMs: NOW - 1_000,
   downloadBps: 512_000,
   uploadBps: 1_024_000,

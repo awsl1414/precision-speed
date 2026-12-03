@@ -17,7 +17,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { applicableCandidates, rankCandidates } from '../../src/features/speed-test/candidates.ts'
 import { createSpeedTest, getSpeedTestTrafficLimits } from '../../src/features/speed-test/index.ts'
-import { throughputMbps } from '../../src/features/speed-test/measurement.ts'
+import { latencyMin, throughputMbps } from '../../src/features/speed-test/measurement.ts'
 
 const KIB = 1024
 const MIB = 1024 * KIB
@@ -279,7 +279,8 @@ function lookupFixture() {
 
 async function reachUpload(fixture: Fixture): Promise<void> {
   await flush()
-  for (const elapsed of [62, 0, 25, 100, 300]) {
+  // 三次正式往返取最小值：样本递减并夹一个回升值，验证读数不会被后到的更大样本抬高。
+  for (const elapsed of [62, 31, 25, 100, 300]) {
     await fixture.complete(elapsed)
   }
 }
@@ -308,9 +309,9 @@ test('按同通道顺序发出七个单飞请求，发布暂时读数并提交�
   await fixture.complete(400)
 
   assert.deepEqual(requests.map(({ phase, bytes, context }) => [phase, bytes, context.seq, context.timeoutMs]), [
-    ['latency', undefined, 2, 2000],
-    ['latency', undefined, 3, 2000],
-    ['latency', undefined, 4, 2000],
+    ['latency', undefined, 2, 2500],
+    ['latency', undefined, 3, 2500],
+    ['latency', undefined, 4, 2500],
     ['download', 64 * KIB, 5, 3000],
     ['download', 768 * KIB, 6, 8000],
     ['upload', 32 * KIB, 7, 3000],
@@ -354,7 +355,7 @@ test('按同通道顺序发出七个单飞请求，发布暂时读数并提交�
     nodeLabel: '测试节点',
     methodId: 'measure-v1-wifi',
     latencyMs: 25,
-    completedAt: CALENDAR_MS + 987,
+    completedAt: CALENDAR_MS + 1018,
     networkType: 'wifi',
   })
   assertClose(downloadMbps, 17.03936)
@@ -380,6 +381,20 @@ test('速率按字节总量和耗时总量计算，保留十进制原始精度',
     { bytes: 131072, elapsedMs: 300 },
   ]) - 3.93216) < 1e-12)
   assert.ok(Math.abs(throughputMbps([{ bytes: 32768, elapsedMs: 100 }]) - 2.62144) < 1e-12)
+})
+
+test('正式延迟取三次往返的最小值，无效计时或空样本不产出读数', () => {
+  // 中位数会得到 31、末样本会得到 25；只有取最小能选到 19。
+  assert.equal(latencyMin([{ elapsedMs: 62 }, { elapsedMs: 19 }, { elapsedMs: 31 }]), 19)
+  assert.equal(latencyMin([{ elapsedMs: 0 }, { elapsedMs: 0 }]), 0)
+  for (const samples of [
+    [],
+    [{ elapsedMs: -1 }],
+    [{ elapsedMs: Number.NaN }],
+    [{ elapsedMs: Number.POSITIVE_INFINITY }],
+  ]) {
+    assert.throws(() => latencyMin(samples), { kind: 'timing' })
+  }
 })
 
 test('快速样本按网络档封顶，慢速样本使用协议最小档', async () => {
@@ -575,7 +590,7 @@ test('点击时固定清单，读取连接后查询一次出口，按档位探�
   assert.equal(fixture.requests.length, 0)
   fixture.probes[0].resolve({ elapsedMs: 100 })
   await flush()
-  for (const elapsed of [62, 0, 25, 100, 300, 100, 400]) {
+  for (const elapsed of [62, 31, 25, 100, 300, 100, 400]) {
     await fixture.complete(elapsed)
   }
   assert.equal(fixture.probes.length, 2)
@@ -1001,9 +1016,9 @@ test('单个请求达到阶段上限时终止，即使请求句柄一直不结�
   const fixture = setup()
   const outcome = fixture.testSession.start()
   await flush()
-  fixture.clock.advanceTo(1999)
+  fixture.clock.advanceTo(2499)
   assert.equal(fixture.testSession.getState().status, 'running')
-  fixture.clock.advanceTo(2000)
+  fixture.clock.advanceTo(2500)
   assert.deepEqual(await outcome, { status: 'stopped', roundId: 'round-1', reason: 'timeout', completed: {} })
   assert.equal(fixture.requests[0].aborts, 1)
   fixture.assertClean()
@@ -1125,7 +1140,7 @@ test('阶段切换前达到截止时不发起后续请求或转入已完成指�
     }
   })
   await flush()
-  for (const elapsed of [62, 0, 25]) {
+  for (const elapsed of [62, 31, 25]) {
     await fixture.complete(elapsed)
   }
   assert.equal(fixture.requests.length, 3)

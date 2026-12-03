@@ -6,6 +6,8 @@ import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measur
 import { ascii, candidate, fakeClock, fakeConnectSocket, fakeRequester } from './fixture.ts'
 
 // 直接走候选层真实代码路径：适配器返回的事实必须同时过同轮、同站、字节和截止校验。
+// 下行默认四条连接并行，所以一次下载会先登记 4 个 GET，上传排在第 5 位。
+const DOWNLOAD_LANES = 4
 function rig(requestBytes = 65536) {
   const clock = fakeClock(1000)
   const requester = fakeRequester()
@@ -38,9 +40,11 @@ test('候选层收到真实适配器事实：下载达上限、上传回执一�
   requester.chunk(0, new ArrayBuffer(32768))
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(download.aborted, 1)
+  // 达到预算时其余连接也必须停下，否则尾量会白耗用户流量。
+  assert.deepEqual(requester.calls.slice(0, DOWNLOAD_LANES).map(call => call.aborted), Array.from({ length: DOWNLOAD_LANES }).fill(1))
 
   // 上传：宿主回执必须等于发送字节。短窗达上限会被候选层标 limited，这是预期口径。
-  const upload = requester.calls[1]!
+  const upload = requester.calls[DOWNLOAD_LANES]!
   assert.equal(upload.options.method, 'POST')
   clock.advance(300)
   upload.options.success({ statusCode: 200, data: ascii('upload size:65536'), header: {} })
@@ -57,10 +61,14 @@ test('回执不一致时上传失败，轮次只得到 partial 而不是伪造�
   await new Promise(resolve => setImmediate(resolve))
   // 用低于上限、但有效结束的下载，避免达到上限时适配器主动 abort 而跳过上传阶段。
   clock.advance(100)
-  requester.calls[0]!.options.success({ statusCode: 200, data: new ArrayBuffer(station.budget.downloadMaxBytes - 1), header: {} })
+  // 四条连接各自的正文合计 65535（预算 65536 少一字节），所以读数不是达上限样本。
+  const bodies = [16384, 16384, 16384, 16383]
+  for (const [index, bytes] of bodies.entries()) {
+    requester.calls[index]!.options.success({ statusCode: 200, data: new ArrayBuffer(bytes), header: {} })
+  }
   await new Promise(resolve => setImmediate(resolve))
   clock.advance(300)
-  requester.calls[1]!.options.success({ statusCode: 200, data: ascii('upload size:65535'), header: {} })
+  requester.calls[DOWNLOAD_LANES]!.options.success({ statusCode: 200, data: ascii('upload size:65535'), header: {} })
   assert.deepEqual(await job.result, {
     kind: 'partial',
     reason: 'failed',
