@@ -4,7 +4,7 @@ import type { TopicSearchState } from './topic-search'
 import { computed, onUnmounted, ref, shallowRef, watch } from 'wevu'
 import { isUnicodeWhitespace, validateTopicName } from '../../../shared/community/topic-name'
 import ActionOverlay from '../../components/ActionOverlay.vue'
-import { onTopicBindingChange, searchCommunityTopics, selectCommunityTopic } from './public-runtime'
+import { createCommunityTopic, onTopicBindingChange, searchCommunityTopics, selectCommunityTopic } from './public-runtime'
 import { createTopicSearch } from './topic-search'
 
 const props = defineProps<{
@@ -51,9 +51,14 @@ const exactId = computed(() => state.value.status === 'ready' ? state.value.resu
 const exactTopic = computed(() => items.value.find(item => item.topicId === exactId.value))
 const resultsLabel = computed(() => recent.value ? '近期话题' : '搜索结果')
 const resultRows = computed(() => items.value.filter(item => item.topicId !== exactId.value))
-const candidate = computed(() => ready.value && !recent.value && !exactId.value && name.value.ok ? name.value.displayName : '')
+// 新话题只依赖本地名称校验，不依赖搜索回包：输入 "路由器" 时按钮应立刻稳定出现，
+// 不能等结果回来才从「正在搜索」切到「创建」再闪一下。同名的搜索结论仅用于阻止重复创建。
+const candidate = computed(() => recent.value || !name.value.ok ? '' : name.value.displayName)
+// 搜索回包仍是上一段输入时，不能据此断言「暂无同名话题」。
+const pending = computed(() => state.value.query !== undefined && state.value.query !== query.value)
+const mayCreate = computed(() => !!candidate.value && !exactTopic.value && (ready.value || searching.value))
 const emptyRecent = computed(() => ready.value && recent.value && items.value.length === 0)
-const emptySearch = computed(() => ready.value && !recent.value && !candidate.value && items.value.length === 0)
+const emptySearch = computed(() => ready.value && !recent.value && !exactId.value && !candidate.value && items.value.length === 0)
 
 function setQuery(value: string) {
   query.value = value
@@ -89,10 +94,20 @@ function retry() {
 }
 
 function selectTopic(topicId?: string) {
-  if (state.value.status !== 'ready') {
+  // 新建只需本段输入的名称，不要求搜索已回包；已有话题仍要求本段查询已就绪。
+  // 迟到回包由 `selectCommunityTopic` 用 result 与 query 的绑定关系拒绝，不会选到旧查询的结果。
+  const current = state.value
+  if (topicId !== undefined) {
+    if (current.status !== 'ready') {
+      return
+    }
+  }
+  else if (!mayCreate.value) {
     return
   }
-  const selection = selectCommunityTopic(state.value.result, topicId)
+  const selection = topicId !== undefined && current.status === 'ready'
+    ? selectCommunityTopic(current.result, topicId)
+    : createCommunityTopic(query.value)
   if (selection) {
     emit('select', selection)
   }
@@ -128,7 +143,8 @@ function selectTopic(topicId?: string) {
       <text class="topic-picker__error" role="alert">{{ nameError }}</text>
       <button class="community-primary topic-picker__full" disabled>创建话题</button>
     </view>
-    <text v-if="searching" class="topic-picker__hint">正在搜索话题…</text>
+    <!-- 已有结果时不再提示「正在搜索」，避免列表上方的内容反复伸缩。 -->
+    <text v-if="searching && !items.length && !exactTopic" class="topic-picker__hint">正在搜索话题…</text>
     <view v-if="failed">
       <text class="topic-picker__error" role="alert">暂时无法搜索话题。</text>
       <button class="community-primary topic-picker__full" @tap="retry">
@@ -157,8 +173,9 @@ function selectTopic(topicId?: string) {
         <text class="topic-picker__action">添加</text>
       </button>
     </view>
-    <view v-if="candidate">
-      <text class="topic-picker__hint">暂无同名话题</text>
+    <!-- 创建入口始终跟随本地名称渲染，不随搜索状态挂载/卸载；只有确认同名时才让位给「使用已有话题」。 -->
+    <view v-if="mayCreate">
+      <text class="topic-picker__hint">{{ pending ? '可创建新话题' : '暂无同名话题' }}</text>
       <button class="community-primary topic-picker__full" @tap="selectTopic()">
         创建 #{{ candidate }}
       </button>
@@ -208,6 +225,11 @@ function selectTopic(topicId?: string) {
 .topic-picker__row {
   box-sizing: border-box;
   width: 100%;
+}
+
+/* 整行按钮的文案居中（Figma 12:18009 / 12:18992）；行内「添加」另有右对齐布局。 */
+.topic-picker__full {
+  text-align: center;
 }
 
 .topic-picker__full[disabled] {

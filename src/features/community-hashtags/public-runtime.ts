@@ -116,6 +116,21 @@ export function selectCommunityTopic(result: HubTopicSearchResult, topicId?: str
   }
 }
 
+/**
+ * 用当前输入直接生成新话题候选，不等搜索回包。
+ * 「是否已有同名话题」由搜索结果的 `exactTopicId` 单独判断，而不是这里；
+ * 调用方据此决定显示「创建」还是「使用已有话题」。仍然要求已绑定 Hub 部署：
+ * 来源标记是投稿去重与部署隔离的依据，不能凭空造一个。
+ */
+export function createCommunityTopic(name: string): DraftTopicSelection | undefined {
+  const binding = active
+  const validated = validateTopicName(name)
+  if (!binding || !validated.ok) {
+    return undefined
+  }
+  return { name: validated.displayName, hubTopicSource: binding.source }
+}
+
 export const communityTopicFeed = {
   read(topicId: string, query: HubTopicPostsQuery): HubTopicReadTask {
     const binding = active

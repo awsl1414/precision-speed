@@ -4,9 +4,9 @@ import type { HubTopicSearchQuery } from './hub-topic-client.ts'
 import type { HubTopicSearchResult } from './hub-topic-contract.ts'
 
 export type TopicSearchState
-  = | { status: 'idle' | 'loading' }
-    | { status: 'ready', result: HubTopicSearchResult }
-    | { status: 'error', code: CommunityFailure['code'] }
+  = | { status: 'idle' | 'loading', query?: string | undefined }
+    | { status: 'ready', result: HubTopicSearchResult, query?: string | undefined }
+    | { status: 'error', code: CommunityFailure['code'], query?: string | undefined }
 
 export function createTopicSearch(
   read: (input: HubTopicSearchQuery) => HubTask<CommunityResult<HubTopicSearchResult>>,
@@ -20,13 +20,15 @@ export function createTopicSearch(
     pending?.cancel()
     const task = read(query === undefined ? {} : { query })
     pending = task
-    onChange({ status: 'loading' })
+    // 带上 query：视图据此判断「这次 loading 是否属于当前输入」。
+    // 丢掉它会让输入中的视图误以为自己在等一份旧查询的结果。
+    onChange({ status: 'loading', query })
     const result = await task.result
     if (task !== pending) {
       return
     }
     pending = undefined
-    onChange(result.ok ? { status: 'ready', result: result.value } : { status: 'error', code: result.error.code })
+    onChange(result.ok ? { status: 'ready', result: result.value, query } : { status: 'error', code: result.error.code, query })
   }
 
   function clear() {

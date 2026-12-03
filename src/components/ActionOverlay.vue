@@ -205,10 +205,13 @@ function stopPropagation() {}
   border-radius: 20px;
 }
 
+/* 长列表弹层：`.action-overlay__panel` 自身是 scroll-view，靠 max-height 约束滚动区。
+   不能在这里用 `display: grid` 做约束——微信 WebView 下 scroll-view + grid 会把内容层
+   整体裁成不可见，弹层只剩标题、正文空白。只用 flex 纵向布局，滚动仍由面板本身承担。 */
 .action-overlay__panel--bounded {
-  /* 微信 WebView 需要约束长列表的内部滚动区域，但同样的网格会裁切短弹层。 */
-  display: grid;
-  grid-template-rows: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .action-overlay__inner {
@@ -304,13 +307,20 @@ function stopPropagation() {}
   border-radius: 22px;
 }
 
+/* 文字版关闭按钮（Figma 12:17992）：60×44、透明底、14px 700、文案居中。
+   小程序原生 button 默认 184px 宽且文本左上，必须显式覆盖 width 和 text-align。 */
 .action-overlay__dismiss--label {
   flex: none;
-  min-width: 52px;
-  padding: 0 4px;
+  width: 60px;
+  height: 44px;
+  padding: 0;
   font-size: 14px;
+  font-weight: 700;
+  line-height: 44px;
   color: var(--ps-color-accent);
+  text-align: center;
   background: transparent;
+  border-radius: 10px;
 }
 
 .action-overlay__button {

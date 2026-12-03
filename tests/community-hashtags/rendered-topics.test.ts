@@ -132,6 +132,7 @@ function host(directory: string) {
     const wxml = read(`${path}.wxml`)
     return {
       data: instance.data,
+      instance,
       emitted,
       wxml,
       tap(label: string, type = 'tap', detail = {}) {
@@ -178,6 +179,31 @@ test('真实编译默认闭锁：聚合和选择器走手动重试，不触发�
   assert.deepEqual(picker.emitted, [])
   assert.deepEqual(f.calls, [])
   assert.deepEqual(f.forbiddenCalls, [])
+})
+
+test('创建话题入口不随每次输入重建：名称合法即可见，同名回包才让位给已有话题', async (t) => {
+  const f = host(await artifact(t, true))
+  const picker = f.mount(paths.picker, pickerProps)
+  t.after(picker.close)
+  await debounce()
+  f.calls[0].reply({ items: [], asOfMs: 101 })
+  await tick()
+  const live = picker.instance.__wevu.proxy
+
+  // 逐字输入：候选名只来自本地校验，必须立刻跟随当前输入，不等待 180ms 防抖与回包。
+  for (const value of ['路由', '路由器']) {
+    live.setQuery(value)
+    assert.equal(live.candidate.value, value, `${value} 的候选名应立即跟随当前输入`)
+    assert.equal(live.mayCreate.value, true, `${value} 输入后候选入口应立刻可用`)
+    // 未回包时不能渲染「暂无同名话题」：pending 为真（结果属于旧查询）或尚未发起搜索。
+    const state = live.state.value
+    assert.ok(live.pending.value || state.status !== 'ready', `${value} 未回包时不得用旧结果下结论`)
+  }
+
+  // 回包前点击创建：直接用当前输入建话题，不被旧的 ready 状态拒绝。
+  picker.tap('创建 #')
+  const [, created] = picker.emitted.at(-1)!
+  assert.deepEqual(snapshot(created), { name: '路由器', hubTopicSource: { appBase: 'https://fixture.invalid/api/v1/apps/topic-app', environment: 'fixture' } })
 })
 
 test('实际 SFC 接同仓合成端口：分页、零帖、404、503、匿名及预填/草稿边界', async (t) => {
