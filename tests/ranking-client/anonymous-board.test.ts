@@ -112,7 +112,7 @@ it('F08 — 首屏和续页只发匿名 GET，接受有界公共扩展而不入�
     redirect: 'error',
     cache: 'no-store',
     maxResponseBytes: 65536,
-    timeoutMs: 5000,
+    timeoutMs: 8000,
   })
   const first = publicItem('2')
   requests[0].reply(JSON.stringify({ items: [{ ...first, badgesEnabled: true }], nextCursor: 'safe+/=&', asOfMs: NOW, schemaHint: 'v1' }))
@@ -359,7 +359,7 @@ it('超时与 429 没有自动重发；计时器未运行也拒绝截止等号�
   for (const schedule of [true, false]) {
     const { board, requests, advance, page } = harness()
     const pending = board.refresh()
-    advance(NOW + 5000, schedule)
+    advance(NOW + 8000, schedule)
     page([publicItem()])
     await pending
     assert.deepEqual(board.getSnapshot().failure, { kind: 'timeout' })

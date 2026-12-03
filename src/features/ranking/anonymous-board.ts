@@ -4,7 +4,10 @@ import { BOARD_MAX_BYTES, boardOrder, epoch, readBoardResponse } from './anonymo
 export type { BoardFailure, BoardResponse, PublicBoardItem } from './anonymous-board-wire.ts'
 
 const MAX_PAGES = 100
-const REQUEST_TIMEOUT_MS = 5000
+// Hub 的 REQUEST_TIMEOUT_MS 是 5000ms。客户端预算必须比它大，否则客户端和
+// 服务端会在同一瞬间止步：服务端本可回 408/503 带业务错误，客户端却先抛
+// 传输超时，把可诊断的信息丢掉。取 8000ms，与本仓其它 Hub 调用（hub-trusted）一致。
+const REQUEST_TIMEOUT_MS = 8000
 
 export interface BoardRequest {
   readonly url: string
