@@ -1,4 +1,5 @@
 /* eslint-disable test/no-import-node-test -- 与本目录共用 Node 的离线测试入口。 */
+import type { TestOptions } from 'node:test'
 import type { SpeedHistoryRecord } from '../../src/features/history/index.ts'
 import type { BoardRequest, BoardResponse } from '../../src/features/ranking/anonymous-board.ts'
 import type { ComparisonEvidence, ComparisonRequest, ComparisonSummary } from '../../src/features/ranking/anonymous-comparison.ts'
@@ -10,21 +11,47 @@ import { test } from 'node:test'
 import { BOARD_WINDOW_MS } from '../../src/features/ranking/anonymous-board-wire.ts'
 import { composeAnonymousRankingPage } from '../../src/features/ranking/anonymous-ranking-page.ts'
 
-const path = process.env.PS_SCORE_FIXTURE
-assert.ok(path, 'PS_SCORE_FIXTURE 必须指向已对账冻结夹具')
-const fixtureBytes = readFileSync(path)
-assert.equal(createHash('sha256').update(fixtureBytes).digest('hex'), '056e45b9bf21eeffe63edbfe812ce5893942850945821bc16d31ee3a29cc609b')
-const fixture: {
+const ORIGIN = 'https://hub.example.invalid'
+const headers = [['content-type', 'application/json'], ['cache-control', 'no-store'], ['x-request-id', 'fixture']] as const
+
+/*
+ * 夹具是外部对账产物，缺失属于环境条件而非代码缺陷。因此不在模块顶层断言：一条顶层断言会让
+ * 整个文件在加载阶段失败，`node --test` 只记一条文件级失败，本文件 5 条用例既不执行也不计入
+ * 汇总数字。改为缺夹具时以 skip 注册（打印原因）并保留全部用例；夹具存在时照旧解析并核对哈希，
+ * 哈希不符仍是硬失败。
+ */
+interface ScoreFixture {
   clockMs: number
   apps: { a: { key: string } }
   score: { roundId: string, summary: ComparisonSummary, compare: { expected: Record<string, number> } }
-} = JSON.parse(fixtureBytes.toString('utf8'))
-const NOW = fixture.clockMs
-const { summary, roundId } = fixture.score
-const ORIGIN = 'https://hub.example.invalid'
-const BOARD = `${ORIGIN}/api/v1/apps/${fixture.apps.a.key}/precision-speed/leaderboard`
-const RECORD: SpeedHistoryRecord = { id: roundId, channelId: summary.nodeId, completedAt: summary.completedAtMs, networkType: 'wifi', latencyMs: 28, downloadMbps: 10, uploadMbps: 4 }
-const headers = [['content-type', 'application/json'], ['cache-control', 'no-store'], ['x-request-id', 'fixture']] as const
+}
+
+const fixturePath = process.env.PS_SCORE_FIXTURE
+const missingFixture = fixturePath ? undefined : '需要 PS_SCORE_FIXTURE 指向已对账冻结夹具'
+const skipNeedsFixture: TestOptions = missingFixture ? { skip: missingFixture } : {}
+
+let fixture: ScoreFixture
+let NOW: number
+let summary: ComparisonSummary
+let roundId: string
+let BOARD: string
+let RECORD: SpeedHistoryRecord
+
+function loadFixture() {
+  const bytes = readFileSync(fixturePath!)
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), '056e45b9bf21eeffe63edbfe812ce5893942850945821bc16d31ee3a29cc609b')
+  fixture = JSON.parse(bytes.toString('utf8'))
+  NOW = fixture.clockMs
+  const score = fixture.score
+  summary = score.summary
+  roundId = score.roundId
+  BOARD = `${ORIGIN}/api/v1/apps/${fixture.apps.a.key}/precision-speed/leaderboard`
+  RECORD = { id: roundId, channelId: summary.nodeId, completedAt: summary.completedAtMs, networkType: 'wifi', latencyMs: 28, downloadMbps: 10, uploadMbps: 4 }
+}
+
+if (fixturePath) {
+  loadFixture()
+}
 
 function harness({ ports = true, onlyComparison = false, origin = ORIGIN }: { ports?: boolean, onlyComparison?: boolean, origin?: string } = {}) {
   let now = NOW
@@ -109,7 +136,7 @@ async function settle() {
   await Promise.resolve()
 }
 
-test('F08 — 页面入场、分页、上次查询、到期与明确重试，均不会启动比较', async () => {
+test('F08 — 页面入场、分页、上次查询、到期与明确重试，均不会启动比较', skipNeedsFixture, async () => {
   const h = harness()
   assert.deepEqual(h.calls.map(call => call.request.url), [`${BOARD}?limit=20`])
   const first = item('1', NOW - BOARD_WINDOW_MS + 100)
@@ -140,7 +167,7 @@ test('F08 — 页面入场、分页、上次查询、到期与明确重试，均
   assert.equal(h.pendingTimers(), 0)
 })
 
-test('S05 — 明示允许才发送；冻结摘要仅在 JSON，失败保留上次，19 条不造百分位', async () => {
+test('S05 — 明示允许才发送；冻结摘要仅在 JSON，失败保留上次，19 条不造百分位', skipNeedsFixture, async () => {
   const h = harness({ onlyComparison: true })
   assert.equal(h.getSnapshot().board.status, 'unconfigured')
   await h.load('refresh')
@@ -184,7 +211,7 @@ test('S05 — 明示允许才发送；冻结摘要仅在 JSON，失败保留上�
   h.hide()
 })
 
-test('S05 — 已确认私存只能用原用途键，未知、缺键、错作用域或到期不发送', async () => {
+test('S05 — 已确认私存只能用原用途键，未知、缺键、错作用域或到期不发送', skipNeedsFixture, async () => {
   const h = harness({ onlyComparison: true })
   for (const attribution of [
     { status: 'unknown' },
@@ -219,7 +246,7 @@ test('S05 — 已确认私存只能用原用途键，未知、缺键、错作用
   malformed.hide()
 })
 
-test('F08 — 目标更换清除旧查询，旧确认不发送新目标，离页取消比较及分页', async () => {
+test('F08 — 目标更换清除旧查询，旧确认不发送新目标，离页取消比较及分页', skipNeedsFixture, async () => {
   const h = harness()
   h.boardReply([item('1', NOW - 1000)], 'next')
   await settle()
@@ -247,7 +274,7 @@ test('F08 — 目标更换清除旧查询，旧确认不发送新目标，离页
   assert.equal(h.pendingTimers(), 0)
 })
 
-test('固定发行组合保留本机旧成绩，但其节点和口径字段不能作为登记', async () => {
+test('固定发行组合保留本机旧成绩，但其节点和口径字段不能作为登记', skipNeedsFixture, async () => {
   const h = harness({ ports: false })
   h.setRecords([{ ...RECORD, nodeId: summary.nodeId, methodId: summary.methodId }])
   h.openComparison()

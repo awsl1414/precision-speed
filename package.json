@@ -28,6 +28,7 @@
     "spec": "openspec validate --all --strict --no-interactive",
     "spec:list": "openspec list",
     "typecheck": "vue-tsc --noEmit -p .weapp-vite/tsconfig.app.json",
+    "test": "node --test tests/",
     "open": "wv open",
     "stylelint": "stylelint \"src/**/*.{css,scss,vue,wxss,acss,ttss,jxss,qss,tyss}\" --allow-empty-input",
     "stylelint:fix": "stylelint \"src/**/*.{css,scss,vue,wxss,acss,ttss,jxss,qss,tyss}\" --fix --allow-empty-input",

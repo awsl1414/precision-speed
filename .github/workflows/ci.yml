@@ -66,6 +66,9 @@ jobs:
       - name: Check types
         run: pnpm typecheck
 
+      - name: Run tests
+        run: pnpm test
+
       - name: Build WeChat mini program
         run: pnpm build
 
