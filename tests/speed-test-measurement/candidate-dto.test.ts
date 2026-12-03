@@ -3,7 +3,9 @@ import { test } from 'node:test'
 import { parseCandidateDtoV1 } from '../../src/platform/speed-test/candidate-dto-v1.ts'
 import { HOST, PORT } from './fixture.ts'
 
-// Hub T2 投影的候选机读形状；这里不引用 Hub 代码，只按字段名手动构造。
+// Hub T114 投影的候选机读形状：下载源与 candidates 同级，候选上不再有 downloadUrl。
+const DOWNLOAD = 'https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso'
+
 function candidate(overrides: Record<string, unknown> = {}) {
   return {
     id: 'fixture-site-a',
@@ -14,7 +16,6 @@ function candidate(overrides: Record<string, unknown> = {}) {
     adapterId: 'speedtest-cn-v3',
     expiresAtMs: 61_000,
     socketUrl: `wss://${HOST}:${PORT}/ws`,
-    downloadUrl: `https://${HOST}:${PORT}/download`,
     uploadUrl: `https://${HOST}:${PORT}/upload`,
     control: { kind: 'socket' },
     budget: {
@@ -38,52 +39,85 @@ function parse(value: unknown) {
   return parseCandidateDtoV1(body(value))
 }
 
-function envelope(node: Record<string, unknown>) {
+// 批次级字段用对象传入：显式传 { download: undefined } 表示「响应里没有 download」，
+// 由 JSON 序列化丢掉该键，不会落回默认值。
+function envelope(node: Record<string, unknown>, batch: Record<string, unknown> = { download: { url: DOWNLOAD } }) {
   return {
     version: 1,
     snapshotVersion: 'fixture-release-1',
     asOfMs: 1000,
     expiresAtMs: 61_000,
+    ...batch,
     candidates: [node],
   }
 }
 
-test('downloadUrl/uploadUrl 成对出现时解析为吞吐端点', () => {
+test('批次级 download.url 解析为下载源，与候选同级', () => {
   const parsed = parse(envelope(candidate()))!
   assert.ok(parsed)
-  const [node] = parsed.candidates
-  assert.equal(node.download?.url, `https://${HOST}:${PORT}/download`)
-  assert.equal(node.upload?.url, `https://${HOST}:${PORT}/upload`)
-  assert.equal(node.download?.hostname, HOST)
-  assert.equal(node.download?.explicitPort, PORT)
+  assert.equal(parsed.download.url, DOWNLOAD)
+  assert.equal(parsed.download.hostname, 'mirrors.tuna.tsinghua.edu.cn')
+  assert.equal(parsed.download.explicitPort, null)
+  assert.equal(parsed.download.effectivePort, 443)
+  // 下载源不挂在候选上：候选只有上传端点。
+  assert.equal(parsed.candidates[0].upload?.url, `https://${HOST}:${PORT}/upload`)
+  assert.equal('download' in parsed.candidates[0], false)
 })
 
-test('旧候选缺少两个吞吐端点时仍可解析，但不具备吞吐能力', () => {
-  const parsed = parse(envelope(candidate({ downloadUrl: undefined, uploadUrl: undefined })))!
-  assert.ok(parsed)
-  assert.equal(parsed.candidates[0].download, undefined)
-  assert.equal(parsed.candidates[0].upload, undefined)
-  assert.equal(parsed.candidates[0].download, parsed.candidates[0].upload)
+test('下载源缺失、非 https、带 query/fragment 或不是文件路径时整批拒绝', () => {
+  for (const download of [
+    undefined,
+    null,
+    42,
+    'https://mirrors.example.invalid/x.iso',
+    {},
+    { url: 42 },
+    { url: `http://mirrors.example.invalid/x.iso` },
+    { url: `wss://mirrors.example.invalid/x.iso` },
+    // 镜像路径本身是稳定资源：带查询串或片段说明它不是预期的那份文件。
+    { url: `https://mirrors.example.invalid/x.iso?size=1` },
+    { url: `https://mirrors.example.invalid/x.iso#part` },
+    { url: `https://user@mirrors.example.invalid/x.iso` },
+    // 裸 origin 与根路径不构成一次下载。
+    { url: 'https://mirrors.example.invalid' },
+    { url: 'https://mirrors.example.invalid/' },
+    { url: `https://mirrors.example.invalid:0/x.iso` },
+    // 契约只给 url 一个键；夹带其它键说明发布方与契约不一致。
+    { url: DOWNLOAD, sha256: 'x' },
+  ]) {
+    assert.equal(parse(envelope(candidate(), { download })), undefined, String(JSON.stringify(download)))
+  }
 })
 
-test('只给一侧、非 https、不同主机或端口不同形态的吞吐端点整条拒绝', () => {
+test('候选缺 downloadUrl 不再影响解析（该字段已下线），uploadUrl 仍按旧规则可选', () => {
+  // T114 之后候选上不再下发 downloadUrl；即使有残留字段也不会被当成端点。
+  const withStale = parse(envelope(candidate({ downloadUrl: `https://${HOST}:${PORT}/download` })))!
+  assert.ok(withStale)
+  assert.equal('download' in withStale.candidates[0], false)
+
+  const noUpload = parse(envelope(candidate({ uploadUrl: undefined })))!
+  assert.ok(noUpload)
+  assert.equal(noUpload.candidates[0].upload, undefined)
+})
+
+// DTO 只核形状与主机；端口是否与 socket 一致由适配器的同源检查（`hasSameAuthority`）判，
+// 见 tests/speed-test-measurement/adapter.test.ts 的 authorize 用例。
+test('上传端点非 https、换主机或不是固定形状时整条候选拒绝', () => {
   for (const node of [
-    candidate({ uploadUrl: undefined }),
-    candidate({ downloadUrl: undefined }),
-    candidate({ downloadUrl: `http://${HOST}:${PORT}/download` }),
-    candidate({ downloadUrl: `wss://${HOST}:${PORT}/download` }),
+    candidate({ uploadUrl: `http://${HOST}:${PORT}/upload` }),
+    candidate({ uploadUrl: `wss://${HOST}:${PORT}/upload` }),
     candidate({ uploadUrl: `https://other.example.invalid:${PORT}/upload` }),
-    candidate({ downloadUrl: `https://${HOST}:${PORT}/download?size=1` }),
-    candidate({ downloadUrl: `https://${HOST}:${PORT}download` }),
-    candidate({ downloadUrl: `https://user@${HOST}:${PORT}/download` }),
-    candidate({ downloadUrl: 42 }),
+    candidate({ uploadUrl: `https://${HOST}:${PORT}/upload?size=1` }),
+    candidate({ uploadUrl: `https://${HOST}:${PORT}upload` }),
+    candidate({ uploadUrl: `https://user@${HOST}:${PORT}/upload` }),
+    candidate({ uploadUrl: 42 }),
     candidate({ uploadUrl: null }),
   ]) {
     assert.equal(parse(envelope(node)), undefined, JSON.stringify(node))
   }
 })
 
-test('吞吐端点不改变同主机去重规则：同主机同端口仍只允许一个探测名额', () => {
+test('候选仍按 socket 主机与端口去重：同主机同端口只允许一个探测名额', () => {
   const twin = candidate({ id: 'fixture-site-b', socketUrl: `wss://${HOST}:${PORT}/other` })
   assert.equal(parse({ ...envelope(candidate()), candidates: [candidate(), twin] }), undefined)
 })

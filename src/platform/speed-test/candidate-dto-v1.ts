@@ -22,6 +22,7 @@ export interface CandidateDtoV1 {
   readonly snapshotVersion: string
   readonly asOfMs: number
   readonly expiresAtMs: number
+  readonly download: CandidateEndpoint
   readonly candidates: readonly RoundCandidate[]
 }
 
@@ -86,29 +87,41 @@ function budget(value: unknown): CandidateBudget | undefined {
   return { selectionMaxMs, selectionMaxRequests, downloadMaxMs, uploadMaxMs, downloadMaxBytes, uploadMaxBytes, totalMaxBytes }
 }
 
-type ThroughputEndpoints = Pick<RoundCandidate, 'download' | 'upload'>
+type ThroughputEndpoint = Pick<RoundCandidate, 'upload'>
 
-// 返回 undefined 表示旧发布没有吞吐端点；返回 null 表示给出端点但不成对或不同主机，整条候选应拒绝。
-function readThroughput(downloadUrl: unknown, uploadUrl: unknown, hostname: string): ThroughputEndpoints | null | undefined {
-  if (downloadUrl === undefined && uploadUrl === undefined) {
-    return { download: undefined, upload: undefined }
+// 批次级下载源：与 `candidates` 同级的一个精确文件地址（镜像或节点）。
+// - `download` 必须存在且只带 `url`：缺失或夹带其它键说明发布方与契约不一致，整批拒绝。
+// - 必须是 https 绝对地址，且无 query、无 fragment：镜像路径本身是稳定资源，带查询串或片段
+//   说明它不是预期的那份文件，而客户端只按收到的 URL 下载，无法在运行时校验目标。
+// - 必须有路径：裸 origin 或根路径不构成一次下载。
+// 这里不复用 `CandidateEndpoint` 的同源规则：镜像与节点本来就是两台不同主机。
+function downloadSource(value: unknown): CandidateEndpoint | undefined {
+  if (!record(value) || Object.keys(value).some(name => name !== 'url')) {
+    return
   }
-  if (downloadUrl === undefined || uploadUrl === undefined) {
-    return null
+  const source = endpoint(value.url, 'https')
+  return source && /^https:\/\/[^/]+\/.+/i.test(source.url) ? source : undefined
+}
+
+// 返回 undefined 表示候选没有声明上传端点（该候选不具备可测吞吐方向，授权层会拒绝它）；
+// 返回 null 表示给出端点但不合法或与 socket 不同主机，整条候选应拒绝。
+// 下载端点不在候选上，它由批次级 `download` 给出。
+function readThroughput(uploadUrl: unknown, hostname: string): ThroughputEndpoint | null | undefined {
+  if (uploadUrl === undefined) {
+    return { upload: undefined }
   }
-  const download = endpoint(downloadUrl, 'https')
   const upload = endpoint(uploadUrl, 'https')
-  if (!download || !upload || download.hostname !== hostname || upload.hostname !== hostname) {
+  if (!upload || upload.hostname !== hostname) {
     return null
   }
-  return { download, upload }
+  return { upload }
 }
 
 function readNode(node: unknown, batchExpiresAtMs: number): RoundCandidate | undefined {
   if (!record(node)) {
     return
   }
-  const { id, label, operator, province, city, adapterId, expiresAtMs, socketUrl, control, downloadUrl, uploadUrl } = node
+  const { id, label, operator, province, city, adapterId, expiresAtMs, socketUrl, control, uploadUrl } = node
   if (!token(id) || !text(label) || !nullableText(operator) || !nullableText(province) || !nullableText(city)
     || !token(adapterId) || !integer(expiresAtMs, batchExpiresAtMs) || !record(control)) {
     return
@@ -118,9 +131,9 @@ function readNode(node: unknown, batchExpiresAtMs: number): RoundCandidate | und
   if (!socket || !limits) {
     return
   }
-  // 吞吐端点必须成对出现且与 socket 完全同主机：只给一侧说明发布方没有完整能力，
+  // 上传端点必须与 socket 完全同主机：只声明一侧或换了主机说明发布方没有完整能力，
   // 客户端不接受半套端点，避免一条方向有事实、另一条靠猜。
-  const throughput = readThroughput(downloadUrl, uploadUrl, socket.hostname)
+  const throughput = readThroughput(uploadUrl, socket.hostname)
   if (throughput === null) {
     return
   }
@@ -160,6 +173,11 @@ export function parseCandidateDtoV1(body: ArrayBuffer): CandidateDtoV1 | undefin
     || !Array.isArray(data.candidates) || data.candidates.length < 1 || data.candidates.length > MAX_BATCH_CANDIDATES) {
     return
   }
+  // 下载源与 candidates 同级：缺失或形状不合法即整批拒绝，不做「旧响应没有就退回候选」的兼容。
+  const download = downloadSource(data.download)
+  if (!download) {
+    return
+  }
   const candidates: RoundCandidate[] = []
   const ids = new Set<string>()
   const destinations = new Set<string>()
@@ -183,7 +201,7 @@ export function parseCandidateDtoV1(body: ArrayBuffer): CandidateDtoV1 | undefin
     Object.freeze(candidate.control)
     candidates.push(Object.freeze(candidate))
   }
-  return { snapshotVersion: data.snapshotVersion, asOfMs: data.asOfMs, expiresAtMs: data.expiresAtMs, candidates }
+  return { snapshotVersion: data.snapshotVersion, asOfMs: data.asOfMs, expiresAtMs: data.expiresAtMs, download: Object.freeze(download), candidates }
 }
 
 export function matchesCandidateDomains(

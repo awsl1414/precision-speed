@@ -1,12 +1,6 @@
-import type { CandidateBatch, RoundCandidate, RoundClock, RoundOperation } from './candidate-round-contract.ts'
+import type { CandidateBatch, RoundBinding, RoundCandidate, RoundClock, RoundIdentity, RoundOperation } from './candidate-round-contract.ts'
 import type { SpeedTestProgressReporter } from './contracts.ts'
 import { runTimedOperation } from './round-timed-operation.ts'
-
-export interface RoundIdentity {
-  readonly snapshotVersion: string
-  readonly endpointFingerprint: string
-  readonly measurementRound: string
-}
 
 export interface PhaseLimits {
   readonly deadlineMs: number
@@ -61,7 +55,7 @@ function record(value: unknown): value is Record<string, unknown> {
 function readDirection(
   fact: unknown,
   direction: 'download' | 'upload',
-  identity: RoundIdentity,
+  identity: RoundBinding,
   maxBytes: number,
   maxElapsedMs: number,
 ): DirectionReading | undefined {
@@ -112,7 +106,13 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
     if (!candidate || !adapter || !endpointFingerprint) {
       return { kind: 'unavailable' }
     }
-    const identity = Object.freeze({ snapshotVersion: batch.snapshotVersion, measurementRound: batch.measurementRound, endpointFingerprint })
+    const identity: RoundIdentity = Object.freeze({
+      snapshotVersion: batch.snapshotVersion,
+      measurementRound: batch.measurementRound,
+      endpointFingerprint,
+      // 本轮的下载源随 identity 下达：适配器只按收到的 URL 下载，不参与同源检查，也不回退。
+      download: batch.download,
+    })
     const { budget } = candidate
     const totalBytes = budget.totalMaxBytes
 

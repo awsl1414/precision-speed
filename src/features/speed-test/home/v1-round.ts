@@ -1,12 +1,12 @@
-import type { MeasurementAdapter, RoundIdentity } from '../candidate-measurement.ts'
-import type { CandidateBatch, CandidateRead, RoundCandidate, RoundOperation } from '../candidate-round-contract.ts'
+import type { MeasurementAdapter } from '../candidate-measurement.ts'
+import type { CandidateBatch, CandidateRead, RoundBinding, RoundCandidate, RoundIdentity, RoundOperation } from '../candidate-round-contract.ts'
 import type { SpeedTestClock, SpeedTestDependencies, SpeedTestMetrics, SpeedTestNetworkType, SpeedTestRunningState, SpeedTestStopped, SpeedTestStopReason } from '../contracts.ts'
 import { measureCandidate } from '../candidate-measurement.ts'
 import { LATENCY_SAMPLE_COUNT, PRE_MEASUREMENT_LIMIT_MS, probeCandidateLimit, roundBudgetMs, selectionDeadlineMs } from '../candidate-round-contract.ts'
 import { CONNECTION_LIMIT_MS, latencyMin, PING_LIMIT_MS, SpeedTestError } from '../measurement.ts'
 import { runTimedOperation } from '../round-timed-operation.ts'
 
-export interface CandidateControlReading extends RoundIdentity {
+export interface CandidateControlReading extends RoundBinding {
   readonly validEnd: true
   readonly elapsedMs: number
 }
@@ -28,7 +28,7 @@ export interface V1DisplayResult extends SpeedTestMetrics {
   readonly networkType: SpeedTestNetworkType
 }
 
-export interface V1Completion extends RoundIdentity {
+export interface V1Completion extends RoundBinding {
   readonly nodeId: string
   readonly nodeLabel: string
   readonly networkType: SpeedTestNetworkType
@@ -296,6 +296,8 @@ export function createV1RoundSession(deps: Dependencies) {
             snapshotVersion: batch.snapshotVersion,
             measurementRound: run.id,
             endpointFingerprint,
+            // 本轮的下载源随批次下达；候选之上没有下载端点。
+            download: batch.download,
           }) }]
         : []
     }).slice(0, probeCandidateLimit(weak))
@@ -415,7 +417,7 @@ export function createV1RoundSession(deps: Dependencies) {
       stop(run, 'timing')
       return
     }
-    const completion = Object.freeze({ ...identity, nodeId: candidate.id, nodeLabel: candidate.label, networkType, latencyMs, completedAtMs, download: Object.freeze(measured.download), upload: Object.freeze(measured.upload) })
+    const completion = Object.freeze({ snapshotVersion: identity.snapshotVersion, endpointFingerprint: identity.endpointFingerprint, measurementRound: identity.measurementRound, nodeId: candidate.id, nodeLabel: candidate.label, networkType, latencyMs, completedAtMs, download: Object.freeze(measured.download), upload: Object.freeze(measured.upload) })
     let localHistory: LocalHistory | undefined
     if (deps.retainCompletion) {
       let record: { readonly id: string } | undefined

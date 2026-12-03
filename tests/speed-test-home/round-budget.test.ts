@@ -14,6 +14,7 @@ import {
 } from '../../src/features/speed-test/candidate-round-contract.ts'
 import { createV1RoundSession } from '../../src/features/speed-test/home/v1-round.ts'
 import { CONNECTION_LIMIT_MS, PING_LIMIT_MS } from '../../src/features/speed-test/measurement.ts'
+import { downloadSource } from '../speed-test-measurement/fixture.ts'
 
 /*
  * 一轮的墙钟上限必须由各阶段上限推导，不能写死。写死 30 秒时，前序阶段（读连接、候选请求、
@@ -79,7 +80,6 @@ function station(): RoundCandidate {
     adapterId: 'speedtest-cn-v3',
     socket: endpoint('wss', '/ws'),
     control: { kind: 'socket' },
-    download: endpoint('https', '/download'),
     upload: endpoint('https', '/upload'),
     budget: {
       selectionMaxMs: 1_200,
@@ -114,6 +114,7 @@ function rig() {
     snapshotVersion,
     // 批次有效期取远未来，让整轮预算（由 Hub 预算推导）成为唯一约束。
     deadlineMs: clock.now() + 600_000,
+    download: downloadSource(),
     candidates: [station()],
   }
   const adapter: V1MeasurementAdapter = {
@@ -156,7 +157,7 @@ function rig() {
 }
 
 function identity(): RoundIdentity {
-  return { snapshotVersion, endpointFingerprint, measurementRound }
+  return { snapshotVersion, endpointFingerprint, measurementRound, download: downloadSource() }
 }
 
 function reading(elapsedMs: number) {

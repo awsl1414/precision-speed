@@ -5,9 +5,9 @@
 ## 宿主接线边界
 
 - `platform/speed-test/candidate-source-v1.ts` 接收注入的匿名 GET、应用键、适配键查询及单调时钟。宿主须使用配置并获准的 Hub HTTPS origin，不发送凭据、不跟随跳转，在解码前限制响应体，返回原始响应字节。应长持有同一应用的 source 以保留 429 等待；每次用户主动发起用新的轮次 ID、同一时钟与该轮起点，不复用候选。没有请求口或允许运行的条件时不构造或调用它。
-- `platform/speed-test/candidate-dto-v1.ts` 检查整批后才允许按支持键筛选。WSS 按规范主机与实际端口去重；实际调用使用原始 URL。`matchesCandidateDomains` 只比对已归一化的两栏证据（HTTPS 保留显式端口形态）；它不证明 AppID 配置、运营许可或 TLS 生效。无获准参数时拒绝查询串，不从例址推导路径或参数。
-- `features/speed-test/candidate-measurement.ts` 接收本轮选中的 ID。`authorize` 必须是无网络的检查，按完整端点、真实用途、具体端口和许可决定是否提供可核对的端点指纹；缺证据即拒绝。`open` 只创建一个可控连接，不重试、不换站；`download`、`upload` 应按给定截止与载荷上限停止调度（包括控制、握手、尾量在内的协议约束仍须经许可确定）。注入操作的 `cancel` 和连接的 `close` 必须能立即停止新的调度并释放监听；已在途的物理传输可能不能追回。注入时钟和定时器须共用一个单调时间轴，定时回调不得同步触发。阶段上下文另带可选的实时上报口（累计字节 + 该方向已用耗时），只供运行态仪表盘展示；适配器不得把上报值写进方向事实，也不得因此延长或提前结束窗口。
-- 每个方向的预算只来自 Hub 下发的 `budget`（默认每方向 10 秒、下载 1 GiB、上传 100 MiB），客户端不再保存第二份流量上限。整轮上限不写死：`candidate-round-contract.ts` 的 `roundBudgetMs()` 按「前序阶段上限之和 + 双向窗口 + 6 秒余量」推导，`home/v1-round.ts` 在候选到达后重算并重新挂表，前序阶段因此不会挤掉任一方向的窗口。方向在「时间窗用完」与「达到该方向字节上限」两者中先到者结束，两种都是正常结束并产出读数；只有该方向一个有效字节都没拿到（上传一段都没完成）才算 `timeout`/失败。
+- `platform/speed-test/candidate-dto-v1.ts` 检查整批后才允许按支持键筛选。下载源与 `candidates` 同级：`download.url` 必须是 https 绝对地址、无 query、无 fragment、指向一个文件，且对象只带 `url`；缺失或不合形即整批拒收。候选上不再有 `downloadUrl`，残留该字段不参与解析，也不留「候选有就用候选」的双路径。WSS 按规范主机与实际端口去重；实际调用使用原始 URL。`matchesCandidateDomains` 只比对已归一化的两栏证据（HTTPS 保留显式端口形态）；它不证明 AppID 配置、运营许可或 TLS 生效。无获准参数时拒绝查询串，不从例址推导路径或参数。
+- `features/speed-test/candidate-measurement.ts` 接收本轮选中的 ID。`authorize` 必须是无网络的检查，按完整端点、真实用途、具体端口和许可决定是否提供可核对的端点指纹；缺证据即拒绝。指纹只覆盖 socket 与 upload（上传端点必须与 socket 同主机同端口、路径 `/upload`）；下载源属于批次，随 `RoundIdentity.download` 下达，既不参与同源检查，也不能由 `socketUrl` 推导，更不改动指纹。`open` 只创建一个可控连接，不重试、不换站；`download`、`upload` 应按给定截止与载荷上限停止调度（包括控制、握手、尾量在内的协议约束仍须经许可确定）。注入操作的 `cancel` 和连接的 `close` 必须能立即停止新的调度并释放监听；已在途的物理传输可能不能追回。注入时钟和定时器须共用一个单调时间轴，定时回调不得同步触发。阶段上下文另带可选的实时上报口（累计字节 + 该方向已用耗时），只供运行态仪表盘展示；适配器不得把上报值写进方向事实，也不得因此延长或提前结束窗口。
+- 每个方向的预算只来自 Hub 下发的 `budget`（默认每方向 10 秒、下载 1 GiB、上传 100 MiB），客户端不再保存第二份流量上限。整轮上限不写死：`candidate-round-contract.ts` 的 `roundBudgetMs()` 按「前序阶段上限之和 + 双向窗口 + 6 秒余量」推导，`home/v1-round.ts` 在候选到达后重算并重新挂表，前序阶段因此不会挤掉任一方向的窗口。方向在「时间窗用完」与「达到该方向字节上限」两者中先到者结束，两种都是正常结束并产出读数；只有该方向一个有效字节都没拿到（上传一段都没完成）才算 `timeout`/失败。下载的边界只有这两个判据：默认镜像忽略 `?size=`、回整个文件，宿主在窗口内也不会回调 `success`，所以到点必须用已读字节结算并 abort 全部在途连接，不得等正文读完，也不得用 `content-length` 划界。
 - 适配器只在确认应用层有效结束后归一化方向事实（内部边界，不是帧格式）。两方向都带 `snapshotVersion`、`endpointFingerprint`、`measurementRound`、`direction`、`validEnd` 和 `elapsedMs`；下载还带 `effectiveBytes`，上传还带 `serverReceivedBytes` 和 `ackRound`。握手及 `send` 完成不产生事实，活性标记不得计入有效载荷。到点结算时用窗口内已收字节与末块（或末个已完成段）时间，不用定时器实际触发时间，避免把样本挤到窗口外。`limited` 只表示因达到字节上限而提前结束，与时间窗长短无关；单向有效至多得到 `partial`，不填零。`complete` 只证明同站同轮双向完成，不等于成绩资格；必需时延、口径、落地与上报不在此切片内。
 - 上传按固定长度段串行发送：每段各自带 `Content-Length`、各自校验 `upload size:<N>` 回执，段内复用同一缓冲区，峰值内存是段长而不是整个预算。生产态段长自适应（首段 512 KiB，之后按实测速率把每段钳到约 1.5 秒，上限 8 MiB、下限 256 KiB）：固定 8 MiB 时 10 秒窗口要求上行持续 ≥ 6.7 Mbps，手机上行低于该值时一段都完不成，该方向只能判无读数。注入 `uploadSegmentBytes` 时按注入值固定，测试口径不变。T80 实测该节点按请求计字节，12 段 8 MiB 加 1 段 4 MiB 的回执之和等于单段 100 MiB 的 `upload size:104857600`。
 - `selectionDeadlineMs` 提供共享起点下单站的截止计算。`home/v1-round.ts` 负责并行选站、正式时延、阶段交接与封存；页面及已有 App 生命周期桥只转交可见性与取消事件。
@@ -20,6 +20,12 @@
 ```sh
 PS_CANDIDATE_FIXTURE=/path/to/fixture-v1.json node --test tests/speed-test/candidate-core.test.ts
 tsc --ignoreConfig --noEmit --strict --allowImportingTsExtensions --module nodenext --target es2020 --lib es2020 src/features/speed-test/{candidate-measurement,candidate-round-contract,round-timed-operation}.ts src/platform/speed-test/{candidate-dto-v1,candidate-source-v1}.ts
+```
+
+下载源的截止中止要在真实镜像上取证（默认跳过，因为 `node --test tests/` 在断网环境执行）：
+
+```sh
+PS_TUNA_LIVE=1 node --test tests/speed-test-measurement/tuna-download-live.test.ts
 ```
 
 未验：获准的真实协议和端点规则、目标 AppID 两栏生效、真实 SocketTask 与断网/切网/后台释放、关闭调试的 iOS/Android Wi-Fi/蜂窝用户手测、整仓构建与联调。本切片不签收完整 3.1 或生产能力。

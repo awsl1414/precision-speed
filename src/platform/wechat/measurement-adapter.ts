@@ -1,10 +1,10 @@
-import type { MeasurementConnection, PhaseLimits, RoundIdentity } from '../../features/speed-test/candidate-measurement.ts'
-import type { RoundCandidate, RoundClock, RoundOperation } from '../../features/speed-test/candidate-round-contract.ts'
+import type { MeasurementConnection, PhaseLimits } from '../../features/speed-test/candidate-measurement.ts'
+import type { RoundCandidate, RoundClock, RoundIdentity, RoundOperation } from '../../features/speed-test/candidate-round-contract.ts'
 import type { CandidateControlReading, V1MeasurementAdapter } from '../../features/speed-test/home/v1-round.ts'
 
 // speedtest.cn 的 ver=2 节点（节点协议版本，与下面的口径令牌版本无关）：延迟走 wss /ws 的
-// 文本回显，吞吐走同主机同端口的 HTTPS /download 与 /upload。协议来自 T5 实测报告，节点
-// 不接受仅有 WebSocket 的吞吐，也不接受把 /download 的无 size 8 字节存活标记当样本。
+// 文本回显，上传走同主机同端口的 HTTPS /upload。下载走批次级下载源（镜像或节点的精确文件
+// URL），不再由候选声明，也不与 socket 同源；协议来自 T5 实测报告。
 export const SPEEDTEST_CN_V3_ADAPTER_ID = 'speedtest-cn-v3'
 
 // 上报口径令牌。Hub 用 `(nodeId, methodId)` 给比较与榜单分组，`methodId` 必须是 1–128 位的
@@ -18,11 +18,11 @@ export const SPEEDTEST_CN_V3_ADAPTER_ID = 'speedtest-cn-v3'
 export const SPEEDTEST_CN_V3_METHOD_ID = SPEEDTEST_CN_V3_ADAPTER_ID
 
 const SOCKET_PATH = '/ws'
-const DOWNLOAD_PATH = '/download'
 const UPLOAD_PATH = '/upload'
-// 服务端把小于 10 MiB 的下载请求抬到 10 MiB，且只按 Content-Length 回传；
-// 有效字节仍以客户端实际读到为准，因此这里只做请求参数，不做长度断言。
-const DOWNLOAD_MIN_BYTES = 10 * 1024 * 1024
+// 下载请求上的 `size` 与 `r` 只是请求提示：节点按 `size` 决定回传多少，镜像忽略它照样回整个文件；
+// `r` 让四条并发连接各自成为一个独立缓存键，避免宿主把同 URL 的请求合并成一次传输。
+// 两者都不参与有界采样，样本边界只由 `limits.deadlineMs` 与 `limits.maxBytes` 决定。
+const DOWNLOAD_MARKER = 'download'
 // 上传按段发送的定长字节数（段长上限）。wx.request 没有上传进度回调，只能逐段拿回执累加；
 // 段大小独立成常量并可由调用方注入，便于测试用小段验证内存与回执语义。
 //
@@ -35,13 +35,16 @@ const UPLOAD_FIRST_SEGMENT_BYTES = 512 * 1024
 const UPLOAD_MIN_SEGMENT_BYTES = 256 * 1024
 // 每段的目标耗时。取 1.5 秒：既让窗口末尾的余量不超过一段，也不把速率估计摊到太短的样本上。
 const UPLOAD_SEGMENT_TARGET_MS = 1_500
-const DOWNLOAD_MARKER = 'download'
 const RECEIPT = /^upload size:(\d+)$/
 // 下行并发连接数。官方下行默认 6 连接（`setMaxConnect`），但微信文档给出的 `wx.request`
 // 并发上限是 10，超出上限的请求排队而不是报错——排队会把首块时间往后推，读数反而偏低。
 // 测速期间宿主和业务仍可能有在途请求（候选请求刚结束、上报在后），因此取 4 留余量。
 // 目标基础库上的可用并发数还没有实测证据：补测后只改这一处，或由 `downloadConnections` 注入。
 const DOWNLOAD_CONNECTIONS = 4
+// 下载请求的 User-Agent。TUNA 镜像对没有 UA 的请求直接回 403（实测：无 UA → 403，任意 UA → 200
+// 且仍忽略 `size`）。不依赖宿主默认 UA：显式给出一个稳定值；宿主若忽略该头，它自己的
+// MicroMessenger UA 同样能被接受。需要真机确认宿主是否透传该头。
+const DOWNLOAD_USER_AGENT = 'precision-speed/1.0'
 
 interface HostResponse {
   readonly statusCode: number
@@ -136,22 +139,25 @@ function pathOf(url: string): string | undefined {
 }
 
 // 只接受候选声明的固定端点形状：宿主在 redirect:'manual' 下遇到 3xx 会结束本次请求，
-// 适配器再按状态码判失败，保证吞吐数据不会来自被改写的目标。
-// T5 实测要求三条端点同主机、同端口、各固定路径；少一项就无从证明样本来自声明节点。
+// 适配器再按状态码判失败，保证上传数据不会来自被改写的目标。
+// T5 实测要求 socket 与 upload 同主机、同端口、各固定路径；少一项就无从证明样本来自声明节点。
+// 下载源不在这条检查里：它与 candidates 同级（`CandidateBatch.download`），镜像和节点本来就是
+// 两台不同主机，路径也不是 /download，既不能纳入同源判断，也不能由 socket 推导。
 function hasSameAuthority(candidate: RoundCandidate): boolean {
-  const { socket, download, upload } = candidate
-  if (!download || !upload) {
+  const { socket, upload } = candidate
+  if (!upload) {
     return false
   }
-  return socket.hostname === download.hostname && socket.hostname === upload.hostname
-    && socket.effectivePort === download.effectivePort && socket.effectivePort === upload.effectivePort
-    && pathOf(socket.url) === SOCKET_PATH && pathOf(download.url) === DOWNLOAD_PATH && pathOf(upload.url) === UPLOAD_PATH
+  return socket.hostname === upload.hostname && socket.effectivePort === upload.effectivePort
+    && pathOf(socket.url) === SOCKET_PATH && pathOf(upload.url) === UPLOAD_PATH
 }
 
 // 端点指纹只用于把同一轮的事实绑定到同一组宿主地址，不承载任何凭据或服务器认可。
+// 它只覆盖 socket 与 upload：下载源属于批次，随 identity 绑定（`RoundIdentity.download`），
+// 否则换一个下载源就会让同一个节点的指纹分裂，旧成绩也会按镜像各归一组。
 // 这里用两路 32 位 FNV-1a 拼成 16 位十六进制，避免在小程序宿主假定存在 crypto 或大整数。
 function fingerprint(candidate: RoundCandidate): string {
-  const parts = [SPEEDTEST_CN_V3_ADAPTER_ID, candidate.socket.url, candidate.download?.url ?? '', candidate.upload?.url ?? '']
+  const parts = [SPEEDTEST_CN_V3_ADAPTER_ID, candidate.socket.url, candidate.upload?.url ?? '']
   const lane = (seed: number) => {
     let hash = seed
     for (const part of parts) {
@@ -329,9 +335,9 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     }
   }
 
-  function download(candidate: RoundCandidate, identity: RoundIdentity, limits: PhaseLimits): RoundOperation<unknown> {
+  function download(identity: RoundIdentity, limits: PhaseLimits): RoundOperation<unknown> {
     const { deadlineMs, maxBytes } = limits
-    const endpoint = candidate.download
+    const endpoint = identity.download
     if (!endpoint || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || deadlineMs <= clock.now()) {
       return rejected('download unavailable')
     }
@@ -340,9 +346,9 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     const connectionCount = Math.max(1, Math.floor(
       typeof injected === 'number' && Number.isSafeInteger(injected) && injected > 0 ? injected : DOWNLOAD_CONNECTIONS,
     ))
-    // 每条连接只领自己那份预算：服务端会把小于 10 MiB 的请求抬到 10 MiB，若每条都请求整个
-    // 预算，到上限时其余连接的在途尾量会被成倍消耗，而样本仍只算到预算。
-    const bytesPerConnection = Math.max(Math.ceil(maxBytes / connectionCount), DOWNLOAD_MIN_BYTES)
+    // 每条连接各自领一份分摊预算，只作为请求提示下发；镜像会忽略它并回整个文件，
+    // 所以样本边界不靠它，靠下面的到点结算与字节上限。
+    const bytesPerConnection = Math.max(Math.ceil(maxBytes / connectionCount), 1)
     const lanes: DownloadLane[] = []
     let cancelWatchdog: (() => void) | undefined
     let settled = false
@@ -528,7 +534,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       lanes.push(lane)
       try {
         lane.task = request({
-          // 每条连接带自己的防缓存参数：四条同 URL 的并发请求可能被边缘或宿主合并成一次传输。
+          // 镜像与节点共用一个请求形状：`size` 与 `r` 只作提示，谁忽略都不影响结束判据。
           url: `${endpoint.url}?size=${bytesPerConnection}&r=${random()}`,
           method: 'GET',
           header: {
@@ -536,6 +542,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
             'accept-encoding': 'identity',
             'cache-control': 'no-cache, no-store, max-age=0',
             'pragma': 'no-cache',
+            'user-agent': DOWNLOAD_USER_AGENT,
           },
           timeout: Math.max(1, deadlineMs - startedAt),
           redirect: 'manual',
@@ -778,9 +785,10 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     },
     control,
     open(candidate, identity): MeasurementConnection {
-      // 任一方向缺端点即整条候选不具备吞吐能力：只测到一侧会造成下载有事实、上传靠猜，
-      // 因此两条方向都直接失败，不发出任何节点请求。
-      if (!candidate.download || !candidate.upload || !hasSameAuthority(candidate)) {
+      // 上传端点仍来自候选：缺端点或不同源即整条候选不具备吞吐能力，两个方向都直接失败、
+      // 不发任何节点请求，避免造出「一个方向有事实、另一个靠猜」的半套读数。
+      // 下载源是批次级字段，缺失或形状不合法在解析时已整批拒绝，这里不重复判断，也不回退。
+      if (!candidate.upload || !hasSameAuthority(candidate)) {
         return {
           download: () => rejected('throughput unavailable'),
           upload: () => rejected('throughput unavailable'),
@@ -798,7 +806,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
         }
       }
       return {
-        download: limits => track(download(candidate, identity, limits)),
+        download: limits => track(download(identity, limits)),
         upload: limits => track(upload(candidate, identity, limits)),
         close() {
           for (const release of releases) {

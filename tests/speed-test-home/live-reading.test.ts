@@ -1,11 +1,12 @@
-import type { MeasurementConnection, PhaseLimits, RoundIdentity } from '../../src/features/speed-test/candidate-measurement.ts'
+import type { MeasurementConnection, PhaseLimits } from '../../src/features/speed-test/candidate-measurement.ts'
+import type { RoundIdentity } from '../../src/features/speed-test/candidate-round-contract.ts'
 import type { SpeedTestRunningState } from '../../src/features/speed-test/contracts.ts'
 import type { CandidateControlReading, V1MeasurementAdapter } from '../../src/features/speed-test/home/v1-round.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createV1RoundSession } from '../../src/features/speed-test/home/v1-round.ts'
-import { candidate, fakeClock } from '../speed-test-measurement/fixture.ts'
+import { candidate, downloadSource, fakeClock } from '../speed-test-measurement/fixture.ts'
 
 // 运行态仪表盘读数的发布路径：测量层按累计量上报，轮次层按秒节流后写进
 // `SpeedTestRunningState.reading`。最终读数仍只由方向结算产出，两组断言分开写。
@@ -49,7 +50,7 @@ function rig() {
       return { download: phase('download'), upload: phase('upload'), close() {} }
     },
   }
-  const batch = { snapshotVersion: 'live-snapshot', measurementRound: 'live-round', deadlineMs: 31_000, candidates: [station] }
+  const batch = { download: downloadSource(), snapshotVersion: 'live-snapshot', measurementRound: 'live-round', deadlineMs: 31_000, candidates: [station] }
   const session = createV1RoundSession({
     clock,
     createRoundId: () => 'live-round',

@@ -39,11 +39,13 @@ function node(index: number) {
     expiresAtMs,
     socketUrl: `wss://${host}/ws`,
     control: { kind: 'socket' },
-    downloadUrl: `https://${host}/download`,
     uploadUrl: `https://${host}/upload`,
     budget,
   }
 }
+
+// 下载源与 candidates 同级：一个批次只有一个下载源，不再挂在每条候选上。
+const download = { url: 'https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso' }
 
 function response(count: number) {
   return {
@@ -51,6 +53,7 @@ function response(count: number) {
     snapshotVersion: 'snap-1',
     asOfMs,
     expiresAtMs,
+    download,
     candidates: Array.from({ length: count }, (_, index) => node(index)),
   }
 }

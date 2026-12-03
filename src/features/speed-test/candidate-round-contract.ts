@@ -36,17 +36,35 @@ export interface RoundCandidate {
   readonly adapterId: string
   readonly socket: CandidateEndpoint
   readonly control: { readonly kind: 'https-request', readonly endpoint: CandidateEndpoint } | { readonly kind: 'socket' }
-  // 吞吐端点与 socket 同主机，由 Hub 按 T5 实测协议投影。旧候选或未登记吞吐的发布没有
-  // 这两个字段：解析仍成立，但适配器不得据此构造任何吞吐事实，也不能由 socket 猜出它们。
-  readonly download?: CandidateEndpoint
+  // 候选只声明上传端点，由 Hub 按 T5 实测协议投影，与 socket 同主机同端口。
+  // 下载端点不再挂在候选上：它是批次级来源，见 `CandidateBatch.download`。
   readonly upload?: CandidateEndpoint
   readonly budget: CandidateBudget
+}
+
+/**
+ * 一轮的事实绑定：方向事实与控制回执都只带这三项。下载端点不放这里，避免把某个下载源
+ * 写进逐条候选或成绩记录。
+ */
+export interface RoundBinding {
+  readonly snapshotVersion: string
+  readonly endpointFingerprint: string
+  readonly measurementRound: string
+}
+
+/** 适配器按这一轮的身份构造读数：绑定令牌之外还带本轮唯一下载源。 */
+export interface RoundIdentity extends RoundBinding {
+  readonly download: CandidateEndpoint
 }
 
 export interface CandidateBatch {
   readonly measurementRound: string
   readonly snapshotVersion: string
   readonly deadlineMs: number
+  // 本轮唯一下载源（与 candidates 同级，由 Hub 按部署配置选定镜像或节点）。
+  // 镜像与测速节点是两台不同主机，所以它不参与候选的同源检查，也不能由 socket 推导。
+  // 客户端只按收到的 URL 下载，不做运行时回退：这一轮下载失败就是本轮失败。
+  readonly download: CandidateEndpoint
   readonly candidates: readonly RoundCandidate[]
 }
 
