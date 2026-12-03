@@ -88,6 +88,8 @@ function sourcesFor(built: ReturnType<typeof assembly>) {
     community: built.community.client,
     identity: createHubCommunityIdentity(built.community),
     createActionKey: built.community.createActionKey,
+    confirmGuestRead: built.community.confirmGuestRead,
+    media: built.community.media,
   })
 }
 
@@ -243,6 +245,18 @@ test('公开读取把 Hub 话题投影成页面字段，缺字段降级空集合
   const post = await detail
   assert.equal(post.topics.length, 3)
   assert.equal(post.moreTopics, false)
+})
+
+test('社区列表页在打开时先提升游客再读公开列表，不在应用启动时提升', () => {
+  const page = readFileSync('src/pages/community/index.vue', 'utf8')
+  const load = page.slice(page.indexOf('onLoad('), page.indexOf('onShow('))
+  assert.match(load, /communitySources\.confirmGuestRead\(\)/)
+  // 提升必须早于首次列表读取，否则冷启动快照仍是 unavailable，公开读被拒。
+  assert.ok(load.indexOf('confirmGuestRead') < load.indexOf('pager.reset'))
+  // 应用启动只绑定历史与话题，不能在那里提升：会改变其它匿名路径的会话快照。
+  const runtime = readFileSync('src/platform/wechat/hub-runtime.ts', 'utf8')
+  const startup = runtime.slice(runtime.indexOf('export function ensureHubTrustedRuntime'))
+  assert.doesNotMatch(startup, /confirmGuestRead/)
 })
 
 test('页面入口不按数据来源隐藏话题、图片、测速记录与举报', () => {

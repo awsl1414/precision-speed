@@ -72,6 +72,13 @@ export interface HubCommunityAssembly {
   readonly createActionKey: () => string | undefined
   /** 登录只经这里显式发起，页面不持有凭据。 */
   readonly login: ReturnType<typeof createHubSessionClient>
+  /**
+   * 社区公开读的游客提升入口：只在打开社区页时调用，表示组合方在这一页给出
+   * 「按无会话游客读取」的独立本地决定。与成绩上报的 `guest.confirmGuestRound`
+   * 语义平行但用途不同，不共用同一条路径；内核自己拒绝登录待确认、有在途任务和
+   * 非 `unavailable` 快照，因此这里不是无条件降级。
+   */
+  readonly confirmGuestRead: () => boolean
   /** 社区配图：写图与图票签发共用同一会话内核，字节只认图票。 */
   readonly media: HubCommunityMedia | undefined
 }
@@ -432,6 +439,11 @@ function createCommunityAgent(config: {
     moderation: createHubModerationClient(port),
     createActionKey: config.createActionKey,
     login: config.client,
+    confirmGuestRead() {
+      // 每次现取 `community.current()` 的最新原始快照交给内核：旧快照会被内核的同一性
+      // 与 `unavailable` 校验拒绝。不能放到应用启动，也不能在 401、404 或依赖故障后调用。
+      return port ? config.client.confirmGuest(port.current()) : false
+    },
     media: port ? createCommunityMedia(port, config) : undefined,
   }
 }

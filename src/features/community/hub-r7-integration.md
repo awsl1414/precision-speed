@@ -8,7 +8,8 @@
 - 页面经 `features/community-author/sources.ts` 的 `communitySources` 取读、写、作者投影和登录，不直接接触本消费层或会话内核。
 - 举报与维护由 [`features/moderation/sources.ts`](../moderation/sources.ts) 的独立 Hub 端口消费；话题读取由 [`features/community-hashtags/public-runtime.ts`](../community-hashtags/public-runtime.ts) 绑定。二者与 R7 共用同一会话与身份实例。
 - 媒体（上传与读图）走 Hub 社区配图路由（`/me/drafts/*/image-reservations` 与 `/images/*`）；随帖测速附件 Hub 尚未交付，带附件的提交会被 Hub 以未实现能力拒绝。
-- 本仓尚无用真实 Hub 的联调证据；合成装配证据在 `tests/community-hub-r7/`、`tests/moderation/` 和 `tests/hub-session/`。
+- 游客可浏览社区是已定产品行为：冷启动会话快照是 `unavailable`，公开读会被内核拒绝。`pages/community/index.vue` 在 `onLoad` 里先调 `communitySources.confirmGuestRead()`（组合层实际实现为 `assembly.community.confirmGuestRead()`）再读列表，把「这一页按无会话游客读」的本地决定交给 `confirmGuest()`；内核自己拒绝已登录、登录在途、换号待确认和有在途任务的请求。它与成绩上报的 `guest.confirmGuestRound` 语义平行但用途不同，不共用路径；不能放到应用启动，也不能在 401、404 或依赖故障后重试。
+- 本仓尚无用真实 Hub 的联调证据；合成装配证据在 `tests/community-hub-r7/`、`tests/moderation/`、`tests/hub-session/` 和 `tests/hub-trusted/`。
 
 ## 真实装配交给共享宿主工位
 

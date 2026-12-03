@@ -1,8 +1,9 @@
-/* eslint-disable test/no-import-node-test -- 沿用项目的 Node 测试运行器，无需额外依赖。 */
 import type { WechatRequest } from '../../src/platform/wechat/request.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createCommunitySources } from '../../src/features/community-author/sources.ts'
 import { hubHistoryResults } from '../../src/features/history/hub-results-runtime.ts'
+import { createHubCommunityIdentity } from '../../src/features/identity/hub-identity.ts'
 import { createHubTrustedAssembly } from '../../src/platform/wechat/hub-trusted.ts'
 
 const ORIGIN = 'https://hub.example.invalid'
@@ -14,6 +15,7 @@ const TOKEN = 'A'.repeat(43)
 const EXPIRES = '2031-01-01T00:00:00.012+00:00'
 const BASE = `${ORIGIN}/api/v1/apps/${APP}`
 const RESULTS = `${BASE}/precision-speed/me/results`
+const COMMUNITY = `${BASE}/precision-speed/community`
 const encoder = new TextEncoder()
 
 interface Recorded {
@@ -258,4 +260,89 @@ test('历史写动作在安全随机不可用时显式不可用，不伪造动�
   await signIn(fake, login, assembly)
   assert.equal(hubHistoryResults.available(), true)
   assert.equal(hubHistoryResults.createActionKey(), undefined)
+})
+
+function communitySourcesFor(assembly: NonNullable<ReturnType<typeof createHubTrustedAssembly>>) {
+  return createCommunitySources({
+    community: assembly.community.client,
+    identity: createHubCommunityIdentity(assembly.community),
+    createActionKey: assembly.community.createActionKey,
+    confirmGuestRead: assembly.community.confirmGuestRead,
+    media: assembly.community.media,
+  })
+}
+
+test('冷启动无会话时打开社区页提升为游客，公开列表请求才真的出站', async () => {
+  const { fake, login, assembly } = assemblyWith()
+  assert.ok(assembly)
+  const sources = communitySourcesFor(assembly)
+  const community = assembly.session.community!
+  const asOfMs = Date.parse(EXPIRES) - 60_000
+  assert.equal(community.current().kind, 'unavailable')
+  // 提升前公开读被内核拒绝，请求根本不出站。
+  await assert.rejects(sources.reads.list(), error => error instanceof Error && error.message === 'UNAVAILABLE')
+  assert.equal(fake.calls.length, 0)
+
+  sources.confirmGuestRead()
+  assert.equal(community.current().kind, 'guest')
+  const listed = sources.reads.list()
+  const call = fake.calls.at(-1)!
+  assert.equal(call.method, 'GET')
+  assert.equal(call.url, `${COMMUNITY}/posts?limit=20`)
+  assert.equal(call.header.Authorization, undefined)
+  call.reply(200, { items: [], nextCursor: null, asOfMs })
+  assert.deepEqual(await listed, { items: [], nextCursor: null, asOfMs })
+
+  // 提升只开公开读：私有读与发帖仍需登录，不被顺手放行。
+  const context = await assembly.community.client.context().result
+  assert.equal(context.ok, false)
+  assert.equal((context as { error: { code: string } }).error.code, 'AUTH_REQUIRED')
+  const posted = assembly.community.client.prepareFirstPost(
+    { draftId: 'd1', category: 'networkExperience', title: '合成标题', body: '正文' },
+    { key: '11111111-1111-4111-8111-111111111111', startedAtMs: asOfMs },
+  )
+  assert.equal(posted.ok, false)
+  assert.equal((posted as { error: { code: string } }).error.code, 'AUTH_REQUIRED')
+  assert.equal(fake.calls.length, 1)
+  login.resolve('unused-guest-read')
+})
+
+test('已登录时打开社区页不触发提升，列表仍带唯一 Bearer', async () => {
+  const { fake, login, assembly } = assemblyWith()
+  assert.ok(assembly)
+  const sources = communitySourcesFor(assembly)
+  const signed = await signIn(fake, login, assembly)
+  assert.equal(signed.ok && signed.value.kind, 'signed-in')
+  const community = assembly.session.community!
+  const asOfMs = Date.parse(EXPIRES) - 60_000
+  assert.equal(community.current().kind, 'member')
+  assert.equal(sources.confirmGuestRead(), false)
+  assert.equal(community.current().kind, 'member')
+
+  const listed = sources.reads.list()
+  const call = fake.calls.at(-1)!
+  assert.equal(call.url, `${COMMUNITY}/posts?limit=20`)
+  assert.equal(call.header.Authorization, `Bearer ${TOKEN}`)
+  call.reply(200, { items: [], nextCursor: null, asOfMs })
+  assert.deepEqual(await listed, { items: [], nextCursor: null, asOfMs })
+})
+
+test('成员公开读收到 401 只闭锁会话，不自动降级为游客', async () => {
+  const { fake, login, assembly } = assemblyWith()
+  assert.ok(assembly)
+  const sources = communitySourcesFor(assembly)
+  const signed = await signIn(fake, login, assembly)
+  assert.equal(signed.ok && signed.value.kind, 'signed-in')
+  const community = assembly.session.community!
+  const issued = fake.calls.length
+
+  const listed = sources.reads.list()
+  fake.calls.at(-1)!.reply(401, { code: 'unauthorized', message: 'denied', details: null }, { 'WWW-Authenticate': 'Bearer' })
+  await assert.rejects(listed, error => error instanceof Error && error.message === 'AUTH_REQUIRED')
+  assert.equal(community.current().kind, 'unavailable')
+
+  // 内核不会把 401 后的快照当游客：没有显式提升就再也不会出站，也不自动提升。
+  await assert.rejects(sources.reads.list(), error => error instanceof Error && error.message === 'UNAVAILABLE')
+  assert.equal(fake.calls.length, issued + 1)
+  assert.equal(community.current().kind, 'unavailable')
 })

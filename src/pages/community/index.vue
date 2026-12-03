@@ -74,6 +74,9 @@ const pager = createCommunityPager(
 )
 
 onLoad(() => {
+  // 游客可浏览社区是已定产品行为；冷启动快照是 `unavailable`，公开读会被拒。
+  // 只在打开列表页时按无会话游客提升一次，不放到应用启动，也不在读取失败后重试。
+  communitySources.confirmGuestRead()
   void pager.reset()
 })
 onShow(() => {

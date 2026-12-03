@@ -1,8 +1,8 @@
 import type { CursorPage } from '../../platform/hub/dto.ts'
 import type { CommunityClient } from '../community/contracts.ts'
-import type { AuthorDraftPost, AuthorPostDetail, AuthorPostSummary } from './contracts.ts'
 import type { CommunityConfirmationFactory } from '../community/write.ts'
 import type { IdentitySurface } from '../identity/contracts.ts'
+import type { AuthorDraftPost, AuthorPostDetail, AuthorPostSummary } from './contracts.ts'
 import { hubCommunityRuntime } from '../../platform/wechat/hub-runtime.ts'
 import { createHubCommunityReads } from '../community/hub-read.ts'
 import { createHubCommunityWriter } from '../community/hub-write.ts'
@@ -30,6 +30,14 @@ export interface CommunitySources {
   readonly reads: CommunityClient
   readonly author: CommunityAuthorSource
   readonly confirmations: CommunityConfirmationFactory
+  /**
+   * 社区公开读的游客提升入口，页面只在打开列表页时调用一次。
+   *
+   * 产品约定游客可浏览社区，但冷启动时会话快照是 `unavailable`，公开读会被拒。
+   * 这里把「这一页按无会话游客读」的独立本地决定交给内核；已登录、登录在途或
+   * 等待换号确认时内核会拒绝，页面不靠它做身份判断。401、404 或依赖故障后不重试。
+   */
+  readonly confirmGuestRead: () => void
   /**
    * 测速记录附件当前不可随帖发布时的说明；能力可用时为 `undefined`。
    *
@@ -66,15 +74,17 @@ export function createCommunitySources(runtime: typeof hubCommunityRuntime): Com
       reads: closedReads,
       author: closedAuthor,
       confirmations: closedConfirmations,
+      confirmGuestRead: () => {},
       scoreAttachmentNotice: undefined,
     }
   }
-  const { community, identity, createActionKey } = runtime
+  const { community, identity, createActionKey, confirmGuestRead } = runtime
   return {
     identity,
     reads: createHubCommunityReads(community),
     author: createHubCommunityAuthor(community),
     confirmations: createHubCommunityWriter({ client: community, identity, createActionKey }),
+    confirmGuestRead,
     // Hub 尚未交付随帖测速记录，带附件的提交必被 422 not_implemented 拒绝（T36 §4）；配图不在其中。
     scoreAttachmentNotice: scoreAttachmentUnpublishedNotice,
   }
