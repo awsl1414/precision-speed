@@ -210,7 +210,8 @@ test('进入上传阶段清空上一方向读数，实时上报不污染最终�
     controlKind: 'socket',
     budgetLimited: { download: true, upload: true },
     result: {
-      latencyMs: 28,
+      // 延迟口径是三次往返取最小值（11/28/34 中的 11），不随实时上报改变。
+      latencyMs: 11,
       downloadMbps: 0.512,
       uploadMbps: 1.024,
       completedAt: 1_700_000_001_000 + 11 + 11 + 28 + 34 + 1_024 + 512,

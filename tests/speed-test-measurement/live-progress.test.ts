@@ -16,11 +16,32 @@ interface Progress {
   readonly elapsedMs: number
 }
 
+// 下行按四条连接并行采集，一次 download 会同时登记四条请求：下载占 calls[0..3]，
+// 上传从 calls[4] 起。这里的索引基数必须与适配器的并发连接数一致，否则会把下载的
+// 其余 lane 当成上传段，方向永远等不到结算。
+const DOWNLOAD_LANES = 4
+// 用例统一用超时兜底：适配器或候选层任何一侧漏掉结算时，让该用例快速失败，
+// 而不是让整轮测试挂到宿主超时。
+const TIMEOUT = 5_000
+
 async function flush() {
   await setImmediate()
 }
 
-test('下载按分块累计上报字节，首个分块耗时为 0 时不产出读数', async () => {
+// 下载四条 lane 各回执 1024 字节即结束该方向。回执里的正文按连接分别计入合计，
+// 满足「所有 lane 都要有结论，方向才会结算」的前提。
+function settleDownload(requester: ReturnType<typeof fakeRequester>, clock: ReturnType<typeof fakeClock>, lanes = DOWNLOAD_LANES) {
+  for (let lane = 0; lane < lanes; lane++) {
+    const call = requester.calls[lane]
+    if (!call) {
+      throw new Error(`download lane ${lane} not requested`)
+    }
+    clock.advance(100)
+    call.options.success({ statusCode: 200, data: new ArrayBuffer(1_024), header: {} })
+  }
+}
+
+test('下载按分块累计上报字节，首个分块耗时为 0 时不产出读数', { timeout: TIMEOUT }, async () => {
   const clock = fakeClock(1_000)
   const requester = fakeRequester()
   const sockets = fakeConnectSocket()
@@ -51,7 +72,7 @@ test('下载按分块累计上报字节，首个分块耗时为 0 时不产出�
   await job.result
 })
 
-test('上传按已确认段累计上报，起点是首段回执', async () => {
+test('上传按已确认段累计上报，起点是首段回执', { timeout: TIMEOUT }, async () => {
   const clock = fakeClock(1_000)
   const requester = fakeRequester()
   const sockets = fakeConnectSocket()
@@ -67,15 +88,16 @@ test('上传按已确认段累计上报，起点是首段回执', async () => {
     onProgress: (direction, bytes, elapsedMs) => progress.push({ direction, bytes, elapsedMs }),
   })
   await flush()
-  clock.advance(100)
-  requester.calls[0]!.options.success({ statusCode: 200, data: new ArrayBuffer(1_024), header: {} })
+  // 下载阶段先按四条 lane 结算，否则阶段推不到上传；这里只钉住上报序列，不含下载读数。
+  settleDownload(requester, clock)
   await flush()
-  // 上传四段：每段回执 4096 字节，段间各 100 ms。
-  for (let index = 1; index <= 4; index++) {
+  // 上传四段：每段回执 4096 字节，段间各 100 ms。上传段排在下载 lane 之后。
+  for (let segment = 0; segment < 4; segment++) {
     clock.advance(100)
-    requester.calls[index]!.options.success({ statusCode: 200, data: ascii('upload size:4096'), header: {} })
+    requester.calls[DOWNLOAD_LANES + segment]!.options.success({ statusCode: 200, data: ascii('upload size:4096'), header: {} })
   }
-  await job.result
+  const outcome = await job.result
+  assert.equal(outcome.kind, 'complete')
   assert.deepEqual(progress, [
     { direction: 'upload', bytes: 8_192, elapsedMs: 100 },
     { direction: 'upload', bytes: 12_288, elapsedMs: 200 },
@@ -83,7 +105,7 @@ test('上传按已确认段累计上报，起点是首段回执', async () => {
   ])
 })
 
-test('实时上报不改变方向结算事实', async () => {
+test('实时上报不改变方向结算事实', { timeout: TIMEOUT }, async () => {
   const script = [32_768, 32_768]
   async function run(withProgress: boolean) {
     const clock = fakeClock(1_000)
@@ -106,7 +128,8 @@ test('实时上报不改变方向结算事实', async () => {
     }
     await flush()
     clock.advance(300)
-    requester.calls[1]!.options.success({ statusCode: 200, data: ascii('upload size:65536'), header: {} })
+    // 上传预算 65536 一段发完；这一段排在四条下载 lane 之后。
+    requester.calls[DOWNLOAD_LANES]!.options.success({ statusCode: 200, data: ascii('upload size:65536'), header: {} })
     return { outcome: await job.result, progress: seen }
   }
   const without = await run(false)
@@ -154,7 +177,7 @@ function fullStack() {
   return { session, requester, sockets, clock, control }
 }
 
-test('全链路：下载阶段 1 秒内出现非零读数，上传阶段同样，最终读数取结算事实', async () => {
+test('全链路：下载阶段 1 秒内出现非零读数，上传阶段同样，最终读数取结算事实', { timeout: TIMEOUT }, async () => {
   const r = fullStack()
   const seen: number[] = []
   r.session.subscribe((state) => {
@@ -205,9 +228,10 @@ test('全链路：下载阶段 1 秒内出现非零读数，上传阶段同样�
   assert.equal(uploading.status === 'running' ? uploading.reading : undefined, null)
 
   // 上传：每段回执 4096 字节，段间 100 ms。首段回执是上报起点，第二段起才有耗时。
+  // 上传请求从四条下载 lane 之后开始签发。
   for (let segment = 1; segment <= 16; segment++) {
     r.clock.advance(100)
-    r.requester.calls[segment]!.options.success({ statusCode: 200, data: ascii('upload size:4096'), header: {} })
+    r.requester.calls[DOWNLOAD_LANES + segment - 1]!.options.success({ statusCode: 200, data: ascii('upload size:4096'), header: {} })
     if (segment === 2) {
       const uploadingLive = r.session.getState()
       assert.equal(uploadingLive.status === 'running' ? uploadingLive.reading : undefined, 8_192 * 8 / 100_000)
