@@ -25,7 +25,7 @@ export function candidate(overrides: Partial<RoundCandidate> = {}): RoundCandida
     operator: null,
     province: null,
     city: null,
-    adapterId: 'speedtest-cn-v2',
+    adapterId: 'speedtest-cn-v3',
     socket: endpoint('wss', '/ws'),
     control: { kind: 'socket' },
     download: endpoint('https', '/download'),

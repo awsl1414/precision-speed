@@ -12,7 +12,7 @@ function candidate(overrides: Record<string, unknown> = {}) {
     operator: null,
     province: null,
     city: null,
-    adapterId: 'speedtest-cn-v2',
+    adapterId: 'speedtest-cn-v3',
     expiresAtMs: 61_000,
     socketUrl: `wss://${HOST}:${PORT}/ws`,
     downloadUrl: `https://${HOST}:${PORT}/download`,

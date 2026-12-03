@@ -2,16 +2,20 @@ import type { MeasurementConnection, RoundIdentity } from '../../features/speed-
 import type { RoundCandidate, RoundClock, RoundOperation } from '../../features/speed-test/candidate-round-contract.ts'
 import type { CandidateControlReading, V1MeasurementAdapter } from '../../features/speed-test/home/v1-round.ts'
 
-// speedtest.cn 的 ver=2 节点：延迟走 wss /ws 的文本回显，吞吐分别走同主机同端口的
-// HTTPS /download 与 /upload。协议来自 T5 实测报告，节点不接受仅有 WebSocket 的吞吐，
-// 也不接受把 /download 的无 size 8 字节存活标记当样本。
-export const SPEEDTEST_CN_V2_ADAPTER_ID = 'speedtest-cn-v2'
+// speedtest.cn 的 ver=2 节点（节点协议版本，与下面的口径令牌版本无关）：延迟走 wss /ws 的
+// 文本回显，吞吐走同主机同端口的 HTTPS /download 与 /upload。协议来自 T5 实测报告，节点
+// 不接受仅有 WebSocket 的吞吐，也不接受把 /download 的无 size 8 字节存活标记当样本。
+export const SPEEDTEST_CN_V3_ADAPTER_ID = 'speedtest-cn-v3'
 
 // 上报口径令牌。Hub 用 `(nodeId, methodId)` 给比较与榜单分组，`methodId` 必须是 1–128 位的
 // `[A-Za-z0-9._-]` 版本令牌；这份装配只有一种采集实现，Hub 也用同一个标识发布候选，
-// 因此这里的值取该实现的适配标识。换采集实现时本常量与 `SPEEDTEST_CN_V2_ADAPTER_ID` 必须同步改，
-// 否则新旧口径的成绩会被归到同一组。
-export const SPEEDTEST_CN_V2_METHOD_ID = SPEEDTEST_CN_V2_ADAPTER_ID
+// 因此这里的值取该实现的适配标识。换采集实现时本常量与 `SPEEDTEST_CN_V3_ADAPTER_ID` 必须
+// 同步改，否则新旧口径的成绩会被归到同一组。
+//
+// v2 → v3 是因为读数不再是同一个量：延迟从「三次往返取中位数」改为「三次取最小值（单次
+// 超时 2.5 秒）」，下行从单连接改为并行多连接合计。两类读数混在同一组会让比较与榜单失真，
+// 所以不保留 v2 作为别名或兼容分支，旧读数只按旧令牌留档。
+export const SPEEDTEST_CN_V3_METHOD_ID = SPEEDTEST_CN_V3_ADAPTER_ID
 
 const SOCKET_PATH = '/ws'
 const DOWNLOAD_PATH = '/download'
@@ -138,7 +142,7 @@ function hasSameAuthority(candidate: RoundCandidate): boolean {
 // 端点指纹只用于把同一轮的事实绑定到同一组宿主地址，不承载任何凭据或服务器认可。
 // 这里用两路 32 位 FNV-1a 拼成 16 位十六进制，避免在小程序宿主假定存在 crypto 或大整数。
 function fingerprint(candidate: RoundCandidate): string {
-  const parts = [SPEEDTEST_CN_V2_ADAPTER_ID, candidate.socket.url, candidate.download?.url ?? '', candidate.upload?.url ?? '']
+  const parts = [SPEEDTEST_CN_V3_ADAPTER_ID, candidate.socket.url, candidate.download?.url ?? '', candidate.upload?.url ?? '']
   const lane = (seed: number) => {
     let hash = seed
     for (const part of parts) {
@@ -734,7 +738,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
 
   return {
     authorize(candidate) {
-      return candidate.adapterId === SPEEDTEST_CN_V2_ADAPTER_ID && candidate.control.kind === 'socket'
+      return candidate.adapterId === SPEEDTEST_CN_V3_ADAPTER_ID && candidate.control.kind === 'socket'
         && hasSameAuthority(candidate)
         ? fingerprint(candidate)
         : undefined

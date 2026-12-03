@@ -16,7 +16,7 @@
 ## 3. 运行时接线
 
 - [x] 3.1 `speed-test-runtime.ts` 在联调门内构造上报端口并传给 `composeV1SpeedTest`。
-- [x] 3.2 口径令牌落在测量适配器旁（`SPEEDTEST_CN_V2_METHOD_ID`），换实现须同步改。
+- [x] 3.2 口径令牌落在测量适配器旁（`SPEEDTEST_CN_V2_METHOD_ID`；采集口径改版后已升为 `SPEEDTEST_CN_V3_METHOD_ID`），换实现须同步改。
 - [x] 3.3 `hub-runtime.ts` 导出上报来源，门控关闭时为 undefined。
 
 ## 4. 验证

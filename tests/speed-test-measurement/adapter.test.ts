@@ -36,7 +36,7 @@ function rejectedRequest(options: MeasurementRequestOptions, message = 'fail'): 
   options.fail({ errMsg: message })
 }
 
-test('authorize 仅接受 speedtest-cn-v2 且端点同主机同端口的 socket 候选', () => {
+test('authorize 仅接受 speedtest-cn-v3 且端点同主机同端口的 socket 候选', () => {
   const { instance } = adapter()
   const ok = candidate()
   const fingerprint = instance.authorize(ok)

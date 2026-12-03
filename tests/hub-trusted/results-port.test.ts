@@ -298,7 +298,7 @@ test('游客档位只在 guest 快照下出站，按合同绑定 PrecisionGuest 
     method: 'PUT',
     path: `${RESULTS}/${APP_ID}`,
     headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' },
-    body: { summary: { nodeId: 'site-a', methodId: 'speedtest-cn-v2', completedAtMs: 1, downloadBps: 1, uploadBps: 1, latencyMs: 1 }, intent: 'auto' },
+    body: { summary: { nodeId: 'site-a', methodId: 'speedtest-cn-v3', completedAtMs: 1, downloadBps: 1, uploadBps: 1, latencyMs: 1 }, intent: 'auto' },
   })
   const call = f.calls.at(-1)!
   assert.equal(call.auth, `PrecisionGuest ${guestToken}`)
