@@ -5,6 +5,8 @@ import type {
   SpeedTestThroughputSample,
 } from './contracts.ts'
 
+// 本地清单会话（`session.ts`）的整轮上限，首页不接入该路径。现役 v1 路径的整轮上限由
+// `candidate-round-contract.ts` 的 `roundBudgetMs()` 按阶段上限与 Hub 预算推导，不读这个常量。
 export const ROUND_LIMIT_MS = 30_000
 export const CONNECTION_LIMIT_MS = 1_000
 export const PING_LIMIT_MS = 2_500

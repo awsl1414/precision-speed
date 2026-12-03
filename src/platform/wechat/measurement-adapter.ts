@@ -23,9 +23,18 @@ const UPLOAD_PATH = '/upload'
 // 服务端把小于 10 MiB 的下载请求抬到 10 MiB，且只按 Content-Length 回传；
 // 有效字节仍以客户端实际读到为准，因此这里只做请求参数，不做长度断言。
 const DOWNLOAD_MIN_BYTES = 10 * 1024 * 1024
-// 上传按段发送的定长字节数。wx.request 没有上传进度回调，只能逐段拿回执累加；
+// 上传按段发送的定长字节数（段长上限）。wx.request 没有上传进度回调，只能逐段拿回执累加；
 // 段大小独立成常量并可由调用方注入，便于测试用小段验证内存与回执语义。
+//
+// 段长同时是「一段能不能在窗口内跑完」的分母：固定 8 MiB 时，10 秒窗口要求上行持续
+// ≥ 6.7 Mbps，否则一段都完不成，`settleAtDeadline` 只能判该方向无读数。手机上行远低于
+// 这个值并不罕见，所以生产态改为自适应：首段取小值保证至少有一次回执，之后按实测速率
+// 把每段钳到约 `UPLOAD_SEGMENT_TARGET_MS`。注入段长时仍按注入值固定，测试口径不变。
 const UPLOAD_SEGMENT_BYTES = 8 * 1024 * 1024
+const UPLOAD_FIRST_SEGMENT_BYTES = 512 * 1024
+const UPLOAD_MIN_SEGMENT_BYTES = 256 * 1024
+// 每段的目标耗时。取 1.5 秒：既让窗口末尾的余量不超过一段，也不把速率估计摊到太短的样本上。
+const UPLOAD_SEGMENT_TARGET_MS = 1_500
 const DOWNLOAD_MARKER = 'download'
 const RECEIPT = /^upload size:(\d+)$/
 // 下行并发连接数。官方下行默认 6 连接（`setMaxConnect`），但微信文档给出的 `wx.request`
@@ -584,11 +593,12 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     // 结束时给回执、没有上传进度，所以按固定长度的段串行发送，逐段累加节点确认的字节。
     // 段内复用同一缓冲区，峰值内存是段长而不是整个预算（100 MiB 预算下不会一次性分配 100 MiB）。
     const injected = options.uploadSegmentBytes
-    const segmentBytes = Math.max(1, Math.min(
-      typeof injected === 'number' && Number.isSafeInteger(injected) && injected > 0 ? injected : UPLOAD_SEGMENT_BYTES,
-      maxBytes,
-    ))
-    const scratch = new Uint8Array(segmentBytes)
+    // 注入值优先且固定不变：测试按确定段长验证回执与内存语义。生产态首段取小值。
+    const fixedSegmentBytes = typeof injected === 'number' && Number.isSafeInteger(injected) && injected > 0
+      ? Math.max(1, Math.min(injected, maxBytes))
+      : undefined
+    const scratch = new Uint8Array(fixedSegmentBytes ?? Math.min(UPLOAD_SEGMENT_BYTES, maxBytes))
+    let segmentBytes = fixedSegmentBytes ?? Math.min(UPLOAD_FIRST_SEGMENT_BYTES, maxBytes)
     const url = `${endpoint.url}?r=${random()}`
     const startedAt = clock.now()
     let task: MeasurementRequestTask | undefined
@@ -597,6 +607,8 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     let confirmed = 0
     let firstReceiptAt: number | undefined
     let lastReceiptAt = startedAt
+    // 当前在途段的起始时刻，用来按「这一段实际花了多久」调整下一段长度。
+    let segmentSentAt = startedAt
     let resolve!: (value: unknown) => void
     let reject!: (reason: unknown) => void
     const result = new Promise<unknown>((onSuccess, onFailure) => {
@@ -667,8 +679,9 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
         return
       }
       const size = Math.min(segmentBytes, maxBytes - confirmed)
-      // 只有最后一段可能短于缓冲区，这时才切出一份定长正文；其余段直接复用同一 ArrayBuffer。
+      // 只有最后一段（或自适应缩短后的段）短于缓冲区时才切出定长正文；其余段直接复用同一 ArrayBuffer。
       const body = size === scratch.byteLength ? scratch.buffer : scratch.buffer.slice(0, size)
+      segmentSentAt = now
       try {
         task = request({
           url,
@@ -710,6 +723,14 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
             }
             confirmed += size
             lastReceiptAt = at
+            // 自适应段长：按本段实测耗时把下一段钳到约 `UPLOAD_SEGMENT_TARGET_MS`。
+            // 上行 2 Mbps 时 8 MiB 一段要 34 秒，10 秒窗口内一段都完不成，该方向会被判无读数；
+            // 钳到目标耗时后它退化成 1 MiB 以内的段，窗口里至少能完成一次回执。
+            if (fixedSegmentBytes === undefined) {
+              const spentMs = Math.max(1, at - segmentSentAt)
+              const target = Math.round(size / spentMs * UPLOAD_SEGMENT_TARGET_MS)
+              segmentBytes = Math.max(UPLOAD_MIN_SEGMENT_BYTES, Math.min(UPLOAD_SEGMENT_BYTES, target))
+            }
             // 实时读数以首段回执为起点，与下载同口径；首段回执时耗时还是 0，从第二段起上报。
             firstReceiptAt ??= at
             if (at > firstReceiptAt) {
