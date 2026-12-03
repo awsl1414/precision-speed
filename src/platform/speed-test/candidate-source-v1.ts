@@ -1,6 +1,6 @@
 import type { CandidateRead, RoundClock, RoundOperation } from '../../features/speed-test/candidate-round-contract.ts'
 import type { AnonymousHubResponse } from './anonymous-hub.ts'
-import { ROUND_LIMIT_MS } from '../../features/speed-test/candidate-round-contract.ts'
+import { CANDIDATE_REQUEST_LIMIT_MS, PRE_MEASUREMENT_LIMIT_MS } from '../../features/speed-test/candidate-round-contract.ts'
 import { runTimedOperation } from '../../features/speed-test/round-timed-operation.ts'
 import { CANDIDATE_BODY_MAX_BYTES, parseCandidateDtoV1, readCandidateJson } from './candidate-dto-v1.ts'
 
@@ -80,8 +80,8 @@ export function createCandidateSourceV1(deps: SourceDependencies) {
     }
     const proxy = hasSystemProxy === undefined ? '' : `&has_system_proxy=${hasSystemProxy}`
     const requestPath = `${path}?use_ip_hint=${useIpHint === true}${proxy}`
-    const roundDeadline = roundStartedMs + ROUND_LIMIT_MS
-    const requestDeadline = Math.min(roundDeadline, now + (deps.requestLimitMs ?? ROUND_LIMIT_MS))
+    const roundDeadline = roundStartedMs + PRE_MEASUREMENT_LIMIT_MS
+    const requestDeadline = Math.min(roundDeadline, now + (deps.requestLimitMs ?? CANDIDATE_REQUEST_LIMIT_MS))
     let requestedAtMs = now
     let cancelled = false
     inFlight = true
@@ -114,7 +114,10 @@ export function createCandidateSourceV1(deps: SourceDependencies) {
       if (!dto) {
         return { kind: 'invalid' }
       }
-      const deadlineMs = Math.min(roundDeadline, requestedAtMs + (dto.expiresAtMs - dto.asOfMs))
+      // 批次截止只表达「这批候选自身还能信到什么时候」：取快照有效期，不再乘上整轮上限。
+      // 整轮截止要等看到本批 `budget` 才能推导（前序阶段 + 双向窗口 + 余量），由 `v1-round`
+      // 在收到批次后取两者较早值；在这里按旧的 30 秒截断会把上传窗口一起截掉。
+      const deadlineMs = requestedAtMs + (dto.expiresAtMs - dto.asOfMs)
       const candidates = dto.candidates.filter(candidate => isSupportedAdapter(candidate.adapterId))
       if (clock.now() >= deadlineMs) {
         return { kind: 'timeout' }

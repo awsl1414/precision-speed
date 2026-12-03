@@ -1,3 +1,5 @@
+import { CONNECTION_LIMIT_MS, PING_LIMIT_MS } from './measurement.ts'
+
 export interface RoundClock {
   now: () => number
   schedule: (delayMs: number, callback: () => void) => () => void
@@ -53,12 +55,44 @@ export type CandidateRead
     | { readonly kind: 'rate-limited', readonly retryAtMs: number | null }
     | { readonly kind: 'cancelled' | 'timeout' | 'failed' | 'invalid' | 'unavailable' | 'busy' }
 
-export const ROUND_LIMIT_MS = 30_000
-
 // 一个批次最多接收的候选条数。Hub 下发全部合格节点（最多 6，见 T109），不再截到 3；
 // 客户端这里只是接收上界，不排序、不截断：超过即视为发布方违约，整批拒绝。
 // 与 `candidates.ts` 的 `MAX_CANDIDATES`（本地清单排名输出上限）不是一个概念。
 export const MAX_BATCH_CANDIDATES = 6
+
+// ── 整轮预算的推导 ──────────────────────────────────────────────────────────
+// 一轮的墙钟上限不能拍一个固定值：它必须覆盖前序阶段（一个字节的吞吐都不产生）加上两个方向
+// 各自的名义窗口，再留调度余量。否则前序阶段每多花一秒，都是从后一个方向的窗口里扣的。
+//
+// 下面每一项都必须等于该阶段实际生效的上限，改任一阶段上限时同步这里；漏改会让整轮截止
+// 小于各阶段之和，表现为「上传还没测满就结束」，本文件的回归用例会因此失败。
+//   读网络类型  CONNECTION_LIMIT_MS        1_000
+//   候选请求    CANDIDATE_REQUEST_LIMIT_MS 2_000
+//   选点探测    SELECTION_WINDOW_MS        1_200（弱网 2_000，仍落在 Hub 的 selectionMaxMs 内）
+//   正式延迟    LATENCY_SAMPLE_COUNT × PING_LIMIT_MS = 3 × 2_500 = 7_500
+export const CANDIDATE_REQUEST_LIMIT_MS = 2_000
+export const SELECTION_WINDOW_MS = 1_200
+export const SELECTION_WINDOW_WEAK_MS = 2_000
+export const LATENCY_SAMPLE_COUNT = 3
+
+// 阶段切换与宿主回调的调度余量。微信的定时器在 JS 线程被渲染或 setData 占住时会晚触发，
+// 下载到点结算也可能晚于名义截止；没有余量时这些抖动会直接吃掉上传的窗口。
+export const ROUND_MARGIN_MS = 6_000
+
+export const PRE_MEASUREMENT_BUDGET_MS = CONNECTION_LIMIT_MS + CANDIDATE_REQUEST_LIMIT_MS
+  + SELECTION_WINDOW_MS + LATENCY_SAMPLE_COUNT * PING_LIMIT_MS
+
+// 拿到候选之前只需要覆盖前序阶段：候选未到时没有任何方向能开始测量。候选到达后按 Hub 下发的
+// 预算重算整轮截止并重新挂表，见 `roundBudgetMs`。
+export const PRE_MEASUREMENT_LIMIT_MS = PRE_MEASUREMENT_BUDGET_MS + ROUND_MARGIN_MS
+
+/**
+ * 一轮的墙钟上限：前序阶段上限之和 + 两个方向的 Hub 名义窗口 + 调度余量。
+ * 双向窗口各自独立计入，所以前序阶段即使把自身预算全部用完，也不会挤掉任一个方向的窗口。
+ */
+export function roundBudgetMs(budget: Pick<CandidateBudget, 'downloadMaxMs' | 'uploadMaxMs'>): number {
+  return PRE_MEASUREMENT_BUDGET_MS + budget.downloadMaxMs + budget.uploadMaxMs + ROUND_MARGIN_MS
+}
 
 // 选站同时探测几条候选。探测是单批并发而不是串行轮次，首屏等待由窗口
 // （普通 1200 ms、弱网 2000 ms）决定，不随接收条数增长；真正的约束是宿主并发建连能力
@@ -75,5 +109,5 @@ export function probeCandidateLimit(weak: boolean): number {
 }
 
 export function selectionDeadlineMs(batch: CandidateBatch, candidate: RoundCandidate, selectionStartedMs: number, weak: boolean): number {
-  return Math.min(batch.deadlineMs, selectionStartedMs + Math.min(weak ? 2_000 : 1_200, candidate.budget.selectionMaxMs))
+  return Math.min(batch.deadlineMs, selectionStartedMs + Math.min(weak ? SELECTION_WINDOW_WEAK_MS : SELECTION_WINDOW_MS, candidate.budget.selectionMaxMs))
 }

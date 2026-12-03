@@ -59,6 +59,10 @@ interface Round {
   unsubscribeConnection?: () => void
 }
 
+// 本地清单会话的截止常量。首页不接入本文件：微信宿主装配走
+// `platform/wechat/speed-test-runtime.ts` → `composeV1SpeedTest` → `createV1RoundSession`
+// （`home/v1-round.ts`），方向预算取自 Hub 下发的 10 秒。这里的 6 秒只在这个本地清单路径
+// 生效，不构成用户可见的测量预算；整轮上限由各阶段推导的规则只适用于 v1 路径。
 const HUB_CANDIDATE_LIMIT_MS = 2_000
 const DIRECTION_LIMIT_MS = 6_000
 const EGRESS_LIMIT_MS = 1_200

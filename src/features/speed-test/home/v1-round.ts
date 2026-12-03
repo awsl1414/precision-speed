@@ -2,7 +2,7 @@ import type { MeasurementAdapter, RoundIdentity } from '../candidate-measurement
 import type { CandidateBatch, CandidateRead, RoundCandidate, RoundOperation } from '../candidate-round-contract.ts'
 import type { SpeedTestClock, SpeedTestDependencies, SpeedTestMetrics, SpeedTestNetworkType, SpeedTestRunningState, SpeedTestStopped, SpeedTestStopReason } from '../contracts.ts'
 import { measureCandidate } from '../candidate-measurement.ts'
-import { probeCandidateLimit, ROUND_LIMIT_MS, selectionDeadlineMs } from '../candidate-round-contract.ts'
+import { LATENCY_SAMPLE_COUNT, PRE_MEASUREMENT_LIMIT_MS, probeCandidateLimit, roundBudgetMs, selectionDeadlineMs } from '../candidate-round-contract.ts'
 import { CONNECTION_LIMIT_MS, latencyMin, PING_LIMIT_MS, SpeedTestError } from '../measurement.ts'
 import { runTimedOperation } from '../round-timed-operation.ts'
 
@@ -75,7 +75,10 @@ interface Run {
   readonly handle: RoundHandle
   readonly id: string
   readonly started: number
-  readonly deadline: number
+  // 整轮截止。拿到候选前只覆盖前序阶段，候选到达后按本批 Hub 预算重算并重新挂表。
+  deadline: number
+  // 整轮兜底定时器的撤销句柄，重算截止时换掉它。
+  roundTimer?: () => void
   readonly resolve: (outcome: Outcome, completion?: V1Completion) => void
   readonly releases: Set<() => void>
   completed: Partial<SpeedTestMetrics>
@@ -112,6 +115,18 @@ function release(stop: () => void) {
   catch {
     // 一个宿主释放失败不能跳过其余在途操作的中止。
   }
+}
+
+// 整轮预算只看本批候选的预算，取各条候选的最大值：Hub 的预算来自同一份 settings，
+// 正常情况下完全相同；出现差异时按较大者推导，避免把预算较小那条当成整轮上限。
+function batchBudget(candidates: readonly RoundCandidate[]): { readonly downloadMaxMs: number, readonly uploadMaxMs: number } {
+  let downloadMaxMs = 0
+  let uploadMaxMs = 0
+  for (const candidate of candidates) {
+    downloadMaxMs = Math.max(downloadMaxMs, candidate.budget.downloadMaxMs)
+    uploadMaxMs = Math.max(uploadMaxMs, candidate.budget.uploadMaxMs)
+  }
+  return { downloadMaxMs, uploadMaxMs }
 }
 
 export function createV1RoundSession(deps: Dependencies) {
@@ -160,6 +175,20 @@ export function createV1RoundSession(deps: Dependencies) {
 
   function stop(run: Run, reason: V1StopReason, failedPhase?: Run['phase']) {
     finish(run, { status: 'stopped', roundId: run.id, reason, completed: run.completed, ...details(run), ...(failedPhase ? { failedPhase } : {}) })
+  }
+
+  // 整轮兑底定时器每换一次截止就重挂一次：候选到达前只覆盖前序阶段，拿到 Hub 预算后才
+  // 覆盖到双向窗口。旧句柄必须先撤，否则新的截止还没到期就会被旧的 30 秒表提前结束。
+  function armRoundDeadline(run: Run, deadline: number) {
+    if (run.roundTimer) {
+      run.releases.delete(run.roundTimer)
+      release(run.roundTimer)
+    }
+    run.deadline = deadline
+    const remaining = Math.max(0, deadline - clock.now())
+    const cancel = clock.schedule(remaining, () => stop(run, 'timeout', run.phase))
+    run.roundTimer = cancel
+    run.releases.add(cancel)
   }
 
   // 只发布运行态，不读时钟：起测那一拍要在返回句柄前把 connecting 播出去。
@@ -251,6 +280,14 @@ export function createV1RoundSession(deps: Dependencies) {
   async function measure(run: Run, batch: CandidateBatch, networkType: SpeedTestNetworkType) {
     const weak = networkType === '2g' || networkType === '3g' || networkType === 'unknown'
     const selectionStarted = readNow(run)
+    // 前序阶段把本该留给两个方向的预算吃掉了（典型是真机主线程卡顿把兜底定时器拖后）：
+    // 剩余时间装不下两个方向各跑满名义窗口，就在发任何吞吐请求之前判超时。不让某个方向拿到
+    // 被截短的窗口再当作有效读数上报：那样得到的读数名义上合规、实际没测满。
+    const directionBudget = batchBudget(batch.candidates)
+    if (run.deadline - selectionStarted < directionBudget.downloadMaxMs + directionBudget.uploadMaxMs) {
+      stop(run, 'timeout')
+      return
+    }
     const approved = batch.candidates.flatMap((candidate) => {
       const adapter = deps.adapterFor(candidate.adapterId)
       const endpointFingerprint = adapter?.authorize(candidate)
@@ -314,7 +351,7 @@ export function createV1RoundSession(deps: Dependencies) {
     run.controlKind = candidate.control.kind
     enter(run, 'latency')
     const latency: number[] = []
-    for (let index = 0; index < 3; index++) {
+    for (let index = 0; index < LATENCY_SAMPLE_COUNT; index++) {
       if (active !== run) {
         return
       }
@@ -428,11 +465,20 @@ export function createV1RoundSession(deps: Dependencies) {
       stop(run, candidateFailure[reply.kind])
       return
     }
-    if (reply.batch.measurementRound !== run.id || reply.batch.deadlineMs > run.deadline) {
+    if (reply.batch.measurementRound !== run.id || !Number.isFinite(reply.batch.deadlineMs)) {
       stop(run, 'http')
       return
     }
-    await measure(run, reply.batch, connection.value)
+    // 整轮截止由本批 Hub 预算推导：前序阶段上限之和 + 双向名义窗口 + 调度余量。候选源给出的
+    // 截止是快照自身有效期，管的是「这批候选还能不能信」，不承担整轮预算，所以这里取较早者。
+    // 不这样做就是原来的缺陷：整轮写死 30 秒，前序阶段花掉的每一秒都从上传窗口里扣。
+    armRoundDeadline(run, run.started + roundBudgetMs(batchBudget(reply.batch.candidates)))
+    const deadlineMs = Math.min(reply.batch.deadlineMs, run.deadline)
+    if (deadlineMs <= clock.now()) {
+      stop(run, 'timeout')
+      return
+    }
+    await measure(run, deadlineMs === reply.batch.deadlineMs ? reply.batch : { ...reply.batch, deadlineMs }, connection.value)
   }
 
   return {
@@ -470,7 +516,7 @@ export function createV1RoundSession(deps: Dependencies) {
         handle,
         id: deps.createRoundId(),
         started,
-        deadline: started + ROUND_LIMIT_MS,
+        deadline: started + PRE_MEASUREMENT_LIMIT_MS,
         resolve(outcome, completion) {
           resolveCompletion(completion)
           resolveResult(outcome)
@@ -490,7 +536,7 @@ export function createV1RoundSession(deps: Dependencies) {
         // 设置不可读不等于已同意；通用选站仍可用。
       }
       if (active === run) {
-        run.releases.add(clock.schedule(ROUND_LIMIT_MS, () => stop(run, 'timeout', run.phase)))
+        armRoundDeadline(run, run.deadline)
         publishRunning(run, 'connecting', { checkingConnection: true })
         void execute(run, useIpHint).catch(() => stop(run, 'network', run.phase))
       }

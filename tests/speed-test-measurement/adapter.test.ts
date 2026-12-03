@@ -504,3 +504,37 @@ test('upload 某段回执不一致即失败，不把前面成功的段当完整�
   requester.calls[1]!.options.success({ statusCode: 200, data: ascii('upload size:4095'), header: {} })
   assert.ok((await outcome(operation)) instanceof Error)
 })
+
+// 慢上行（1 Mbps）下，固定 8 MiB 一段要 67 秒，10 秒窗口里一段都完不成，该方向只能判无读数。
+// 生产态改为「首段取小值 + 按实测速率把每段钳到约 1.5 秒」，窗口内至少完成一次回执，
+// 方向读数因此成立。注入段长的测试口径不受影响，见上面的定长分段用例。
+test('慢上行下自适应段长让窗口内至少完成一次回执，而不是整段超时无读数', async () => {
+  const clock = fakeClock()
+  const requester = fakeRequester()
+  const instance = createWechatMeasurementAdapter({ clock, request: requester.request, random: () => 0.5 })
+  const limits = { deadlineMs: 10_000, maxBytes: 100 * 1024 * 1024 }
+  const operation = instance.open(candidate(), identity, limits).upload(limits)
+
+  // 1 Mbps = 125_000 B/s：每段按实发字节推进时钟，模拟链路把这一整段送完才回执。
+  const bytesPerMs = 125
+  let index = 0
+  while (index < requester.calls.length && clock.now() < limits.deadlineMs) {
+    const call = requester.calls[index]!
+    const size = call.options.data!.byteLength
+    clock.advance(Math.ceil(size / bytesPerMs))
+    call.options.success({ statusCode: 200, data: ascii(`upload size:${size}`), header: {} })
+    index++
+  }
+
+  const bodies = requester.calls.map(call => call.options.data!.byteLength)
+  // 首段是小值：保证慢链路上也能有一次回执，而不是等一个跑不完的 8 MiB 段。
+  assert.equal(bodies[0], 512 * 1024)
+  // 之后按实测速率收敛到「约 1.5 秒一段」，不再用会跑不完的 8 MiB。
+  assert.ok(bodies.slice(1).every(size => size <= 8 * 1024 * 1024))
+
+  const settled = await outcome(operation)
+  assert.ok(!(settled instanceof Error), '慢上行必须仍产出读数')
+  const fact = settled as { serverReceivedBytes: number, elapsedMs: number }
+  assert.ok(fact.serverReceivedBytes > 0)
+  assert.equal(index >= 2, true, '窗口内应完成多次回执')
+})
