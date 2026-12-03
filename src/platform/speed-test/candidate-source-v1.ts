@@ -123,7 +123,17 @@ export function createCandidateSourceV1(deps: SourceDependencies) {
         return { kind: 'timeout' }
       }
       return candidates.length > 0
-        ? { kind: 'ready', batch: { measurementRound, snapshotVersion: dto.snapshotVersion, deadlineMs, candidates } }
+        ? {
+            kind: 'ready',
+            batch: {
+              measurementRound,
+              snapshotVersion: dto.snapshotVersion,
+              deadlineMs,
+              // 下载源随批次下发，与候选同级：本轮所有方向都用这一个下载源。
+              download: dto.download,
+              candidates,
+            },
+          }
         : { kind: 'unavailable' }
     })
     return {
