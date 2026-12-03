@@ -1,13 +1,13 @@
-import type { AuthorScoreAttachment } from '../../../shared/cloud/community-author.ts'
-import type { CloudErrorCode } from '../../../shared/cloud/index.ts'
+import type { HubFailureCode } from '../../platform/hub/failure.ts'
 import type { CommunityCategory } from './contracts.ts'
+import type { ScoreReportAttachment } from './score-report.ts'
 
-export type { CommunityCategory, CommunityClient, PostDetail, PostSummary, ReplyItem } from './contracts.ts'
+export type { CommunityCategory, CommunityClient, PostDetail, PostSummary, ReplyItem, TopicReference } from './contracts.ts'
 
 export class CommunityReadError extends Error {
-  readonly code: CloudErrorCode
+  readonly code: HubFailureCode
 
-  constructor(code: CloudErrorCode) {
+  constructor(code: HubFailureCode) {
     super(code)
     this.code = code
   }
@@ -34,15 +34,20 @@ export function isTimestamp(value: unknown): value is number {
   return isInteger(value) && value <= 8_640_000_000_000_000
 }
 
-export function isPostScoreAttachment(value: unknown): value is AuthorScoreAttachment {
-  if (!hasFields(value, ['nodeLabel', 'source', 'downloadBps', 'uploadBps', 'latencyMs', 'networkType'])) {
+/**
+ * 契约第 6 节的帖子附件快照：只有来源与三项读数。
+ *
+ * 不含 `resultId`、`roundId`、节点、网络制式、IP 或设备；旧的 `userShared` 与 `nodeLabel`
+ * 已作废，出现即视为协议违约，不按「多给了一点」放行。
+ */
+export function isPostScoreAttachment(value: unknown): value is ScoreReportAttachment {
+  if (!hasFields(value, ['source', 'downloadBps', 'uploadBps', 'latencyMs'])) {
     return false
   }
-  const { source, nodeLabel, downloadBps, uploadBps, latencyMs, networkType } = value
+  const { source, downloadBps, uploadBps, latencyMs } = value
   const positive = (rate: unknown) => typeof rate === 'number' && Number.isFinite(rate) && rate > 0
-  return source === 'userShared' && isText(nodeLabel) && positive(downloadBps) && positive(uploadBps)
+  return source === 'userShare' && positive(downloadBps) && positive(uploadBps)
     && typeof latencyMs === 'number' && latencyMs >= 0 && latencyMs <= 30_000
-    && typeof networkType === 'string' && ['wifi', '2g', '3g', '4g', '5g', 'unknown'].includes(networkType)
 }
 
 export function isMissingPost(error: unknown): boolean {

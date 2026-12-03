@@ -1,10 +1,10 @@
-import type { CloudFailureV1 } from '../../shared/cloud/index.ts'
+import type { HubFailure } from '../../src/platform/hub/failure.ts'
 import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 与社区写契约测试共用 Node 内置运行器。
 import { test } from 'node:test'
 import { describePostScoreError, describeWriteError } from '../../src/features/community/write.ts'
 
-type Failure = CloudFailureV1['error']
+type Failure = HubFailure
 
 function unsupported(...fields: string[]): Failure {
   return { code: 'NOT_IMPLEMENTED', retryable: false, issues: fields.map(field => ({ field, reason: 'unsupported' })) }
@@ -29,7 +29,8 @@ test('测速记录的 unsupported 与「这条记录本身不可用」分开', (
   const notImplemented = describePostScoreError(unsupported('scoreReport'))
   assert.ok(notImplemented.includes('尚未实现'), notImplemented)
   assert.ok(!notImplemented.includes('更换'), notImplemented)
-  assert.ok(describePostScoreError({ code: 'INVALID_SCORE', retryable: false }).includes('这条测速记录无法使用'))
+  // 旧云的 `INVALID_SCORE` 已随旧云类型链删除：Hub 用 `422 invalid_input` + issues 表达同一事实。
+  assert.ok(describePostScoreError({ code: 'BAD_REQUEST', retryable: false, issues: [{ field: 'scoreReport', reason: 'invalid' }] }).includes('这条测速记录无法使用'))
   // 别的字段标 unsupported 时不冒充测速记录问题。
   assert.equal(describePostScoreError(unsupported('imageIds')), '')
 })

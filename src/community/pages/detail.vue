@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ReportTarget } from '../../../shared/cloud/moderation'
+import type { ReportTarget } from '../../features/moderation/contracts.ts'
 import type { PostDetail, ReplyItem } from '../../features/community/index'
 import type { CommunityPageState } from '../../features/community/pager'
 import type { IdentityPrompt } from '../../features/identity/index'

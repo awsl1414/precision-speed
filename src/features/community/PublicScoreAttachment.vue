@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import type { AuthorScoreAttachment } from '../../../shared/cloud/community-author.ts'
+import type { ScoreReportAttachment } from './score-report.ts'
 import { computed, onDetached, ref } from 'wevu'
 import SpeedMetrics from '../../components/SpeedMetrics.vue'
 import { speedUnitPreference } from '../history/runtime'
 import { presentPublicScoreAttachment, scoreAttachmentReadingsNote } from './score-attachment'
 
-const props = defineProps<{ attachment: AuthorScoreAttachment }>()
+const props = defineProps<{ attachment: ScoreReportAttachment }>()
 
 const unit = ref(speedUnitPreference.getUnit())
 const stopUnit = speedUnitPreference.subscribe(() => unit.value = speedUnitPreference.getUnit())

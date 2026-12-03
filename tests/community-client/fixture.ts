@@ -1,4 +1,4 @@
-import type { CloudPageV1 } from '../../shared/cloud/index.ts'
+import type { CursorPage } from '../../src/platform/hub/dto.ts'
 import type { PostDetail, PostSummary, ReplyItem } from '../../src/features/community/index.ts'
 
 export function postSummary(postId = 'post-1', overrides: Partial<PostSummary> = {}): PostSummary {
@@ -26,6 +26,6 @@ export const postDetail: PostDetail = {
 
 export const reply: ReplyItem = { replyId: 'reply-1', nickname: '网友 0421', body: '可以先对比同一设备的有线测速。', publishedAtMs: 1200 }
 
-export function page<Item>(items: Item[], nextCursor: string | null = null, asOfMs = 2000): CloudPageV1<Item> {
+export function page<Item>(items: Item[], nextCursor: string | null = null, asOfMs = 2000): CursorPage<Item> {
   return { items, nextCursor, asOfMs }
 }

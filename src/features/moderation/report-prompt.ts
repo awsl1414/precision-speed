@@ -1,5 +1,4 @@
-import type { CloudMutationV1 } from '../../../shared/cloud/index.ts'
-import type { ReportReason, ReportTarget } from '../../../shared/cloud/moderation.ts'
+import type { ReportReason, ReportTarget } from './contracts.ts'
 import type { IdentitySurface } from '../identity/contracts.ts'
 import type { ModerationClient } from './client.ts'
 import { ModerationError } from './client.ts'
@@ -7,7 +6,7 @@ import { describeModerationError } from './presentation.ts'
 
 interface ReportDraft {
   reason?: ReportReason
-  mutation?: CloudMutationV1
+  actionKey?: string
   error?: { message: string, retryable: boolean }
 }
 
@@ -25,11 +24,11 @@ interface ReportPromptDependencies {
   identity: Pick<IdentitySurface, 'ensureSession' | 'invalidateSession'>
   submit: ModerationClient['submit']
   /** 返回 undefined 表示宿主安全随机源暂不可用，这次提交必须如实拒绝。 */
-  newMutation: () => CloudMutationV1 | undefined
+  newActionKey: () => string | undefined
   publish: (state: ReportPromptState) => void
 }
 
-export function createReportPrompt({ identity, submit, newMutation, publish }: ReportPromptDependencies) {
+export function createReportPrompt({ identity, submit, newActionKey, publish }: ReportPromptDependencies) {
   const drafts = new Map<string, ReportDraft>()
   let active: { key: string, target: ReportTarget, draft: ReportDraft, phase: ReportPhase } | undefined
 
@@ -37,7 +36,7 @@ export function createReportPrompt({ identity, submit, newMutation, publish }: R
     publish({
       phase: active?.phase ?? 'editing',
       reason: active?.draft.reason,
-      reasonLocked: !!active?.draft.mutation,
+      reasonLocked: !!active?.draft.actionKey,
       error: active?.draft.error,
     })
   }
@@ -57,7 +56,7 @@ export function createReportPrompt({ identity, submit, newMutation, publish }: R
   }
 
   function select(reason: ReportReason) {
-    if (active?.phase !== 'editing' || active.draft.mutation || active.draft.error?.retryable === false) {
+    if (active?.phase !== 'editing' || active.draft.actionKey || active.draft.error?.retryable === false) {
       return
     }
     active.draft.reason = reason
@@ -89,18 +88,18 @@ export function createReportPrompt({ identity, submit, newMutation, publish }: R
       }
 
       entry.phase = 'submitting'
-      if (!draft.mutation) {
-        const mutation = newMutation()
-        if (!mutation) {
+      if (!draft.actionKey) {
+        const actionKey = newActionKey()
+        if (!actionKey) {
           throw new ModerationError({ code: 'UNAVAILABLE', retryable: true })
         }
-        draft.mutation = mutation
+        draft.actionKey = actionKey
       }
       drafts.set(entry.key, draft)
       update()
       const { sessionToken } = session.credential
       try {
-        const { result } = await submit({ ...entry.target, reason }, sessionToken, draft.mutation)
+        const { result } = await submit({ ...entry.target, reason }, sessionToken, draft.actionKey)
         drafts.delete(entry.key)
         entry.phase = result
         return entry === active ? result : undefined
@@ -123,7 +122,7 @@ export function createReportPrompt({ identity, submit, newMutation, publish }: R
     }
     catch (error) {
       if (error instanceof ModerationError && (error.code === 'REQUEST_EXPIRED' || error.code === 'CONFLICT')) {
-        draft.mutation = undefined
+        draft.actionKey = undefined
         draft.error = { message: '请重新确认提交。若此前已提交，将显示已举报。', retryable: true }
       }
       else if (error instanceof ModerationError && (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND')) {

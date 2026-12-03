@@ -1,4 +1,3 @@
-import type { CloudMutationV1 } from '../../../shared/cloud/index.ts'
 import type { IdentitySurface } from '../identity/contracts.ts'
 import type { ModerationPort } from './client.ts'
 import { hubModerationRuntime } from '../../platform/wechat/hub-runtime.ts'
@@ -20,12 +19,7 @@ export interface ModerationSources {
    * 写动作键。Hub 要求幂等键来自宿主安全随机源，池空时返回 `undefined`，
    * 调用方必须据此拒绝这次写入，不能退回伪随机。
    */
-  readonly newMutation: () => CloudMutationV1 | undefined
-}
-
-function hubMutation(createActionKey: () => string | undefined): CloudMutationV1 | undefined {
-  const key = createActionKey()
-  return key ? { requestId: key, startedAtMs: Date.now() } : undefined
+  readonly newActionKey: () => string | undefined
 }
 
 const closedClient: ModerationPort = {
@@ -41,14 +35,14 @@ export function createModerationSources(runtime: typeof hubModerationRuntime): M
       identity: closedIdentity,
       client: closedClient,
       // 无安全随机源时不发写入：调用方据 `undefined` 拒绝本次操作。
-      newMutation: () => undefined,
+      newActionKey: () => undefined,
     }
   }
   const { client, identity, createActionKey } = runtime
   return {
     identity,
     client,
-    newMutation: () => hubMutation(createActionKey),
+    newActionKey: createActionKey,
   }
 }
 

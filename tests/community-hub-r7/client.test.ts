@@ -226,7 +226,8 @@ test('话题按页面顺序透传；图片与测速记录原样发出，Hub 未�
     ...caption,
     draftId: 'd-rich',
     imageIds: ['i1', 'i2'],
-    scoreReport: { v: 1, roundId: 'round-1', nodeId: 'n1', methodId: 'm1', finishedAtMs: time, downloadBps: 100, uploadBps: 20, latencyMs: 12, networkType: 'wifi' },
+    // 契约第 6 节：附件引用一条本人私存成绩，只带私存 ID 与不透明版本。
+    scoreReport: { resultId: '0f0f0f0f-0000-4000-8000-000000000001', expectedRevision: 'rev-1' },
   }, action('rich')))
   // T36 定案：带 imageIds 或 scoreReport 的提交一律回 422 not_implemented，issues 先 imageIds 后 scoreReport。
   queue.push(fault(422, 'not_implemented', { issues: attachments }))
@@ -237,7 +238,7 @@ test('话题按页面顺序透传；图片与测速记录原样发出，Hub 未�
   assert.equal(rejected.attribution === 'rejected' ? rejected.error.retryable : undefined, false)
   assert.deepEqual(rejected.attribution === 'rejected' ? rejected.error.issues : undefined, attachments)
   assert.deepEqual(requests.at(-1)!.body?.imageIds, ['i1', 'i2'])
-  assert.deepEqual(requests.at(-1)!.body?.scoreReport, { v: 1, roundId: 'round-1', nodeId: 'n1', methodId: 'm1', finishedAtMs: time, downloadBps: 100, uploadBps: 20, latencyMs: 12, networkType: 'wifi' })
+  assert.deepEqual(requests.at(-1)!.body?.scoreReport, { resultId: '0f0f0f0f-0000-4000-8000-000000000001', expectedRevision: 'rev-1' })
 })
 
 test('超时后仍是原确认：空草稿无归因、不能换新键或主体，原样 200 收敛', async () => {

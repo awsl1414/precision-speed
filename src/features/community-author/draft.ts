@@ -1,11 +1,12 @@
-import type { AuthorDraftPost, AuthorPostDetail, AuthorScoreAttachment } from '../../../shared/cloud/community-author.ts'
-import type { CloudIssueV1 } from '../../../shared/cloud/index.ts'
+import type { ContractIssue } from '../../platform/hub/contract.ts'
+import type { ScoreReportAttachment } from '../community/score-report.ts'
+import type { AuthorDraftPost, AuthorPostDetail } from './contracts.ts'
 import type { DraftTopic, DraftTopics, TopicSubmission } from '../community-hashtags/draft-topics.ts'
 import type { CommunityBoundDraftImage, CommunityMediaDraft } from '../community-media/index.ts'
 import type { TextPostDraft } from '../community/text-draft.ts'
 import type { CommunityConfirmationFactory, PostSubmissionInput } from '../community/write.ts'
 import type { IdentitySurface } from '../identity/contracts.ts'
-import type { DraftScoreAttachment } from './score-attachment.ts'
+import type { ScoreAttachmentCandidate } from './score-attachment.ts'
 import type { CommunityAuthorSource } from './sources.ts'
 import { validateTopicName } from '../../../shared/community/topic-name.ts'
 import { toTopicSubmissions } from '../community-hashtags/draft-topics.ts'
@@ -22,7 +23,7 @@ type CreateImages = (draftId: string, boundImages?: readonly CommunityBoundDraft
 interface DraftAttempt {
   command: Command
   outcome: 'uncertain' | 'reviewFailure' | 'conflict' | 'expired'
-  issues?: readonly CloudIssueV1[]
+  issues?: readonly ContractIssue[]
 }
 
 interface DraftTopicIssue {
@@ -36,8 +37,8 @@ export interface AuthorDraft {
   topics?: DraftTopics
   topicIssues?: readonly DraftTopicIssue[]
   images?: CommunityMediaDraft
-  scoreAttachment?: DraftScoreAttachment
-  confirmedAttachment?: AuthorScoreAttachment
+  scoreAttachment?: ScoreAttachmentCandidate
+  confirmedAttachment?: ScoreReportAttachment
   scoreIssue?: string
   owner?: string
   ownerToken?: string
@@ -55,7 +56,7 @@ function matchesTopic(topic: DraftTopic, submitted: TopicSubmission): boolean {
   return 'topicId' in submitted ? topic.topicId === submitted.topicId : topic.topicId === undefined && topic.displayName === submitted.name
 }
 
-function toDraftTopicIssues(issues: readonly CloudIssueV1[], topics: readonly TopicSubmission[]): DraftTopicIssue[] {
+function toDraftTopicIssues(issues: readonly ContractIssue[], topics: readonly TopicSubmission[]): DraftTopicIssue[] {
   return issues.flatMap(({ field, index, reason }) => {
     const topic = field === 'topics' && index !== undefined ? topics[index] : undefined
     return topic ? [{ topic, reason }] : []
@@ -91,7 +92,7 @@ export function authorAccount(identity: Identity): string | undefined {
     return account
   }
   const session = identity.currentSession()
-  return session.status === 'valid' ? session.identity.nickname : undefined
+  return session.status === 'valid' ? session.identity.nickname ?? undefined : undefined
 }
 
 export function createAuthorDrafts() {
@@ -179,7 +180,7 @@ export function restoreAuthorRevision(
     return saved
   }
   const topics = detail.topics.map((topic): DraftTopic => {
-    const name = 'name' in topic ? topic.name : '已关联话题'
+    const name = ('name' in topic && topic.name) ? topic.name : '已关联话题'
     const normalized = validateTopicName(name)
     return {
       displayName: name,
@@ -220,13 +221,14 @@ export function restoreAuthorRevision(
     }
   }
   else {
-    const legacyReport = !detail.attachment && !saved?.ownerToken ? saved?.scoreAttachment?.report : undefined
-    draft.retryInput = saved?.retryInput ?? (detail.revisionDraft && !legacyReport
+    // 附件只能通过私存记录的 `resultId` 引用（契约第 6 节）。本机历史里的草稿没有服务端 ID，
+    // 因此这里不再把旧报告整体重发，只保留「复用已确认附件」这一条真实可用的路径。
+    draft.retryInput = saved?.retryInput ?? (detail.revisionDraft
       ? { ...input, retryUnchanged: true }
       : {
           ...input,
-          topics: legacyReport && saved?.topics ? toTopicSubmissions(saved.topics) : submittedTopics,
-          ...(detail.attachment ? { reuseConfirmedAttachment: true } : legacyReport ? { scoreReport: Object.freeze({ ...legacyReport }) } : {}),
+          topics: submittedTopics,
+          ...(detail.attachment ? { reuseConfirmedAttachment: true } : {}),
         })
   }
   if (saved?.attempt?.command.input.expectedRevision === revision) {
@@ -287,9 +289,10 @@ function postCommand(input: Input, imageIds = input.imageIds): Command {
   }))
 }
 
-function matchesAttachment(attachment: AuthorScoreAttachment | undefined, report: Pick<AuthorScoreAttachment, 'downloadBps' | 'uploadBps' | 'latencyMs' | 'networkType'>): boolean {
-  return !!attachment && attachment.downloadBps === report.downloadBps && attachment.uploadBps === report.uploadBps
-    && attachment.latencyMs === report.latencyMs && attachment.networkType === report.networkType
+/** 附件快照只有三项读数（契约第 6 节），旧模型里的节点与网络制式已不参与比对。 */
+function matchesAttachment(attachment: ScoreReportAttachment | undefined, expected: Pick<ScoreReportAttachment, 'downloadBps' | 'uploadBps' | 'latencyMs'>): boolean {
+  return !!attachment && attachment.downloadBps === expected.downloadBps && attachment.uploadBps === expected.uploadBps
+    && attachment.latencyMs === expected.latencyMs
 }
 
 function reviewMessage(state: AuthorDraftPost['state']): string {
@@ -313,7 +316,7 @@ export function createAuthorDraftSubmission({
 }) {
   let busy = false
 
-  function record(draft: AuthorDraft, command: Command, post: AuthorDraftPost, issues: readonly CloudIssueV1[] = [], topics = command.input.topics ?? []) {
+  function record(draft: AuthorDraft, command: Command, post: AuthorDraftPost, issues: readonly ContractIssue[] = [], topics = command.input.topics ?? []) {
     const topicIssues = toDraftTopicIssues(issues, topics)
     draft.post = post
     draft.attempt = undefined
@@ -351,15 +354,16 @@ export function createAuthorDraftSubmission({
         return { message: draft.revisionMessage }
       }
       if (post && (postId === undefined || post.postId === postId) && post.revision > expectedRevision) {
-        const { scoreReport, imageIds, topics } = command.input
+        const { imageIds, topics } = command.input
         const verifyImages = imageIds.length > 0 || (draft.boundImageIds?.length ?? 0) > 0
         const verifyScore = command.input.reuseConfirmedAttachment || command.input.retryUnchanged
           ? draft.confirmedAttachment
           : undefined
-        const verifyAttachment = (post.state === 'published' || post.state === 'pending') && scoreReport
+        // 新的附件引用只带 `resultId` 与不透明版本，没有可比的读数；能否采用由 Hub 判定，
+        // 这里只校验「复用已确认附件」时帖子上的快照是否仍是同一份。
         const needIssues = isReviewFailure(post) && (command.input.retryUnchanged
           || ((topics?.length || imageIds.length) && attempt.issues === undefined))
-        if (verifyImages || verifyAttachment || verifyScore || needIssues) {
+        if (verifyImages || verifyScore || needIssues) {
           const detail = await author.myPost(post.postId, token)
           if (identity.currentCredential()?.sessionToken !== token || authorAccount(identity) !== draft.owner) {
             return { message: accountMessage }
@@ -368,8 +372,7 @@ export function createAuthorDraftSubmission({
             || (verifyImages && (detail.title !== command.input.title || detail.body !== command.input.body
               || detail.category !== command.input.category || detail.imageIds.length !== imageIds.length
               || detail.imageIds.some((id, index) => id !== imageIds[index])))
-            || (verifyScore && !matchesAttachment(detail.attachment, verifyScore))
-            || (verifyAttachment && !matchesAttachment(detail.attachment, verifyAttachment))) {
+            || (verifyScore && !matchesAttachment(detail.attachment, verifyScore))) {
             if (draft.ownerToken && postId) {
               draft.attempt = undefined
               draft.revisionMessage = '帖子状态已变化，请返回「我的发帖」查看。'
@@ -385,7 +388,7 @@ export function createAuthorDraftSubmission({
         ? post === null
         : post?.postId === postId && post.revision === expectedRevision && isReviewFailure(post)
       if (unchanged && (outcome === 'uncertain' || outcome === 'expired') && command.attempt) {
-        if (outcome === 'expired' || now() - command.attempt.mutation.startedAtMs >= retryWindowMs) {
+        if (outcome === 'expired' || now() - command.attempt.startedAtMs >= retryWindowMs) {
           draft.attempt = undefined
           return { message: expiredMessage }
         }

@@ -11,11 +11,12 @@
 ## 生产引用：现状与迁移边界
 
 - 历史页已改接 Hub 本人成绩端口（`features/history/hub-results-*`）：本机记录与远端私存分开，预览、上榜、撤回、远端删除、认领和原回执查证都走同一会话作用域，不再使用本模块的旧云排行客户端、发布日志或微信会话。
-- `src/pages/community/compose.vue` → `features/community-author/score-attachment.ts` / `features/ranking/ranking-services.ts` 的 `rankingScoreCatalog` 及 `features/history/runtime.ts`。附件工位用已确认私存 ID 和精确私有版本对接独立用途登记，不接受旧登记或榜单 ID。
+- `src/pages/community/compose.vue` → `features/community-author/score-attachment.ts` 与 `features/history/runtime.ts` 的 `hubHistoryResults`。附件选择器直接读 Hub 的 `GET /me/results`，用私存 `resultId` 和不透明私存版本组装 `{resultId, expectedRevision}`，不接受本机历史、旧登记或榜单 ID。
 - 社区读写、作者、登录和举报维护只有 Hub 一个来源：`features/community-author/sources.ts` 与 `features/moderation/sources.ts` 在 `platform/wechat/hub-runtime.ts` 的受信装配成功时给出 Hub 端口，未装配时给出闭锁端口。页面只看装配层给出的结论，不按后端分支。
 - 配图走 `features/community-media` 的 Hub 出口；随帖测速附件 Hub 尚未交付，带附件的提交会被 Hub 以未实现拒绝。用户已选的图片和附件不会被剥离后照发。
-- 旧云排行客户端（`client.ts`、`page-state.ts`、`view-state.ts` 与 `RankingCloudPort`、`tests/ranking-client/{client,page-state}.test.ts`）已在 S0 删除：生产与页面均无引用，排行只保留 Hub 榜单与 `ranking-services.ts` 的已签收登记查询。`contracts.ts` 现只为 `report.ts`/`validation.ts` 保留公开状态类型。
-- `ranking-runtime.ts`、`use-confirmation.ts` 和只服务历史发布/预览的 `publication.ts` 已删除。`ranking-services.ts` 只保留社区附件仍在使用的已签收登记查询。此处不签整个应用退云，不改公网详情入口。
+- 旧云排行客户端（`client.ts`、`page-state.ts`、`view-state.ts` 与 `RankingCloudPort`、`tests/ranking-client/{client,page-state}.test.ts`）已在 S0 删除，排行只保留 Hub 榜单与匿名比较。
+- `ranking-runtime.ts`、`use-confirmation.ts` 和只服务历史发布/预览的 `publication.ts` 已删除。
+- T96 删除了只服务旧云排行的类型链：`ranking-services.ts`（读 `server/` 的发布登记）、`report.ts`、`validation.ts`、`contracts.ts` 与 `index.ts`。附件选择器改读 Hub 私存成绩后，`rankingScoreCatalog` 与 `ScoreReportV1` 都不再有调用方，旧 RPC 的请求/响应信封也随旧的共享云类型目录一起退场。此处不签整个应用退云，不改公网详情入口。
 
 ## 定向验证
 

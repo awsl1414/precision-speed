@@ -6,7 +6,9 @@
 
 ## 后续进展（T94）
 
-前端云客户端已按本文的 C3 前端清单删除：`src/platform/wechat/{cloud,cloud-runtime}.ts` 不再存在，`src/` 内 `cloudRuntime`／`createWechatCloud`／`wx.cloud` 引用为 0，社区、作者、举报与身份改由 `hub-runtime.ts` 的唯一受信装配供给（未装配时为闭锁端口）。本文其余条目仍是退云后续（`shared/cloud/`、`server/adapters/cloudbase/`、旧媒体与登记键）的依据，未随之变更。
+前端云客户端已按本文的 C3 前端清单删除：`src/platform/wechat/{cloud,cloud-runtime}.ts` 不再存在，`src/` 内 `cloudRuntime`／`createWechatCloud`／`wx.cloud` 引用为 0，社区、作者、举报与身份改由 `hub-runtime.ts` 的唯一受信装配供给（未装配时为闭锁端口）。本文其余条目仍是退云后续（旧媒体与登记键）的依据，未随之变更。
+
+**T96 进展（旧云类型链与旧云函数收口）**：`shared/cloud/` 与 `server/` 已整目录删除，`src/` 对两者的引用均为 0；失败原因码改由 `src/platform/hub/failure.ts` 承载，分页用契约 1.9 的 `CursorPage`，附件选择器改读 `GET /me/results` 并按契约第 6 节提交 `{resultId, expectedRevision}`。下表标为「在包／类型」的 `shared/cloud/*` 行因此只保留历史依据，不再是现状。随代码删除的还有 57 个只测旧云函数本体的测试文件；`node --test tests/` 基线由 659 / 644 / 14 变为 476 / 471 / 5（消失的 9 条均测被删代码，余 5 条是环境缺失）。表中指向 `tests/cloud-*`、`tests/community-*-server` 等已删目录的链接由后续文档清理跟进。
 
 ## 1. 依据与证据等级
 

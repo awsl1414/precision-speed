@@ -14,6 +14,12 @@
 - [ ] 2.2 F-COM-05/08：分别接话题和已确认本人私存引用，搜索预算、零帖、排序、附件独立确认与五字段快照；不发原报告/帖版/榜单版，不进排行，登记由社区管理。
 - [ ] 2.3 F-COM-06/07：接 F1 私有表单／净化封存及三种范围图读，原槽未证关闭不补，已就绪不重传，停写无新写、未验不启用真实媒体；客户端零回调。保留正文、图序、局部失败与手测预览。
 
+## 2b. T96 · 旧云类型链收尾与附件选择器
+
+- [x] 2b.1 删除 `src` 对 `shared/cloud`（39 处）与 `server/`（6 处）的全部引用：错误信封改用 `platform/hub/failure.ts` 的页面原因码与契约 1.4 的 `ContractIssue`，分页改用契约 1.9 的 `CursorPage`，动作键取代旧 `CloudMutationV1`，作者/举报/身份 DTO 落到各自 feature 模块。
+- [x] 2b.2 附件选择器改读 `GET /me/results`，按契约第 6 节提交 `{resultId, expectedRevision}`；未登录或成绩域未装配时列表为空、入口隐藏；快照展示去掉节点与网络制式。
+- [x] 2b.3 删除 `shared/cloud/`、`server/` 与 57 个只测旧云函数本体的测试文件（独立运行时 207 条用例；全量聚合计数减少 183，差额是导入即失败的旧云用例文件在聚合运行中只记 1 条文件级条目）。这 57 个文件对 `src/` 的引用为 0，没有同时覆盖 Hub 路径的混合文件，因此不需要拆分。`node --test tests/` 由 659 / 644 / 14 变为 476 / 471 / 5：消失的 9 条是 cloud-delivery preflight 4 条、cloud-media-cos 2 条、cloud-media-maintenance 3 条（均测被删代码）；仍在的 5 条是 rendered-ranking（缺 PS_RANKING_CHROME）、anonymous-ranking-page、original-round、candidate-core、v1-home（夹具变量与 Node 版本）。
+
 ## 3. 单仓与 C3 验收
 
 - [ ] 3.1 对实际入口采用合成可信 Hub 配置，跑受影响定向宿主/传输替身、`pnpm typecheck`、`pnpm build` 及必要规格检查；记真实请求／断言数及失败、跳过、未验。不要 mock 掉被验页面装配，仅截宿主或传输。

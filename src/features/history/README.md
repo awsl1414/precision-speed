@@ -8,7 +8,7 @@
 
 ## 本机记录与远端本人成绩分开
 
-本机记录没有远端版本，也没有可发布、可撤回的远端事实：`createSpeedHistory(storage, undefined, localSpeedHistory)` 不接远端端口，`getPublication` 对 V1 记录返回 `unassociated`。本机清除只写本机存储，不发远端请求、不声称撤榜（`speedHistory.deleteRecord(id, 'local')`）。Hub 私存成绩另走 `hubHistoryResults`，列表与详情只显示服务端读数、完成时间和上榜状态；不得把本机记录当作本人状态，也不得用本机时间或读数推定远端版本。旧云排行发布、旧发布日志与微信会话不再参与这些页面；`features/ranking/ranking-services.ts` 只保留社区附件仍在使用的已签收登记查询。
+本机记录没有远端版本，也没有可发布、可撤回的远端事实：`createSpeedHistory(storage, undefined, localSpeedHistory)` 不接远端端口，`getPublication` 对 V1 记录返回 `unassociated`。本机清除只写本机存储，不发远端请求、不声称撤榜（`speedHistory.deleteRecord(id, 'local')`）。Hub 私存成绩另走 `hubHistoryResults`，列表与详情只显示服务端读数、完成时间和上榜状态；不得把本机记录当作本人状态，也不得用本机时间或读数推定远端版本。旧云排行发布、旧发布日志与微信会话不再参与这些页面；社区附件选择器也改读本模块的 `hubHistoryResults.list()`（`GET /me/results`），不再经过已删除的排行登记查询。
 
 ## 绑定与请求边界
 

@@ -1,4 +1,4 @@
-import type { CloudPageV1 } from '../../../shared/cloud/index.ts'
+import type { CursorPage } from '../../platform/hub/dto.ts'
 import { CommunityReadError } from './index.ts'
 
 type PageStatus = 'loading' | 'refreshing' | 'loading-more' | 'ready' | 'first-error' | 'more-error'
@@ -10,7 +10,7 @@ export interface CommunityPageState<Item> {
 }
 
 export function createCommunityPager<Item>(
-  read: (cursor?: string) => Promise<CloudPageV1<Item>>,
+  read: (cursor?: string) => Promise<CursorPage<Item>>,
   identify: (item: Item) => string,
   onChange: (state: CommunityPageState<Item>, error?: unknown) => void,
 ) {

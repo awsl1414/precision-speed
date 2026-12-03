@@ -195,13 +195,13 @@ test('迁移后的写入经 R7 发送页面字段：话题透传，图片与附�
     title: '题',
     body: '正文',
     imageIds: ['img-1'],
-    scoreReport: { v: 1, roundId: 'round-1', nodeId: 'n1', methodId: 'm1', finishedAtMs: 1, downloadBps: 100, uploadBps: 20, latencyMs: 12, networkType: 'wifi' },
+    scoreReport: { resultId: '0f0f0f0f-0000-4000-8000-000000000001', expectedRevision: 'rev-1' },
   } })
   await settle()
   const richCall = fake.calls.at(-1)!
   const richBody = JSON.parse(decoder.decode(richCall.data!))
   assert.deepEqual(richBody.imageIds, ['img-1'])
-  assert.equal(richBody.scoreReport.roundId, 'round-1')
+  assert.equal(richBody.scoreReport.resultId, '0f0f0f0f-0000-4000-8000-000000000001')
   richCall.reply(422, { code: 'invalid_input', message: 'unknown field', details: null })
   const richOutcome = await rich
   assert.equal(richOutcome.status, 'failed')

@@ -25,3 +25,4 @@ R7 首发只覆盖文字与作者 12 个 method/path，页面入口是 `pages/co
 - 举报与维护走独立的 Hub 端口 `features/moderation/sources.ts`（`hubModerationRuntime`），与社区读写共用同一身份实例。
 - 话题读取由 `features/community-hashtags/public-runtime.ts` 的 `bindCommunityTopics` 绑定，只由受信组合层调用；草稿里的话题按同一形状投给当前后端。
 - 配图走 `community-media` 的 Hub 出口（`hubCommunityRuntime.media`）。随帖测速附件 Hub 尚未交付，带附件的提交会被 Hub 以未实现拒绝；附件在提交前即由装配层给出说明（`communitySources.scoreAttachmentNotice`），不剥离用户已选的图片或附件后再发。
+- 附件选择器的数据源是 `features/history` 的 `hubHistoryResults.list()`（Hub `GET /me/results`），不是本机测速历史：本机记录没有服务端 `resultId`，客户端无法引用。选中项按契约第 6 节组装 `{resultId, expectedRevision}`；未登录或成绩域未装配时列表为空、入口隐藏，读取失败则可重试。公开投影只带 `{source: 'userShare', downloadBps, uploadBps, latencyMs}`，不展示节点与网络制式。

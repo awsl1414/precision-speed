@@ -1,5 +1,6 @@
-import type { AuthorDraftPost, AuthorPostDetail, CommunityAuthorDataByOperation } from '../../../shared/cloud/community-author.ts'
+import type { CursorPage } from '../../platform/hub/dto.ts'
 import type { CommunityClient } from '../community/contracts.ts'
+import type { AuthorDraftPost, AuthorPostDetail, AuthorPostSummary } from './contracts.ts'
 import type { CommunityConfirmationFactory } from '../community/write.ts'
 import type { IdentitySurface } from '../identity/contracts.ts'
 import { hubCommunityRuntime } from '../../platform/wechat/hub-runtime.ts'
@@ -11,7 +12,7 @@ import { closedIdentity } from '../identity/closed.ts'
 import { createHubCommunityAuthor } from './hub-read.ts'
 
 export interface CommunityAuthorSource {
-  readonly mine: (input: { cursor?: string, limit?: number }, token: string) => Promise<CommunityAuthorDataByOperation['community.mine']>
+  readonly mine: (input: { cursor?: string, limit?: number }, token: string) => Promise<CursorPage<AuthorPostSummary>>
   readonly myPost: (postId: string, token: string) => Promise<AuthorPostDetail>
   readonly draftStatus: (draftId: string, token: string) => Promise<{ post: AuthorDraftPost | null }>
 }

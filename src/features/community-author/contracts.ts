@@ -1,7 +1,69 @@
-import type { AuthorDraftPost, AuthorPostDetail, AuthorPostSummary } from '../../../shared/cloud/community-author.ts'
-import type { CloudIssueV1, CloudPageV1 } from '../../../shared/cloud/index.ts'
+import type { ContractIssue } from '../../platform/hub/contract.ts'
+import type { CursorPage } from '../../platform/hub/dto.ts'
+import type { CommunityCategory } from '../community/contracts.ts'
+import type { ScoreReportAttachment } from '../community/score-report.ts'
 import { hasCommunityImageCover, isCommunityImageId, isCommunityImageIds } from '../community-media/image-projection.ts'
 import { hasFields, isInteger, isPostScoreAttachment, isText, isTimestamp } from '../community/index.ts'
+
+// 作者行权页消费的 DTO，字段与 Hub 契约 5.2 的 `AuthorSummary`/`AuthorDetail`/`Submission` 一致。
+// `hub-read.ts` 负责把线上响应投影成这些形状；页面与草稿逻辑只依赖这里。
+
+interface AuthorPostVersion {
+  postId: string
+  revision: number
+  submittedAtMs: number
+}
+
+interface AuthorPostIdentity extends AuthorPostVersion {
+  title: string
+}
+
+export interface TakenDownAuthorPost extends AuthorPostIdentity {
+  state: 'takenDown'
+}
+
+type PrivateState = 'pending' | 'rejected' | 'reviewUnavailable'
+type VisibleState = 'published' | PrivateState
+
+interface AuthorImageSummary {
+  imageCount: number
+  coverImageId?: string
+}
+
+export type AuthorPostSummary = TakenDownAuthorPost | (AuthorPostIdentity & AuthorImageSummary & { state: VisibleState })
+
+/** 作者详情里的话题项：公开版必带名称；待审版可能只有 ID（当次提交的新名称尚未定案）。 */
+export type AuthorTopic = { readonly topicId: string, readonly name?: string } | { readonly name: string }
+
+export interface AuthorTopicReference {
+  readonly topicId: string
+  readonly name: string
+}
+
+interface AuthorPostContent extends AuthorPostIdentity, AuthorImageSummary {
+  category: CommunityCategory
+  body: string
+  imageIds: readonly string[]
+  attachment?: ScoreReportAttachment
+}
+
+export type AuthorPostDetail = TakenDownAuthorPost | (AuthorPostContent & (
+  { state: 'published', publishedAtMs: number, topics: readonly AuthorTopicReference[] }
+  | ({ topics: readonly AuthorTopic[] } & (
+    { state: 'pending' }
+    | {
+      state: 'rejected' | 'reviewUnavailable'
+      issues: readonly ContractIssue[]
+      revisionDraft?: { draftId: string }
+    }
+  ))
+))
+
+export type AuthorDraftPost = AuthorPostVersion & (
+  { state: 'published', publishedAtMs: number }
+  | { state: PrivateState | 'takenDown' }
+)
+
 
 const versionFields = ['postId', 'revision', 'state', 'submittedAtMs']
 const summaryFields = [...versionFields, 'title', 'imageCount']
@@ -52,7 +114,7 @@ function isSummary(value: unknown): value is AuthorPostSummary {
     && hasVersion(value) && isText(value.title) && hasImageSummary(value)
 }
 
-export function isAuthorPage(value: unknown, limit: number): value is CloudPageV1<AuthorPostSummary> {
+export function isAuthorPage(value: unknown, limit: number): value is CursorPage<AuthorPostSummary> {
   if (!hasFields(value, ['items', 'nextCursor', 'asOfMs']) || !isTimestamp(value.asOfMs)) {
     return false
   }
@@ -79,7 +141,7 @@ function isTopic(value: unknown, published: boolean): boolean {
     && (!('name' in value) || isText(value.name))
 }
 
-function isIssue(value: unknown, imageCount: number, topicCount: number): value is CloudIssueV1 {
+function isIssue(value: unknown, imageCount: number, topicCount: number): value is ContractIssue {
   return hasFields(value, ['field', 'reason'], ['index']) && isText(value.reason)
     && ((value.field === 'title' || value.field === 'body')
       ? !('index' in value)

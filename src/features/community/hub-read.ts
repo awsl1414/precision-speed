@@ -1,4 +1,5 @@
-import type { CloudErrorCode, CloudPageV1 } from '../../../shared/cloud/index.ts'
+import type { CursorPage } from '../../platform/hub/dto.ts'
+import type { HubFailureCode } from '../../platform/hub/failure.ts'
 import type { CommunityCategory, PostDetail, PostSummary, ReplyItem } from './contracts.ts'
 import type { CommunityCursor, CommunityPage, HubCommunityClient } from './hub-r7-client.ts'
 import type { Category, PostDetail as HubPostDetail, PostSummary as HubPostSummary, Reply as HubReply } from './hub-r7-contract.ts'
@@ -42,8 +43,8 @@ function toReply(reply: HubReply): ReplyItem {
   }
 }
 
-/** Hub 失败码到页面错误码的唯一映射；举报等其它 Hub 端口复用同一张表。 */
-export const hubErrorCodes: Record<CommunityFailure['code'], CloudErrorCode> = {
+/** Hub 失败原因到页面原因码的唯一映射；举报等其它 Hub 端口复用同一张表。 */
+export const hubErrorCodes: Record<CommunityFailure['code'], HubFailureCode> = {
   UNAVAILABLE: 'UNAVAILABLE',
   AUTH_REQUIRED: 'AUTH_REQUIRED',
   SESSION_CHANGED: 'AUTH_REQUIRED',
@@ -100,9 +101,9 @@ async function unwrap<T>(task: { result: Promise<{ ok: true, value: T } | { ok: 
 }
 
 export interface HubCommunityReads {
-  readonly list: (input?: { category?: CommunityCategory, cursor?: string, limit?: number }) => Promise<CloudPageV1<PostSummary>>
+  readonly list: (input?: { category?: CommunityCategory, cursor?: string, limit?: number }) => Promise<CursorPage<PostSummary>>
   readonly post: (input: { postId: string }, sessionToken?: string) => Promise<PostDetail>
-  readonly replies: (input: { postId: string, cursor?: string, limit?: number }, sessionToken?: string) => Promise<CloudPageV1<ReplyItem>>
+  readonly replies: (input: { postId: string, cursor?: string, limit?: number }, sessionToken?: string) => Promise<CursorPage<ReplyItem>>
 }
 
 /**

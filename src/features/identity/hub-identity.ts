@@ -66,9 +66,8 @@ export function createHubCommunityIdentity(assembly: HubCommunityAssembly): HubC
       return {
         status: 'valid',
         identity: {
-          expiresAtMs: Number.MAX_SAFE_INTEGER,
-          // 上下文未到时昵称留空，页面不得据此展示伪造昵称。
-          nickname: context?.nickname ?? '',
+          // 上下文未到时昵称为 `null`，页面不得据此展示伪造昵称。
+          nickname: context?.nickname ?? null,
           canModerate: context?.canModerate ?? false,
         },
       }
