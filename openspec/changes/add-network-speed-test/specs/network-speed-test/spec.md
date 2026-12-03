@@ -60,7 +60,7 @@
 
 ### Requirement: 锁定同站并按有效证据计量
 
-客户端 SHALL 仅依已获准且已实现的适配器测量锁定站点。时延经 WSS 交换实测；下载经 HTTPS `GET /download?size=N`、上传经 HTTPS `POST /upload` 实测，上传完成事实取同轮服务端实收确认。不能靠握手、send 回调、帧猜测或单向成功判定。吞吐的候选端点即 `downloadUrl` / `uploadUrl`，不从 `socketUrl` 派生。TLS、正式地址及微信双栏按设计的 HTTP Contract；不带 Hub 身份，不跳转，不尝试未知适配键或另一个站补测。必要选站耗时如有有效证据可标口径展示，不冒充最终时延。阶段只展示已经可证实的读数、待测占位或失败原因，不填零。
+客户端 SHALL 仅依已获准且已实现的适配器测量锁定站点。时延经 WSS 交换实测；下载经 HTTPS `GET` 取本批下发的下载文件、上传经 HTTPS `POST /upload` 实测，上传完成事实取同轮服务端实收确认。不能靠握手、send 回调、帧猜测或单向成功判定。上传端点即候选的 `uploadUrl`，不从 `socketUrl` 派生；下载源与 `candidates` 同级（响应顶层 `download.url`），同样不由候选或 `socketUrl` 派生，且不参与候选的同源检查。下载的结束只由截止时间与字节预算给出，不依赖 `?size=` 或 `content-length`。TLS、正式地址及微信双栏按设计的 HTTP Contract；不带 Hub 身份，不跳转，不尝试未知适配键或另一个站补测。必要选站耗时如有有效证据可标口径展示，不冒充最终时延。阶段只展示已经可证实的读数、待测占位或失败原因，不填零。
 
 #### Scenario: 完整成功与部分失败
 
