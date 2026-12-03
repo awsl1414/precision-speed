@@ -1,4 +1,5 @@
 import type { CandidateBudget, CandidateEndpoint, RoundCandidate } from '../../features/speed-test/candidate-round-contract.ts'
+import { MAX_BATCH_CANDIDATES } from '../../features/speed-test/candidate-round-contract.ts'
 
 export const CANDIDATE_BODY_MAX_BYTES = 32 * 1024
 
@@ -156,7 +157,7 @@ export function parseCandidateDtoV1(body: ArrayBuffer): CandidateDtoV1 | undefin
   const data = readCandidateJson(body)
   if (!record(data) || data.version !== 1 || !token(data.snapshotVersion)
     || !integer(data.asOfMs, 0) || !integer(data.expiresAtMs, data.asOfMs + 1)
-    || !Array.isArray(data.candidates) || data.candidates.length < 1 || data.candidates.length > 3) {
+    || !Array.isArray(data.candidates) || data.candidates.length < 1 || data.candidates.length > MAX_BATCH_CANDIDATES) {
     return
   }
   const candidates: RoundCandidate[] = []

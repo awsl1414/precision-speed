@@ -55,6 +55,11 @@ export type CandidateRead
 
 export const ROUND_LIMIT_MS = 30_000
 
+// 一个批次最多接收的候选条数。Hub 下发全部合格节点（最多 6，见 T109），不再截到 3；
+// 客户端这里只是接收上界，不排序、不截断：超过即视为发布方违约，整批拒绝。
+// 与 `candidates.ts` 的 `MAX_CANDIDATES`（本地清单排名输出上限）不是一个概念。
+export const MAX_BATCH_CANDIDATES = 6
+
 export function selectionDeadlineMs(batch: CandidateBatch, candidate: RoundCandidate, selectionStartedMs: number, weak: boolean): number {
   return Math.min(batch.deadlineMs, selectionStartedMs + Math.min(weak ? 2_000 : 1_200, candidate.budget.selectionMaxMs))
 }
