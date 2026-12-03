@@ -796,6 +796,9 @@ async function back() {
 
 .history-detail__action {
   box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 100%;
   min-height: 45px;
   padding: 10px 14px;
@@ -804,6 +807,7 @@ async function back() {
   font-weight: 700;
   line-height: 22px;
   color: var(--ps-color-accent);
+  text-align: center;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;

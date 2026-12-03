@@ -83,6 +83,9 @@ const emit = defineEmits<{
 
 .community-status__action {
   box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: fit-content;
   max-width: 100%;
   min-height: 44px;
@@ -92,6 +95,7 @@ const emit = defineEmits<{
   font-weight: 600;
   line-height: 26px;
   color: var(--ps-color-accent);
+  text-align: center;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;

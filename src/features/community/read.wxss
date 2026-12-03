@@ -28,6 +28,9 @@
   font-weight: 700;
   line-height: 24px;
   color: var(--ps-color-on-primary);
+
+  /* 原生 button 默认左上对齐；这两个基础类承载全站社区按钮，必须显式居中。 */
+  text-align: center;
   background: var(--ps-color-primary);
   border-radius: 10px;
 }
@@ -47,6 +50,7 @@
   font-weight: 600;
   line-height: 28px;
   color: var(--ps-color-accent);
+  text-align: center;
   background: transparent;
 }
 

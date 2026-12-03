@@ -125,6 +125,9 @@ const noRecords = computed(() => !props.readFailed && props.records.length === 0
 
 .score-picker__speed {
   box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 190px;
   max-width: 100%;
   min-height: 46px;
@@ -134,6 +137,7 @@ const noRecords = computed(() => !props.readFailed && props.records.length === 0
   font-weight: 700;
   line-height: 24px;
   color: var(--ps-color-accent);
+  text-align: center;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;

@@ -195,6 +195,9 @@ function closeWhenTapped(event: WechatMiniprogram.TouchEvent) {
 
 .compose-image-preview__footer button {
   /* 微信内置 button 默认 width: 184px，不显式覆盖会把次级按钮拉成整行。 */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: fit-content;
   min-height: 46px;
   padding: 10px 20px;
@@ -202,6 +205,7 @@ function closeWhenTapped(event: WechatMiniprogram.TouchEvent) {
   font-size: 14px;
   font-weight: 700;
   line-height: 24px;
+  text-align: center;
   border-radius: 10px;
 }
 
