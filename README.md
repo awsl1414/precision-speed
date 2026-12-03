@@ -26,6 +26,7 @@ pnpm open
 | `pnpm build` | 构建微信小程序 |
 | `pnpm typecheck` | 检查小程序类型 |
 | `pnpm lint` | 检查代码风格 |
+| `pnpm test` | 运行 `tests/` 下的全部 Node 测试 |
 | `pnpm dev:web` / `pnpm build:web` | Web 预览与构建 |
 
 ### 社区开关

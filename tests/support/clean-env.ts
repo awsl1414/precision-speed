@@ -6,8 +6,9 @@ import process from 'node:process'
  * 本机存在 `.env.local` 时闭锁场景会被装配成联调场景，多出与联调环境相关的假失败（T52 记录的 10 个）。
  *
  * 键清单必须与源码读取面一致：新增 `import.meta.env.VITE_PRECISION_*` 时同步这里，
- * 用 `rg -n "import\\.meta\\.env\\.VITE_PRECISION" src/` 核对。清单里没有的键会被 `.env.local`
- * 悄悄注入回产物，闭锁用例重新变红。
+ * 用 `rg -o --no-filename "VITE_PRECISION_[A-Z_]+" src --glob '!*.md' | sort -u` 核对。
+ * 清单里没有的键会被 `.env.local` 悄悄注入回产物，闭锁用例重新变红；清单里多出的键则是死键，
+ * 会让人误以为 `src` 还读它，因此只保留 `src` 真实读取的 13 个键（6 个 HUB + 7 个 AD）。
  * 注意 `.env.local` 的键不在 `process.env` 里，因此只能逐个键显式置空，无法靠扫描进程环境兜底。
  */
 export const VITE_PRECISION_ENV_KEYS = [
@@ -17,10 +18,6 @@ export const VITE_PRECISION_ENV_KEYS = [
   'VITE_PRECISION_SPEED_HUB_ENVIRONMENT',
   'VITE_PRECISION_SPEED_HUB_APP_ID',
   'VITE_PRECISION_SPEED_HUB_CLOCK_SKEW_MS',
-  'VITE_PRECISION_SPEED_TEST_MANIFEST',
-  'VITE_PRECISION_CLOUD_ENV',
-  'VITE_PRECISION_COMMUNITY_IMAGE_ORIGIN',
-  'VITE_PRECISION_COMMUNITY_UPLOAD_ORIGIN',
   'VITE_PRECISION_AD_SPEED_TEST',
   'VITE_PRECISION_AD_RANKING',
   'VITE_PRECISION_AD_COMMUNITY',

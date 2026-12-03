@@ -9,6 +9,7 @@ import { setImmediate } from 'node:timers/promises'
 import { createContext, runInContext } from 'node:vm'
 import { buildTestArtifact } from 'weapp-vite/test'
 import { harness } from '../speed-test-http/fixture.ts'
+import { withoutPrecisionEnv } from '../support/clean-env.ts'
 
 const HUB_ORIGIN = 'https://hub.example.invalid'
 const HUB_APP = 'ps-a'
@@ -19,44 +20,19 @@ const detailsPath = 'pages/network-info/index'
 const rankingPath = 'pages/ranking/index'
 
 async function buildHome(t: TestContext, enabled = false, withAd = false) {
-  if (process.env.PS_HOME_WECHAT_DIST) {
-    assert.ok(enabled, '只有已配置的场景可复用发行产物')
-    return resolve(process.env.PS_HOME_WECHAT_DIST)
-  }
   await mkdir('.tmp', { recursive: true })
   const directory = await mkdtemp(resolve('.tmp', 'precision-speed-home-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  const original = new Map([
-    'VITE_PRECISION_SPEED_HUB_TRUSTED',
-    'VITE_PRECISION_SPEED_HUB_ORIGIN',
-    'VITE_PRECISION_SPEED_HUB_APP',
-    'VITE_PRECISION_SPEED_HUB_ENVIRONMENT',
-    'VITE_PRECISION_SPEED_HUB_APP_ID',
-    'VITE_PRECISION_SPEED_HUB_CLOCK_SKEW_MS',
-    'VITE_PRECISION_SPEED_TEST_MANIFEST',
-    'VITE_PRECISION_AD_SPEED_TEST',
-    'VITE_PRECISION_CLOUD_ENV',
-  ].map(key => [key, process.env[key]]))
-  for (const key of original.keys()) {
-    process.env[key] = ''
-  }
-  process.env.VITE_PRECISION_SPEED_HUB_ORIGIN = enabled ? HUB_ORIGIN : ''
-  process.env.VITE_PRECISION_SPEED_HUB_APP = enabled ? HUB_APP : ''
-  process.env.VITE_PRECISION_AD_SPEED_TEST = withAd ? 'adunit-fixture' : ''
-  try {
+  // 闭锁断言要求产物里的 VITE_PRECISION_* 全部为空：必须先把键清单整体清零（取 clean-env 的权威
+  // 清单，等于 `src` 实际读取的那 13 个键），再显式赋本场景需要的值。自建子集清单会漏掉
+  // `.env.local` 注入的键，旁路分支（复用发行产物）会绕过清零，两者都让闭锁用例变成联调场景。
+  return withoutPrecisionEnv(async () => {
+    process.env.VITE_PRECISION_SPEED_HUB_ORIGIN = enabled ? HUB_ORIGIN : ''
+    process.env.VITE_PRECISION_SPEED_HUB_APP = enabled ? HUB_APP : ''
+    process.env.VITE_PRECISION_AD_SPEED_TEST = withAd ? 'adunit-fixture' : ''
     const artifact = await buildTestArtifact({ outDir: directory })
     return artifact.miniprogramRootPath
-  }
-  finally {
-    for (const [key, value] of original) {
-      if (value === undefined) {
-        delete process.env[key]
-      }
-      else {
-        process.env[key] = value
-      }
-    }
-  }
+  })
 }
 
 function readBuild(directory: string) {

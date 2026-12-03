@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createContext, runInContext } from 'node:vm'
 import { buildTestArtifact } from 'weapp-vite/test'
+import { withoutPrecisionEnv } from '../support/clean-env.ts'
 
 // 编译真实入口，切换联调门，验证页面确实经受信装配取得候选端口，
 // 且默认闭锁时零请求。这里不连接任何 Hub。
@@ -23,51 +24,24 @@ const aboutPath = 'pages/about/index'
 
 type Data = Record<string, any>
 
-const envKeys = [
-  'VITE_PRECISION_SPEED_HUB_TRUSTED',
-  'VITE_PRECISION_SPEED_HUB_ORIGIN',
-  'VITE_PRECISION_SPEED_HUB_APP',
-  'VITE_PRECISION_SPEED_HUB_ENVIRONMENT',
-  'VITE_PRECISION_SPEED_HUB_APP_ID',
-  'VITE_PRECISION_SPEED_HUB_CLOCK_SKEW_MS',
-  'VITE_PRECISION_SPEED_TEST_MANIFEST',
-  'VITE_PRECISION_AD_SPEED_TEST',
-  'VITE_PRECISION_CLOUD_ENV',
-]
-
 async function build(t: TestContext, trusted: boolean) {
-  if (process.env.PS_HUB_WIRING_DIST) {
-    assert.ok(trusted, '只有已配置的场景可复用发行产物')
-    return resolve(process.env.PS_HUB_WIRING_DIST)
-  }
-  const original = new Map(envKeys.map(key => [key, process.env[key]]))
-  for (const key of envKeys) {
-    process.env[key] = ''
-  }
-  if (trusted) {
-    process.env.VITE_PRECISION_SPEED_HUB_TRUSTED = '1'
-    process.env.VITE_PRECISION_SPEED_HUB_ORIGIN = HUB_ORIGIN
-    process.env.VITE_PRECISION_SPEED_HUB_APP = HUB_APP
-    process.env.VITE_PRECISION_SPEED_HUB_ENVIRONMENT = HUB_ENVIRONMENT
-    process.env.VITE_PRECISION_SPEED_HUB_APP_ID = HUB_APP_ID
-  }
   await mkdir('.tmp', { recursive: true })
   const directory = await mkdtemp(resolve('.tmp', 'precision-hub-wiring-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  try {
+  // 闭锁场景要求产物里 VITE_PRECISION_* 全空：先用 clean-env 的权威键清单清零，再只给联调门场景
+  // 显式赋值。自建子集清单（曾只有 9 键）会漏掉 `.env.local` 注入的键，旁路分支（复用发行产物）
+  // 会绕过清零，两者都让闭锁断言失效。
+  return withoutPrecisionEnv(async () => {
+    if (trusted) {
+      process.env.VITE_PRECISION_SPEED_HUB_TRUSTED = '1'
+      process.env.VITE_PRECISION_SPEED_HUB_ORIGIN = HUB_ORIGIN
+      process.env.VITE_PRECISION_SPEED_HUB_APP = HUB_APP
+      process.env.VITE_PRECISION_SPEED_HUB_ENVIRONMENT = HUB_ENVIRONMENT
+      process.env.VITE_PRECISION_SPEED_HUB_APP_ID = HUB_APP_ID
+    }
     const artifact = await buildTestArtifact({ outDir: directory })
     return artifact.miniprogramRootPath
-  }
-  finally {
-    for (const [key, value] of original) {
-      if (value === undefined) {
-        delete process.env[key]
-      }
-      else {
-        process.env[key] = value
-      }
-    }
-  }
+  })
 }
 
 interface RequestCall {
