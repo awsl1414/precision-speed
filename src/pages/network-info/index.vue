@@ -19,13 +19,6 @@ const copying = ref(false)
 let unsubscribe: (() => void) | undefined
 
 const summary = computed(() => formatNetworkSummary(details.value.summary))
-const connectionIcon = computed(() => {
-  const { connection } = details.value.summary
-  return connection.status === 'available'
-    && connection.value !== 'wifi' && connection.value !== 'unknown' && connection.value !== 'offline'
-    ? '/features/network-info/signal-high.png'
-    : '/features/network-info/wifi.png'
-})
 const publicIpLabels = {
   disabled: '暂不可用',
   checking: '获取中…',
@@ -141,17 +134,11 @@ async function viewSignalHelp() {
     <scroll-view class="network-info__scroll" :scroll-y="true">
       <view class="network-info__content">
         <view class="network-info__row network-info__connection">
-          <view class="network-info__row-heading network-info__connection-heading">
-            <image class="network-info__connection-icon" :src="connectionIcon" mode="aspectFit" :aria-hidden="true" />
-            <text class="network-info__eyebrow">当前连接</text>
-          </view>
+          <text class="network-info__label network-info__eyebrow">当前连接</text>
           <text class="network-info__value network-info__type">{{ summary.connection }}</text>
         </view>
         <view class="network-info__row network-info__signal">
-          <view class="network-info__row-heading">
-            <image class="network-info__icon" src="/features/network-info/signal-high.png" mode="aspectFit" :aria-hidden="true" />
-            <text class="network-info__label">信号强度</text>
-          </view>
+          <text class="network-info__label">信号强度</text>
           <text class="network-info__value network-info__signal-value">{{ summary.signal }}</text>
         </view>
         <view v-for="address in addresses" :key="address.key" class="network-info__row network-info__address">
@@ -199,7 +186,7 @@ async function viewSignalHelp() {
           hover-class="network-info__button--pressed"
           @tap="viewSignalHelp"
         >
-          <image class="network-info__icon" src="/features/network-info/book-open.png" mode="aspectFit" :aria-hidden="true" />
+          <image class="network-info__help-icon" src="/features/network-info/book-open.png" mode="aspectFit" :aria-hidden="true" />
           <text>查看信号强度说明</text>
         </button>
       </view>
@@ -236,13 +223,6 @@ async function viewSignalHelp() {
   border-bottom: 1px solid var(--ps-color-line);
 }
 
-.network-info__row-heading {
-  display: flex;
-  flex: none;
-  gap: 12px;
-  align-items: center;
-}
-
 .network-info__value {
   display: block;
   flex: 1;
@@ -257,19 +237,17 @@ async function viewSignalHelp() {
   padding-bottom: 16px;
 }
 
-.network-info__connection-heading {
-  gap: 6px;
-}
-
-.network-info__connection-icon {
+/* 四行标签共用同一左边缘：行首不再放图标，标签列宽随内容自适应。 */
+.network-info__label {
   flex: none;
-  width: 26px;
-  height: 26px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--ps-color-text);
 }
 
 .network-info__eyebrow {
-  font-size: 13px;
-  line-height: 18px;
+  font-weight: 400;
   color: var(--ps-color-muted);
 }
 
@@ -283,15 +261,8 @@ async function viewSignalHelp() {
   min-height: 49px;
 }
 
-.network-info__icon {
-  flex: none;
-  width: 20px;
-  height: 20px;
-}
-
-.network-info__label {
+.network-info__signal .network-info__label {
   font-size: 14px;
-  font-weight: 600;
   line-height: 20px;
 }
 
@@ -320,13 +291,15 @@ async function viewSignalHelp() {
 
 .network-info__address-label {
   display: block;
-  font-weight: 600;
+  font-weight: 500;
+  color: var(--ps-color-text);
 }
 
 .network-info__ip {
   display: block;
   margin-top: 8px;
   line-height: 17px;
+  color: var(--ps-color-text);
   overflow-wrap: anywhere;
 }
 
@@ -414,6 +387,12 @@ async function viewSignalHelp() {
 .network-info__notice--warning {
   color: var(--ps-color-warning);
   background: var(--ps-color-warning-soft);
+}
+
+.network-info__help-icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
 }
 
 .network-info__help {

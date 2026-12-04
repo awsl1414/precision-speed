@@ -232,20 +232,23 @@ test('Wi-Fi 百分比格式化区分精确零、低于 1% 的正值与常规读�
   }
 })
 
-test('蜂窝类型和负 dBm 校验独立，未确认的测量值和占位值不显示', async () => {
-  const unverified = fixture()
-  unverified.setNetworkSample('5g', -94)
-  assert.equal(await unverified.network.readConnection(), '5g')
-  assert.equal(await unverified.network.readSignal('5g'), null)
+test('蜂窝 dBm 默认按真机量程校验，占位值、离群值和开发者工具不显示', async () => {
+  const live = fixture()
+  live.setNetworkSample('5g', -94)
+  assert.equal(await live.network.readConnection(), '5g')
+  assert.deepEqual(await live.network.readSignal('5g'), { value: -94, unit: 'dBm' })
+  assert.equal(await live.network.readSignal('4g'), null)
+  for (const placeholder of [0, 99, -141, -999]) {
+    live.setNetworkSample('5g', placeholder)
+    assert.equal(await live.network.readSignal('5g'), null, `占位值 ${placeholder} 不能当实测强度`)
+  }
+  live.setNetworkSample('5g', -94)
+  live.setPlatform('devtools')
+  assert.equal(await live.network.readSignal('5g'), null, '开发者工具没有实测蜂窝强度')
 
   const verified = fixture((platform, value) => platform === 'android' && value >= -140)
   verified.setNetworkSample('5g', -94)
   assert.deepEqual(await verified.network.readSignal('5g'), { value: -94, unit: 'dBm' })
-  assert.equal(await verified.network.readSignal('4g'), null)
-  verified.setNetworkSample('5g', 0)
-  assert.equal(await verified.network.readSignal('5g'), null)
-  verified.setNetworkSample('5g', -999)
-  assert.equal(await verified.network.readSignal('5g'), null)
 })
 
 test('缺失原生接口时字段降级，局域网读取和完整地址剪贴板保持独立', async () => {

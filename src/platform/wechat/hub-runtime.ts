@@ -20,6 +20,9 @@ const assembly = typeof import.meta.env === 'undefined'
 
 export const hubTrustedRankingPorts: RankingTrustedPorts | undefined = assembly?.ranking
 
+/** 网络详情的公网出口自查端口：与排行共用同一受信装配与宿主请求出口。 */
+export const hubTrustedPublicEgress = assembly?.publicEgress
+
 export const hubSession = assembly?.session
 
 /**

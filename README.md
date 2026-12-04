@@ -21,6 +21,8 @@ pnpm open
 
 `pnpm dev:open` 可以启动开发构建并打开微信开发者工具。打开 IDE 前需登录并启用服务端口。源码位于 `src/`，小程序配置入口是 `weapp-vite.config.ts`。开发者工具写入的 `project.private.config.json` 由 Git 忽略。
 
+`project.private.config.json` 的 `watchOptions.ignore` 和 `setting.ignoreDevUnusedFiles` 都只影响本机预览、真机调试和模拟器，不影响上传。若 `ignore` 用 `!(about|community|ranking|speed…)` 这类只放行 tabBar 图标的写法，预览包里会只剩这 8 张图：真机表现为页面图片全白、只剩文本和用 CSS `mask` 内联的图标，而 IDE 本地可能仍显示正常。图片异常时先删掉该 `ignore` 项再真机复验，不要改 `project.config.json` 的 `packOptions` 兜底。
+
 | 命令 | 用途 |
 | --- | --- |
 | `pnpm build` | 构建微信小程序 |

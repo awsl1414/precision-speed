@@ -262,6 +262,23 @@ test('历史写动作在安全随机不可用时显式不可用，不伪造动�
   assert.equal(hubHistoryResults.createActionKey(), undefined)
 })
 
+test('公网出口自查随受信装配交付，只对精确目标发一次匿名 GET 并保留响应正文', async () => {
+  const { fake, assembly } = assemblyWith()
+  assert.ok(assembly)
+  const url = `${BASE}/precision-speed/network-info/public-egress`
+  const lookup = assembly.publicEgress.get({ url, maxResponseBytes: 4096, deadlineMs: Date.now() + 1_200 })
+  const call = fake.calls.at(-1)!
+  assert.equal(call.method, 'GET')
+  assert.equal(call.url, url)
+  assert.equal(call.header.Authorization, undefined)
+  assert.equal(call.header.Accept, 'application/json')
+  call.reply(200, { ipAddress: '8.8.4.4' })
+  const response = await lookup.result
+  assert.equal(response.status, 200)
+  assert.equal(response.responseUrl, url)
+  assert.equal(new TextDecoder().decode(new Uint8Array(response.body)), '{"ipAddress":"8.8.4.4"}')
+})
+
 function communitySourcesFor(assembly: NonNullable<ReturnType<typeof createHubTrustedAssembly>>) {
   return createCommunitySources({
     community: assembly.community.client,

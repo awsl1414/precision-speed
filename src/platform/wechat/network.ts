@@ -36,6 +36,15 @@ function request<T>(start: (success: (result: T) => void, fail: () => void) => v
   }).catch(() => null)
 }
 
+/**
+ * 蜂窝信号的可信区间：`wx.getNetworkType` 的 `signalStrength` 以 dBm 表示，真机上恒为负数。
+ * 只有 Android/iOS 真机可能给出蜂窝实测值；缺字段、0、正值以及 -140 以外的离群值都按未读到处理，
+ * 避免把占位值当实测强度展示。Wi-Fi 强度走 `getConnectedWifi` 的另一套量程，不经这里。
+ */
+export function plausibleCellularSignal(platform: string, value: number): boolean {
+  return (platform === 'android' || platform === 'ios') && value < 0 && value >= -140
+}
+
 function readNetworkSample(host: NetworkHost) {
   return request<WechatMiniprogram.GetNetworkTypeSuccessCallbackResult>((success, fail) => {
     if (host.getNetworkType) {
@@ -55,7 +64,7 @@ function wifiIdentity(value: unknown): string | undefined {
   return identity === '00:00:00:00:00:00' || identity === '02:00:00:00:00:00' ? undefined : identity
 }
 
-export function createWechatNetwork(getHost: () => NetworkHost, verifyCellularSignal?: VerifyCellularSignal) {
+export function createWechatNetwork(getHost: () => NetworkHost, verifyCellularSignal: VerifyCellularSignal = plausibleCellularSignal) {
   const listeners = new Set<ConnectionListener>()
   let stopObserving: (() => void) | undefined
   let lastObservedType: ConnectionType = 'unknown'
@@ -172,7 +181,7 @@ export function createWechatNetwork(getHost: () => NetworkHost, verifyCellularSi
     if (sample?.networkType !== type || !platform || typeof strength !== 'number' || !Number.isFinite(strength) || strength >= 0) {
       return null
     }
-    return verifyCellularSignal?.(platform, strength) ? { value: strength, unit: 'dBm' } : null
+    return verifyCellularSignal(platform, strength) ? { value: strength, unit: 'dBm' } : null
   }
 
   async function readLocalIp(): Promise<string | null> {

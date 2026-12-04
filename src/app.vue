@@ -30,6 +30,9 @@ defineAppJson({
   },
   style: 'v2',
   componentFramework: 'glass-easel',
+  // 每页 json 的 usingComponents 已按实际使用生成，组件按需注入不会漏载。
+  // 开启后微信「代码质量」的「组件按需注入」检查通过，冷启动也不会预载其它页的组件。
+  lazyCodeLoading: 'requiredComponents',
   sitemapLocation: 'sitemap.json',
 })
 </script>

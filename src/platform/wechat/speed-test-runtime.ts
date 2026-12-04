@@ -5,7 +5,7 @@ import { createPublicEgressSource } from '../speed-test/public-egress'
 import { REPORTING_POLICY_DEFAULTS } from '../speed-test/reporting'
 import { createWechatCandidatePort } from './candidates'
 import { hubTrustedEnabled } from './hub-env'
-import { hubTrustedReportingSources } from './hub-runtime'
+import { hubTrustedPublicEgress, hubTrustedReportingSources } from './hub-runtime'
 import { createWechatMeasurementAdapter, SPEEDTEST_CN_V3_ADAPTER_ID, SPEEDTEST_CN_V3_METHOD_ID } from './measurement-adapter'
 import { networkInformation, wechatSpeedTestConnection } from './network'
 import { createWechatReportingPort } from './reporting-port'
@@ -61,7 +61,10 @@ export const { home: speedTestHome } = composeV1SpeedTest({
   ...(reporting ? { reporting } : {}),
 })
 
-const publicEgress = createPublicEgressSource({ ...hub, clock })
+// 公网出口自查需要「配置有效 + 受信装配已给出匿名 GET」两个条件同时成立。
+// 只给 origin/app 而不注入 `trusted` 会让来源永远返回 undefined，详情页一直停在「暂不可用」；
+// 反过来，缺受信装配时也不能临时改用通用 `wx.request` 自建出口。
+const publicEgress = createPublicEgressSource({ ...hub, clock, ...(hubTrustedPublicEgress ? { trusted: hubTrustedPublicEgress } : {}) })
 if (publicEgress) {
   networkInformation.configurePublicIpReader(publicEgress)
   speedTestHome.subscribe(({ state }) => networkInformation.setSpeedTestActive(state.status === 'running'))

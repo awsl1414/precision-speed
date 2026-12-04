@@ -11,6 +11,7 @@ import type { ComparisonEvidence, ComparisonRequest, ComparisonTransport, ReadCo
 import type { HubCommunityBinding, HubCommunityPort, HubSessionSnapshot } from '../hub/community-port.ts'
 import type { HubResultsPort, HubResultsRequest, HubScopedResultsBinding } from '../hub/results-port.ts'
 import type { HubHttpRequest, HubHttpResponse, HubSessionHost, HubTask } from '../hub/transport.ts'
+import type { PublicEgressResponse, TrustedPublicEgressPort } from '../speed-test/public-egress.ts'
 import type { WechatRequest } from './request.ts'
 import { bindCommunityTopics } from '../../features/community-hashtags/public-runtime.ts'
 import { communityPathPrefix } from '../../features/community-media/hub-media-contract.ts'
@@ -108,6 +109,8 @@ export interface HubTrustedAssembly {
    * 调用方必须保持闭锁。
    */
   readonly reporting: HubTrustedReportingSources | undefined
+  /** 网络详情公网出口自查的匿名 GET；URL 与响应校验仍由 `speed-test/public-egress` 决定。 */
+  readonly publicEgress: TrustedPublicEgressPort
 }
 
 /** 上报端口的受信来源；`apiTarget` 是 Hub origin，`resultsBase` 是成绩出口的应用根。 */
@@ -207,6 +210,31 @@ function createSessionHost(config: {
 
 function headerPairs(headers: Readonly<Record<string, string>>): readonly (readonly [string, string])[] {
   return Object.entries(headers)
+}
+
+function createPublicEgressTransport(request: WechatRequest): TrustedPublicEgressPort {
+  return {
+    get(input) {
+      const exchange = exchangeWechat({
+        url: input.url,
+        method: 'GET',
+        header: { 'Accept': 'application/json', 'Cache-Control': 'no-store' },
+        maxResponseBytes: input.maxResponseBytes,
+        timeoutMs: input.deadlineMs - Date.now(),
+      }, { request })
+      return {
+        cancel: exchange.cancel,
+        result: exchange.result.then((response): PublicEgressResponse => ({
+          status: response.status,
+          headers: response.headers,
+          body: response.body,
+          // 宿主不回报最终响应 URL；与榜单传输同样以请求 URL 固定，真机靠 `redirect: 'manual'`、
+          // DevTools 靠 3xx 判失败守住目标，`readAddress` 因此仍能拒绝跳转后的回执。
+          responseUrl: input.url,
+        })),
+      }
+    },
+  }
 }
 
 function createBoardTransport(request: WechatRequest): PublicBoardTransport {
@@ -744,6 +772,9 @@ export function createHubTrustedAssembly(
     },
     bindResults,
     bindTopics,
+    // 网络详情的公网出口自查与排行匿名读取共用 wy.request 出口，但各有预算与响应形状，
+    // 因此只在装配层交出匿名 GET 能力，URL、超时和字段校验留在 `public-egress`。
+    publicEgress: createPublicEgressTransport(request),
     createActionKey,
     reporting: results && resultsSession
       ? {
