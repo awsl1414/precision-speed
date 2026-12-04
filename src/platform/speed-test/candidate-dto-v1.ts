@@ -89,16 +89,16 @@ function budget(value: unknown): CandidateBudget | undefined {
 
 type ThroughputEndpoint = Pick<RoundCandidate, 'upload'>
 
-// 批次级下载源：与 `candidates` 同级的一个精确文件地址（镜像类 CDN 或节点）加一个来源标签。
+// 批次级下载源：与 `candidates` 同级的一个精确文件地址（部署方配置的直链或节点）加一个来源标签。
 // - `download` 必须存在且只带 `url` 与 `source`：缺失、夹带其它键或来源值未知都说明发布方
 //   与契约不一致，整批拒绝。
-// - `url` 必须是 https 绝对地址，且无 query、无 fragment：镜像路径本身是稳定资源，带查询串或
+// - `url` 必须是 https 绝对地址，且无 query、无 fragment：直链本身是稳定资源，带查询串或
 //   片段说明它不是预期的那份文件，而客户端只按收到的 URL 下载，无法在运行时校验目标。
 // - 必须有路径：裸 origin 或根路径不构成一次下载。
-// - `source` 是协议族：`tuna`、`apple` 同走 Range 分段读，`node` 走自己的 `?size=`；客户端按它
-//   分派，不靠比对主机名或 URL 形状猜。除白名单外不为某一来源写单独校验。
-// 这里不复用 `CandidateEndpoint` 的同源规则：镜像与节点本来就是两台不同主机。
-const DOWNLOAD_SOURCE_KINDS: readonly DownloadSourceKind[] = ['tuna', 'apple', 'node']
+// - `source` 是协议族：`direct` 走 Range 分段读，`node` 走自己的 `?size=`；客户端按它分派，
+//   不靠比对主机名或 URL 形状猜。除白名单外不为某一来源写单独校验。
+// 这里不复用 `CandidateEndpoint` 的同源规则：直链与节点本来就不是同一台主机。
+const DOWNLOAD_SOURCE_KINDS: readonly DownloadSourceKind[] = ['direct', 'node']
 
 function downloadSource(value: unknown): DownloadSource | undefined {
   if (!record(value) || Object.keys(value).some(name => name !== 'url' && name !== 'source')) {

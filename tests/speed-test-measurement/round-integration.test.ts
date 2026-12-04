@@ -5,7 +5,7 @@ import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measur
 import { ascii, candidate, downloadSource, fakeClock, fakeConnectSocket, fakeRequester } from './fixture.ts'
 
 // 直接走候选层真实代码路径：适配器返回的事实必须同时过同轮、同站、字节和截止校验。
-// 下行镜像单连接、单请求（按 Range 分段推进），所以一次下载只登记一个 GET，上传紧随其后。
+// 下行直链单连接、单请求（按 Range 分段推进），所以一次下载只登记一个 GET，上传紧随其后。
 function rig(requestBytes = 65536) {
   const clock = fakeClock(1000)
   const requester = fakeRequester()

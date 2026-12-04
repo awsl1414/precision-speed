@@ -3,7 +3,7 @@ import type { RoundCandidate, RoundClock, RoundIdentity, RoundOperation } from '
 import type { CandidateControlReading, V1MeasurementAdapter } from '../../features/speed-test/home/v1-round.ts'
 
 // speedtest.cn 的 ver=2 节点（节点协议版本，与下面的口径令牌版本无关）：延迟走 wss /ws 的
-// 文本回显，上传走同主机同端口的 HTTPS /upload。下载走批次级下载源（镜像或节点的精确文件
+// 文本回显，上传走同主机同端口的 HTTPS /upload。下载走批次级下载源（直链或节点的精确文件
 // URL），不再由候选声明，也不与 socket 同源；协议来自 T5 实测报告。
 export const SPEEDTEST_CN_V3_ADAPTER_ID = 'speedtest-cn-v3'
 
@@ -19,10 +19,10 @@ export const SPEEDTEST_CN_V3_METHOD_ID = SPEEDTEST_CN_V3_ADAPTER_ID
 
 const SOCKET_PATH = '/ws'
 const UPLOAD_PATH = '/upload'
-// 下行两源协议不同，请求形状不共用：
-// - 镜像（TUNA）认 `Range` 不认 `size`，按固定段长逐段 `206` 读取，段间累计字节；
+// 下行两种来源协议不同，请求形状不共用：
+// - 直链（`direct`）认 `Range` 不认 `size`，按固定段长逐段 `206` 读取，段间累计字节；
 // - 节点 `/download` 认 `size` 不认 `Range`，用一次请求按剩余预算精确下发。
-// 两源都是单连接：实测镜像单连接 335 Mbps、节点 354 Mbps，均已打满线路，四连接聚合速率不变，
+// 两种来源都是单连接：实测单连接已达 335–354 Mbps、打满线路，四连接聚合速率不变，
 // 只会把流量放大四倍。
 // 段长取 32 MiB：实测 335 Mbps 下单段约 0.8 秒完成，10 秒窗口能完成十余段，既及时累计读数，
 // 又不会因段太多放大请求开销。
@@ -43,7 +43,7 @@ const UPLOAD_MIN_SEGMENT_BYTES = 256 * 1024
 // 每段的目标耗时。取 1.5 秒：既让窗口末尾的余量不超过一段，也不把速率估计摊到太短的样本上。
 const UPLOAD_SEGMENT_TARGET_MS = 1_500
 const RECEIPT = /^upload size:(\d+)$/
-// 下载请求的 User-Agent。TUNA 镜像对没有 UA 的请求直接回 403（实测：无 UA → 403，任意 UA → 200），
+// 下载请求的 User-Agent。部分直链主机对没有 UA 的请求直接回 403（实测：无 UA → 403，任意 UA → 200），
 // 不依赖宿主默认 UA：显式给出一个稳定值；宿主若忽略该头，它自己的 MicroMessenger UA
 // 同样能被接受。需要真机确认宿主是否透传该头。
 const DOWNLOAD_USER_AGENT = 'precision-speed/1.0'
@@ -102,7 +102,7 @@ export interface WechatMeasurementAdapterOptions {
   readonly clock: RoundClock
   readonly request?: MeasurementRequest
   readonly connectSocket?: MeasurementConnectSocket
-  // 防缓存参数只用于节点：给 `/download?size=N` 加一个随机 `r`，避开节点入口缓存；镜像走 Range，
+  // 防缓存参数只用于节点：给 `/download?size=N` 加一个随机 `r`，避开节点入口缓存；直链走 Range，
   // 每段区间本身就是不同请求，不需要它。
   readonly random?: () => number
   // 上传段长；缺省 8 MiB。只影响单次请求的载荷与内存峰值，不改变预算或回执校验。
@@ -131,8 +131,8 @@ function pathOf(url: string): string | undefined {
 // 只接受候选声明的固定端点形状：宿主在 redirect:'manual' 下遇到 3xx 会结束本次请求，
 // 适配器再按状态码判失败，保证上传数据不会来自被改写的目标。
 // T5 实测要求 socket 与 upload 同主机、同端口、各固定路径；少一项就无从证明样本来自声明节点。
-// 下载源不在这条检查里：它与 candidates 同级（`CandidateBatch.download`），镜像和节点本来就是
-// 两台不同主机，路径也不是 /download，既不能纳入同源判断，也不能由 socket 推导。
+// 下载源不在这条检查里：它与 candidates 同级（`CandidateBatch.download`），直链和节点本来就不是
+// 同一台主机，路径也不固定，既不能纳入同源判断，也不能由 socket 推导。
 function hasSameAuthority(candidate: RoundCandidate): boolean {
   const { socket, upload } = candidate
   if (!upload) {
@@ -144,7 +144,7 @@ function hasSameAuthority(candidate: RoundCandidate): boolean {
 
 // 端点指纹只用于把同一轮的事实绑定到同一组宿主地址，不承载任何凭据或服务器认可。
 // 它只覆盖 socket 与 upload：下载源属于批次，随 identity 绑定（`RoundIdentity.download`），
-// 否则换一个下载源就会让同一个节点的指纹分裂，旧成绩也会按镜像各归一组。
+// 否则换一个下载源就会让同一个节点的指纹分裂，旧成绩也会按下载源各归一组。
 // 这里用两路 32 位 FNV-1a 拼成 16 位十六进制，避免在小程序宿主假定存在 crypto 或大整数。
 function fingerprint(candidate: RoundCandidate): string {
   const parts = [SPEEDTEST_CN_V3_ADAPTER_ID, candidate.socket.url, candidate.upload?.url ?? '']
@@ -332,10 +332,10 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       return rejected('download unavailable')
     }
     const startedAt = clock.now()
-    // 协议按响应级 `download.source` 分派：只有节点认自己的 `?size=`，其余来源（`tuna`、`apple`
-    // 这类镜像类 CDN）一致走 Range 分段。来源取值已由 DTO 白名单收口，未知值到不了这里；
-    // 将来若要新增一种另写协议的来源，必须在此显式列出，否则它会默认落进镜像路径。
-    const mirror = endpoint.source !== 'node'
+    // 协议按响应级 `download.source` 分派，只有两种：`direct` 直链走 Range 分段，`node` 节点认
+    // 自己的 `?size=`。来源取值已由 DTO 白名单收口，未知值到不了这里；将来若要新增一种另写
+    // 协议的来源，必须在此显式列出，否则它会默认落进直链路径。
+    const direct = endpoint.source !== 'node'
     let task: MeasurementRequestTask | undefined
     let cancelWatchdog: (() => void) | undefined
     let settled = false
@@ -346,7 +346,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       reject = onFailure
     })
 
-    // 镜像按段累计：`completedBytes` 是已通过 206 校验的完整段，`segmentBytes` 是当前在途段。
+    // 直链按段累计：`completedBytes` 是已通过 206 校验的完整段，`segmentBytes` 是当前在途段。
     // 在途段的字节来自真实传输，计入样本；只有服务端明确回非 206 时才丢弃它（那是错误正文）。
     let completedBytes = 0
     let segmentBytes = 0
@@ -360,7 +360,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
 
     const windowStart = (): number => firstAt ?? startedAt
     // 结算字节按方向预算封顶：多到的尾字节不计入样本。
-    const received = (): number => Math.min(mirror ? completedBytes + segmentBytes : nodeBytes, maxBytes)
+    const received = (): number => Math.min(direct ? completedBytes + segmentBytes : nodeBytes, maxBytes)
 
     const stop = (abort: boolean) => {
       const cancel = cancelWatchdog
@@ -398,13 +398,13 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       stop(true)
       resolve(fact(identity, 'download', { effectiveBytes: bytes, elapsedMs }))
     }
-    // 到点或传输中断：用已收字节结算（镜像含在途段），要有正字节和正耗时才算读数。
+    // 到点或传输中断：用已收字节结算（直链含在途段），要有正字节和正耗时才算读数。
     const settle = () => {
       if (settled) {
         return
       }
       const bytes = received()
-      const to = mirror ? (segmentLastAt ?? lastCompletedAt) : nodeLastAt
+      const to = direct ? (segmentLastAt ?? lastCompletedAt) : nodeLastAt
       if (bytes > 0 && to !== undefined && to > windowStart()) {
         succeed(bytes, to)
         return
@@ -423,7 +423,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       fail()
     }
 
-    // 镜像：按 Range 逐段请求，每段独立校验 206，段间累计字节。
+    // 直链：按 Range 逐段请求，每段独立校验 206，段间累计字节。
     const requestSegment = () => {
       if (settled) {
         return
@@ -441,7 +441,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
           url: endpoint.url,
           method: 'GET',
           header: {
-            // 镜像认 Range 不认 `?size=`；以精确字节区间推进，不看 Content-Length。
+            // 直链认 Range 不认 `?size=`；以精确字节区间推进，不看 Content-Length。
             'range': `bytes=${start}-${start + DOWNLOAD_SEGMENT_BYTES - 1}`,
             'accept': 'application/octet-stream',
             'accept-encoding': 'identity',
@@ -465,7 +465,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
               settle()
               return
             }
-            // 越过文件尾时镜像回 416：源已读完，用已完成段结算；首段就 416 则无读数。
+            // 越过文件尾时直链回 416：源已读完，用已完成段结算；首段就 416 则无读数。
             // 非 206 一律不用：200 说明 Range 未被接受，读到的是整份文件，不能按段计数。
             if (response.statusCode !== 206) {
               settleCompletedSegments()
@@ -609,7 +609,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     // 先挂兜底定时器再发请求：同步结算时才能在同一处清掉它。
     const remaining = Math.max(0, deadlineMs - clock.now())
     cancelWatchdog = clock.schedule(remaining, settle)
-    if (mirror) {
+    if (direct) {
       requestSegment()
     }
     else {
