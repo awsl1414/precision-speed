@@ -8,21 +8,22 @@ import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measur
 import { candidate, downloadSource, HOST, PORT } from './fixture.ts'
 
 /*
- * 真实镜像上的 Range 分段取证（不是日常用例）。
+ * 真实直链上的 Range 分段取证（不是日常用例）。
  *
- * 背景：镜像（TUNA）认 `Range` 不认 `?size=`，客户端按响应级 `download.source = "tuna"`
- * 走固定段长的 Range 分段读，每段要求 206，段间累计字节，到点或达预算即停。这组用例把
- * 真实适配器接到真实镜像上，用 node:https 的流式正文模拟宿主的 onChunkReceived，验证：
+ * 背景：直链（`download.source = "direct"`）认 `Range` 不认 `?size=`，客户端按响应级来源标签走
+ * 固定段长的 Range 分段读，每段要求 206，段间累计字节，到点或达预算即停。这组用例把
+ * 真实适配器接到真实直链上，用 node:https 的流式正文模拟宿主的 onChunkReceived，验证：
  * 1. 请求带的是 `Range: bytes=<start>-<end>`，URL 上没有节点的 `?size=`；
  * 2. 每段回 206，读数只含窗口内实际读到的字节，不是整个文件；
  * 3. 结算时在途段停止，没有链路继续拉文件。
  *
  * 默认跳过：`node --test tests/` 在断网环境执行，网络取证必须显式开启：
- *   PS_TUNA_LIVE=1 node --test tests/speed-test-measurement/tuna-download-live.test.ts
+ *   PS_DIRECT_LIVE=1 node --test tests/speed-test-measurement/direct-download-live.test.ts
  * 本用例只证明适配器的 Range 分段与截止语义在真实响应上成立；微信宿主是否透传 `Range`
  * 头、是否按 `enableChunked` 回调分块仍需在真实 IDE/真机探测（见任务回执的未验证项）。
  */
-const LIVE = process.env.PS_TUNA_LIVE === '1'
+const LIVE = process.env.PS_DIRECT_LIVE === '1'
+// 一个公开发布站上的固定文件，作为部署方配置的直链实例：这里的主机名只是地址事实，不是来源取值。
 const DOWNLOAD_URL = 'https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso'
 const WHOLE_FILE_BYTES = 2_918_598_656
 const WINDOW_MS = 2_500
@@ -45,7 +46,7 @@ function toArrayBuffer(chunk: Buffer): ArrayBuffer {
 
 // 宿主替身：真实 TLS 请求 + 流式正文。成功回调只在正文读完后触发，与微信一致；
 // abort 销毁在途请求，模拟宿主中止传输。
-// 注意镜像对没有 User-Agent 的请求回 403（实测），因此适配器显式带 UA；这里不再另加。
+// 注意部分直链主机对没有 User-Agent 的请求回 403（实测），因此适配器显式带 UA；这里不再另加。
 function httpsRequester(lanes: Lane[]): MeasurementRequest {
   return (options: MeasurementRequestOptions): MeasurementRequestTask => {
     const lane: Lane = { url: options.url, range: options.header.range, bytes: 0, aborted: false, listeners: [] }
@@ -110,9 +111,9 @@ function httpsRequester(lanes: Lane[]): MeasurementRequest {
 }
 
 const identity: RoundIdentity = Object.freeze({
-  snapshotVersion: 'tuna-live',
-  endpointFingerprint: 'tuna-live-fingerprint',
-  measurementRound: 'tuna-live-round',
+  snapshotVersion: 'direct-live',
+  endpointFingerprint: 'direct-live-fingerprint',
+  measurementRound: 'direct-live-round',
   download: Object.freeze(downloadSource({
     url: DOWNLOAD_URL,
     hostname: 'mirrors.tuna.tsinghua.edu.cn',
@@ -147,8 +148,8 @@ function rig() {
   return { lanes, clock, adapter }
 }
 
-test('真实镜像按 Range 分段读取，到点用已读字节结算并停止在途段', {
-  skip: LIVE ? undefined : '需要网络取证：设置 PS_TUNA_LIVE=1',
+test('真实直链按 Range 分段读取，到点用已读字节结算并停止在途段', {
+  skip: LIVE ? undefined : '需要网络取证：设置 PS_DIRECT_LIVE=1',
   timeout: 60_000,
 }, async () => {
   const { lanes, clock, adapter } = rig()
@@ -164,7 +165,7 @@ test('真实镜像按 Range 分段读取，到点用已读字节结算并停止�
   // 1. 分段请求：每段都带 Range，URL 上没有 `?size=`。
   assert.ok(lanes.length >= 1, '至少发出一段 Range 请求')
   for (const lane of lanes) {
-    assert.ok(!lane.url.includes('size='), `镜像请求不应带 ?size=，实际 ${lane.url}`)
+    assert.ok(!lane.url.includes('size='), `直链请求不应带 ?size=，实际 ${lane.url}`)
     assert.match(lane.range ?? '', /^bytes=\d+-\d+$/, `每段都应带 Range，实际 ${lane.range}`)
   }
   // 2. 段间推进：从 0 开始逐段接续，每段长度不超过段长。
@@ -199,8 +200,8 @@ test('真实镜像按 Range 分段读取，到点用已读字节结算并停止�
   assert.equal(candidate().socket.explicitPort, PORT)
 })
 
-test('同一镜像上先达到字节预算就停，不等窗口', {
-  skip: LIVE ? undefined : '需要网络取证：设置 PS_TUNA_LIVE=1',
+test('同一真实直链上先达到字节预算就停，不等窗口', {
+  skip: LIVE ? undefined : '需要网络取证：设置 PS_DIRECT_LIVE=1',
   timeout: 60_000,
 }, async () => {
   const { lanes, clock, adapter } = rig()
@@ -214,7 +215,7 @@ test('同一镜像上先达到字节预算就停，不等窗口', {
   const settledAt = performance.now() - startedAt
 
   for (const lane of lanes) {
-    assert.ok(!lane.url.includes('size='), `镜像请求不应带 ?size=，实际 ${lane.url}`)
+    assert.ok(!lane.url.includes('size='), `直链请求不应带 ?size=，实际 ${lane.url}`)
     assert.match(lane.range ?? '', /^bytes=\d+-\d+$/)
   }
   assert.equal(fact.effectiveBytes, SMALL_BUDGET_BYTES, '达到预算即停，样本按预算封顶')

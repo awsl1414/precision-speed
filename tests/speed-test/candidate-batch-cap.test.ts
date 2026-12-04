@@ -45,8 +45,8 @@ function node(index: number) {
 }
 
 // 下载源与 candidates 同级：一个批次只有一个下载源，不再挂在每条候选上。
-// `source` 显式标出协议族（这里取镜像），客户端按它分派测量协议。
-const download = { url: 'https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso', source: 'tuna' }
+// `source` 显式标出协议族（这里取直链），客户端按它分派测量协议。
+const download = { url: 'https://files.example.invalid/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso', source: 'direct' }
 
 function response(count: number) {
   return {

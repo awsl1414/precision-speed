@@ -16,11 +16,11 @@ interface Progress {
   readonly elapsedMs: number
 }
 
-// 下行按响应级来源分派：镜像单连接、单请求（按 Range 分段推进），一次 download 只登记一个请求。
+// 下行按响应级来源分派：直链单连接、单请求（按 Range 分段推进），一次 download 只登记一个请求。
 // 下载占 calls[0]，上传从 calls[1] 起。这里的索引基数必须与适配器的请求数一致，否则会把
 // 下载请求当成上传段，方向永远等不到结算。
 const DOWNLOAD_REQUESTS = 1
-// 站点的下载预算，与 `candidate()` 夹具同值；镜像累计到它即结算该方向。
+// 站点的下载预算，与 `candidate()` 夹具同值；直链累计到它即结算该方向。
 const DOWNLOAD_BUDGET_BYTES = 65_536
 // 用例统一用超时兜底：适配器或候选层任何一侧漏掉结算时，让该用例快速失败，
 // 而不是让整轮测试挂到宿主超时。
@@ -30,7 +30,7 @@ async function flush() {
   await setImmediate()
 }
 
-// 镜像单连接：累计到下载预算即结算，随后阶段切到上传。镜像不接受 200，
+// 直链单连接：累计到下载预算即结算，随后阶段切到上传。直链不接受 200，
 // 这里用分块推进，而不是伪造一条整段 200 响应。
 function settleDownload(requester: ReturnType<typeof fakeRequester>, clock: ReturnType<typeof fakeClock>) {
   const call = requester.calls[0]

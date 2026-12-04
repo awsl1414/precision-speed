@@ -27,11 +27,12 @@ export interface CandidateEndpoint {
   readonly effectivePort: number
 }
 
-// 下行来源的协议族。客户端按它分派测量协议，不靠主机名或 URL 形状猜：
-// `tuna` 与 `apple` 都是镜像类 CDN，认 Range 分段读；`node` 认自己的 `?size=`。
-// 新增来源若要走别的协议，必须同时改 `measurement-adapter.ts` 的分派（那里按「非 node 即镜像」
-// 判），否则它会静默落进镜像路径。
-export type DownloadSourceKind = 'tuna' | 'apple' | 'node'
+// 下行来源的协议族，只有两种取值。客户端按它分派测量协议，不靠主机名或 URL 形状猜：
+// `direct` 是部署方配置的固定 https 直链，认 `Range` 分段读；`node` 是本轮候选所属节点的
+// `/download`，认自己的 `?size=`。
+// 新增来源若要走别的协议，必须同时改 `measurement-adapter.ts` 的分派（那里按「非 node 即直链」
+// 判），否则它会静默落进直链路径。
+export type DownloadSourceKind = 'direct' | 'node'
 
 /** 批次级下载源：地址加一个显式的来源标签。 */
 export interface DownloadSource extends CandidateEndpoint {
@@ -72,8 +73,8 @@ export interface CandidateBatch {
   readonly measurementRound: string
   readonly snapshotVersion: string
   readonly deadlineMs: number
-  // 本轮唯一下载源（与 candidates 同级，由 Hub 按部署配置选定镜像或节点）。
-  // 镜像与测速节点是两台不同主机，所以它不参与候选的同源检查，也不能由 socket 推导。
+  // 本轮唯一下载源（与 candidates 同级，由 Hub 按部署配置选定直链或节点）。
+  // 直链与测速节点不是同一台主机，所以它不参与候选的同源检查，也不能由 socket 推导。
   // `source` 显式标出走哪条协议，客户端只按它分派，不做运行时回退：这一轮下载失败就是本轮失败。
   readonly download: DownloadSource
   readonly candidates: readonly RoundCandidate[]

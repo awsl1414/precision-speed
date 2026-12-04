@@ -3,10 +3,10 @@ import { test } from 'node:test'
 import { parseCandidateDtoV1 } from '../../src/platform/speed-test/candidate-dto-v1.ts'
 import { HOST, PORT } from './fixture.ts'
 
-// Hub T114 投影的候选机读形状：下载源与 candidates 同级，候选上不再有 downloadUrl。
-const DOWNLOAD = 'https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso'
-// Apple 公开固件 CDN：与 TUNA 同为镜像类来源，与它共用 Range 分段路径。
-const APPLE_DOWNLOAD = 'https://updates.cdn-apple.com/2026/ios/firmware/ios.ipsw'
+// Hub 投影的候选机读形状：下载源与 candidates 同级，候选上不再有 downloadUrl。
+const DOWNLOAD = 'https://files.example.invalid/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso'
+// 直链地址由部署方配置，落在哪台主机都行：协议只由 `source` 决定，不看主机名。
+const OTHER_DIRECT_DOWNLOAD = 'https://static.example.invalid/2026/ios/firmware/ios.ipsw'
 
 function candidate(overrides: Record<string, unknown> = {}) {
   return {
@@ -43,7 +43,7 @@ function parse(value: unknown) {
 
 // 批次级字段用对象传入：显式传 { download: undefined } 表示「响应里没有 download」，
 // 由 JSON 序列化丢掉该键，不会落回默认值。
-function envelope(node: Record<string, unknown>, batch: Record<string, unknown> = { download: { url: DOWNLOAD, source: 'tuna' } }) {
+function envelope(node: Record<string, unknown>, batch: Record<string, unknown> = { download: { url: DOWNLOAD, source: 'direct' } }) {
   return {
     version: 1,
     snapshotVersion: 'fixture-release-1',
@@ -58,8 +58,8 @@ test('批次级 download 解析为下载源与来源，与候选同级', () => {
   const parsed = parse(envelope(candidate()))!
   assert.ok(parsed)
   assert.equal(parsed.download.url, DOWNLOAD)
-  assert.equal(parsed.download.source, 'tuna')
-  assert.equal(parsed.download.hostname, 'mirrors.tuna.tsinghua.edu.cn')
+  assert.equal(parsed.download.source, 'direct')
+  assert.equal(parsed.download.hostname, 'files.example.invalid')
   assert.equal(parsed.download.explicitPort, null)
   assert.equal(parsed.download.effectivePort, 443)
   // 下载源不挂在候选上：候选只有上传端点。
@@ -70,13 +70,13 @@ test('批次级 download 解析为下载源与来源，与候选同级', () => {
   const node = parse(envelope(candidate(), { download: { url: `https://${HOST}:${PORT}/download`, source: 'node' } }))!
   assert.equal(node.download.source, 'node')
 
-  // 镜像类来源不止一种：`apple` 与 `tuna` 校验一致，只差标签，不得因此被整批拒收。
-  const apple = parse(envelope(candidate(), { download: { url: APPLE_DOWNLOAD, source: 'apple' } }))!
-  assert.ok(apple)
-  assert.equal(apple.download.url, APPLE_DOWNLOAD)
-  assert.equal(apple.download.source, 'apple')
-  assert.equal(apple.download.hostname, 'updates.cdn-apple.com')
-  assert.equal(apple.candidates.length, 1)
+  // 直链落在另一台主机上同样被接受：校验只看 `source` 与 URL 形状，不靠主机名猜协议。
+  const other = parse(envelope(candidate(), { download: { url: OTHER_DIRECT_DOWNLOAD, source: 'direct' } }))!
+  assert.ok(other)
+  assert.equal(other.download.url, OTHER_DIRECT_DOWNLOAD)
+  assert.equal(other.download.source, 'direct')
+  assert.equal(other.download.hostname, 'static.example.invalid')
+  assert.equal(other.candidates.length, 1)
 })
 
 test('下载源缺失、非 https、带 query/fragment 或不是文件路径时整批拒绝', () => {
@@ -84,28 +84,33 @@ test('下载源缺失、非 https、带 query/fragment 或不是文件路径时�
     undefined,
     null,
     42,
-    'https://mirrors.example.invalid/x.iso',
+    'https://files.example.invalid/x.iso',
     {},
-    { url: 42, source: 'tuna' },
-    { url: `http://mirrors.example.invalid/x.iso`, source: 'tuna' },
-    { url: `wss://mirrors.example.invalid/x.iso`, source: 'tuna' },
-    // 镜像路径本身是稳定资源：带查询串或片段说明它不是预期的那份文件。
-    { url: `https://mirrors.example.invalid/x.iso?size=1`, source: 'tuna' },
-    { url: `https://mirrors.example.invalid/x.iso#part`, source: 'tuna' },
-    { url: `https://user@mirrors.example.invalid/x.iso`, source: 'tuna' },
+    { url: 42, source: 'direct' },
+    { url: `http://files.example.invalid/x.iso`, source: 'direct' },
+    { url: `wss://files.example.invalid/x.iso`, source: 'direct' },
+    // 直链本身是稳定资源：带查询串或片段说明它不是预期的那份文件。
+    { url: `https://files.example.invalid/x.iso?size=1`, source: 'direct' },
+    { url: `https://files.example.invalid/x.iso#part`, source: 'direct' },
+    { url: `https://user@files.example.invalid/x.iso`, source: 'direct' },
     // 裸 origin 与根路径不构成一次下载。
-    { url: 'https://mirrors.example.invalid', source: 'tuna' },
-    { url: 'https://mirrors.example.invalid/', source: 'tuna' },
-    { url: `https://mirrors.example.invalid:0/x.iso`, source: 'tuna' },
-    // 来源标签缺失、大小写不符或未知都说明发布方与契约不一致：客户端无法判断走哪条协议。
+    { url: 'https://files.example.invalid', source: 'direct' },
+    { url: 'https://files.example.invalid/', source: 'direct' },
+    { url: `https://files.example.invalid:0/x.iso`, source: 'direct' },
+    // 来源字缺失、大小写不符、白名单外或旧供应商取值都说明发布方与契约不一致：
+    // 客户端无法判断走哪条协议，只认 `direct` 与 `node` 两个精确值。
     { url: DOWNLOAD },
-    { url: DOWNLOAD, source: 'TUNA' },
+    { url: DOWNLOAD, source: 'DIRECT' },
+    { url: DOWNLOAD, source: 'NODE' },
     { url: DOWNLOAD, source: 'mirror' },
     { url: DOWNLOAD, source: 'unknown' },
+    { url: DOWNLOAD, source: 'TUNA' },
     { url: DOWNLOAD, source: 'APPLE' },
+    { url: DOWNLOAD, source: 'tuna' },
+    { url: DOWNLOAD, source: 'apple' },
     { url: DOWNLOAD, source: null },
     // 契约只给 url 与 source 两个键；夹带其它键说明发布方与契约不一致。
-    { url: DOWNLOAD, source: 'tuna', sha256: 'x' },
+    { url: DOWNLOAD, source: 'direct', sha256: 'x' },
   ]) {
     assert.equal(parse(envelope(candidate(), { download })), undefined, String(JSON.stringify(download)))
   }

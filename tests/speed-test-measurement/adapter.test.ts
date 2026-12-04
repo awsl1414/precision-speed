@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measurement-adapter.ts'
-import { ascii, candidate, downloadSource, fakeClock, fakeConnectSocket, fakeRequester, HOST, identity, MIRROR, NODE_DOWNLOAD, nodeDownloadSource, PORT, zeros } from './fixture.ts'
+import { ascii, candidate, DIRECT, downloadSource, fakeClock, fakeConnectSocket, fakeRequester, HOST, identity, NODE_DOWNLOAD, nodeDownloadSource, PORT, zeros } from './fixture.ts'
 
 const LIMITS = { deadlineMs: 5000, maxBytes: 4096 }
 
@@ -118,21 +118,21 @@ test('control 取消后到达的回显不能产出读数', async () => {
   assert.ok((await outcome(operation)) instanceof Error)
 })
 
-const MIRROR_SEGMENT = 32 * 1024 * 1024
+const DIRECT_SEGMENT = 32 * 1024 * 1024
 
 function expectRange(header: Readonly<Record<string, string>>, start: number): void {
-  assert.equal(header.range, `bytes=${start}-${start + MIRROR_SEGMENT - 1}`)
+  assert.equal(header.range, `bytes=${start}-${start + DIRECT_SEGMENT - 1}`)
 }
 
-test('download 镜像走 Range 分段、只接受 206，段间累计字节到达预算即停', async () => {
+test('download 直链走 Range 分段、只接受 206，段间累计字节到达预算即停', async () => {
   const { clock, requester, instance } = adapter()
   const limits = { deadlineMs: 5000, maxBytes: 3 * 1024 * 1024 }
   const operation = instance.open(candidate(), identity, limits).download(limits)
-  // 单连接、单请求：镜像认 Range，请求里不带节点的 `?size=`。
+  // 单连接、单请求：直链认 Range，请求里不带节点的 `?size=`。
   assert.equal(requester.calls.length, 1)
   const first = requester.calls[0]!
   assert.equal(first.options.method, 'GET')
-  assert.equal(first.options.url, MIRROR)
+  assert.equal(first.options.url, DIRECT)
   assert.equal(first.options.url.includes('size='), false)
   expectRange(first.options.header, 0)
   assert.equal(first.options.redirect, 'manual')
@@ -169,7 +169,7 @@ test('download 镜像走 Range 分段、只接受 206，段间累计字节到达
   assert.equal(requester.calls[1]!.aborted, 1)
 })
 
-test('download 镜像在段内到达预算就结算并中止，不等 success 或 Content-Length', async () => {
+test('download 直链在段内到达预算就结算并中止，不等 success 或 Content-Length', async () => {
   const { clock, requester, instance } = adapter()
   const limits = { deadlineMs: 5000, maxBytes: 4096 }
   const operation = instance.open(candidate(), identity, limits).download(limits)
@@ -190,7 +190,7 @@ test('download 镜像在段内到达预算就结算并中止，不等 success �
   assert.equal(requester.calls[0]!.aborted, 1)
 })
 
-test('download 镜像到点用已完成段加在途段结算', async () => {
+test('download 直链到点用已完成段加在途段结算', async () => {
   const { clock, requester, instance } = adapter()
   const limits = { deadlineMs: 3000, maxBytes: 10_000 }
   const operation = instance.open(candidate(), identity, limits).download(limits)
@@ -212,7 +212,7 @@ test('download 镜像到点用已完成段加在途段结算', async () => {
   assert.equal(requester.calls[0]!.aborted, 1)
 })
 
-test('download 镜像请求非 206（忽略 Range 回 200）不按段计数：首段即判无读数', async () => {
+test('download 直链请求非 206（忽略 Range 回 200）不按段计数：首段即判无读数', async () => {
   const { clock, requester, instance } = adapter()
   const operation = instance.open(candidate(), identity, LIMITS).download(LIMITS)
   clock.advance(100)
@@ -220,12 +220,12 @@ test('download 镜像请求非 206（忽略 Range 回 200）不按段计数：�
   clock.advance(100)
   requester.chunk(0, zeros(512))
   clock.advance(100)
-  // 200 说明镜像没有接受 Range，读到的是整份文件，不能按段累计。
+  // 200 说明直链主机没有接受 Range，读到的是整份文件，不能按段累计。
   requester.calls[0]!.options.success({ statusCode: 200, data: zeros(1024), header: {} })
   assert.ok((await outcome(operation)) instanceof Error)
 })
 
-test('download 镜像 416 表示源已读完，用已完成段结算', async () => {
+test('download 直链 416 表示源已读完，用已完成段结算', async () => {
   const { clock, requester, instance } = adapter()
   const limits = { deadlineMs: 5000, maxBytes: 100_000 }
   const operation = instance.open(candidate(), identity, limits).download(limits)
@@ -237,7 +237,7 @@ test('download 镜像 416 表示源已读完，用已完成段结算', async () 
   requester.calls[0]!.options.success({ statusCode: 206, data: zeros(1024), header: {} })
   assert.equal(requester.calls.length, 2)
   clock.advance(100)
-  // 下一段越过文件尾：镜像回 416，源已读完，已完成的 1 KiB 就是有效样本。
+  // 下一段越过文件尾：直链回 416，源已读完，已完成的 1 KiB 就是有效样本。
   requester.calls[1]!.options.success({ statusCode: 416, data: new ArrayBuffer(0), header: {} })
   assert.deepEqual(await outcome(operation), {
     snapshotVersion: identity.snapshotVersion,
@@ -254,7 +254,7 @@ test('download 节点按剩余预算发一次 ?size= 请求，接受 200', async
   const { clock, requester, instance } = adapter()
   const limits = { deadlineMs: 5000, maxBytes: 4096 }
   const operation = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
-  // 节点单次请求，size 取整份剩余预算；不带 Range，那是镜像的协议。
+  // 节点单次请求，size 取整份剩余预算；不带 Range，那是直链的协议。
   assert.equal(requester.calls.length, 1)
   const call = requester.calls[0]!
   assert.equal(call.options.url, `${NODE_DOWNLOAD}?size=4096&r=0.5`)
@@ -434,25 +434,26 @@ test('缺上传端点的候选不具备吞吐能力，open 不会发请求', asy
   assert.equal(requester.calls.length, 0)
 })
 
-const APPLE_DOWNLOAD = 'https://updates.cdn-apple.com/2026/ios/firmware/ios.ipsw'
+// 直链地址由部署方配置，可能落在任意主机：协议只由 `source` 决定，不看主机名。
+const OTHER_DIRECT_DOWNLOAD = 'https://files.example.invalid/2026/ios/firmware/ios.ipsw'
 
 // 下载源随批次（identity）下达，与候选无关：它不是候选字段，缺失就是解析/装配层的问题。
 // 适配器只按收到的源分派协议，不做回退，也不由 socket 推导。
-test('下载请求按响应级来源分派：镜像走 Range、节点走 size，与节点同源检查无关', async () => {
-  const mirrorRun = adapter()
-  mirrorRun.instance.open(candidate(), { ...identity, download: downloadSource() }, LIMITS).download(LIMITS)
-  assert.equal(mirrorRun.requester.calls.length, 1)
-  assert.equal(mirrorRun.requester.calls[0]!.options.url, MIRROR)
-  expectRange(mirrorRun.requester.calls[0]!.options.header, 0)
+test('下载请求按响应级来源分派：直链走 Range、节点走 size，与节点同源检查无关', async () => {
+  const directRun = adapter()
+  directRun.instance.open(candidate(), { ...identity, download: downloadSource() }, LIMITS).download(LIMITS)
+  assert.equal(directRun.requester.calls.length, 1)
+  assert.equal(directRun.requester.calls[0]!.options.url, DIRECT)
+  expectRange(directRun.requester.calls[0]!.options.header, 0)
 
-  // `apple` 与 `tuna` 同一协议族：走 Range 分段、只接受 206，不带节点的 `?size=`。
-  const appleRun = adapter()
-  const apple = downloadSource({ url: APPLE_DOWNLOAD, hostname: 'updates.cdn-apple.com', source: 'apple' })
-  appleRun.instance.open(candidate(), { ...identity, download: apple }, LIMITS).download(LIMITS)
-  assert.equal(appleRun.requester.calls.length, 1)
-  assert.equal(appleRun.requester.calls[0]!.options.url, APPLE_DOWNLOAD)
-  assert.equal(appleRun.requester.calls[0]!.options.url.includes('size='), false)
-  expectRange(appleRun.requester.calls[0]!.options.header, 0)
+  // 直链换一台主机仍是同一协议：走 Range 分段、只接受 206，不带节点的 `?size=`。
+  const otherRun = adapter()
+  const other = downloadSource({ url: OTHER_DIRECT_DOWNLOAD, hostname: 'files.example.invalid' })
+  otherRun.instance.open(candidate(), { ...identity, download: other }, LIMITS).download(LIMITS)
+  assert.equal(otherRun.requester.calls.length, 1)
+  assert.equal(otherRun.requester.calls[0]!.options.url, OTHER_DIRECT_DOWNLOAD)
+  assert.equal(otherRun.requester.calls[0]!.options.url.includes('size='), false)
+  expectRange(otherRun.requester.calls[0]!.options.header, 0)
 
   const nodeRun = adapter()
   nodeRun.instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, LIMITS).download(LIMITS)
