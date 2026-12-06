@@ -6,6 +6,7 @@ import type { TrustedReporting } from '../../src/platform/speed-test/reporting.t
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
+import { STABILIZE_MAX_BYTES } from '../../src/features/speed-test/candidate-round-contract.ts'
 import { composeV1SpeedTest } from '../../src/platform/speed-test/home-v1.ts'
 import { REPORTING_READING_LIMITS } from '../../src/platform/speed-test/reporting.ts'
 
@@ -193,14 +194,30 @@ function rig(report: Report) {
     },
     open(candidate, identity) {
       assert.equal(candidate.id, NODE_ID)
-      const phase = (direction: string) => {
+      // 稳定期预热与正式测量走同一个 `open` 入口，靠 `limits` 的字节额度区分：预热拿到的
+      // 额度是 STABILIZE_MAX_BYTES，正式窗口是完整方向预算，两者量级差得远。
+      const warmup = (limits: { maxBytes: number }) => limits.maxBytes <= STABILIZE_MAX_BYTES
+      const phase = (direction: 'download' | 'upload') => (limits: { maxBytes: number }) => {
         const task = pending<unknown>()
-        calls.push({ phase: direction, identity, task })
+        const isWarmup = warmup(limits)
+        calls.push({ phase: isWarmup ? `${direction}-warmup` : direction, identity, task })
+        if (isWarmup) {
+          // 预热只消耗流量、不产出读数；立刻回报，避免卡住后续正式阶段。
+          queueMicrotask(() => task.done({
+            ...identity,
+            direction,
+            validEnd: true,
+            ...(direction === 'download'
+              ? { effectiveBytes: 2 }
+              : { serverReceivedBytes: 2, ackRound: identity.measurementRound }),
+            elapsedMs: 1,
+          }))
+        }
         return task
       }
       return {
-        download: () => phase('download'),
-        upload: () => phase('upload'),
+        download: phase('download'),
+        upload: phase('upload'),
         close() {},
       }
     },

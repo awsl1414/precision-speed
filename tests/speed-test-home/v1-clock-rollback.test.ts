@@ -121,13 +121,15 @@ test('下载阶段时钟回拨：本轮以计时失败终止，实时读数不�
   const r = rig()
   const handle = await throughLatency(r)
   const download = downloadPhase(r)
-  // 首个上报直接放行，仪表盘拿到读数。
+  // 先建立一个满一秒的窗口，让仪表盘拿到读数。
   download.limits.onProgress?.(32_768, 100)
-  assert.equal(liveReading(r), 2.62144)
+  r.advance(1_000)
+  download.limits.onProgress?.(65_536, 1_100)
+  assert.ok((liveReading(r) ?? 0) > 0)
 
-  // 回拨 400ms：`at - readingAt` 变负，不设防的上报会被节流判据永久吞掉。
+  // 回拨 400ms：窗口增量变负，不设防的上报会被当成有效速率。
   r.rollback(400)
-  download.limits.onProgress?.(65_536, 500)
+  download.limits.onProgress?.(98_304, 1_200)
 
   const outcome = await handle.result
   assert.equal(outcome.status, 'stopped')

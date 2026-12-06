@@ -118,13 +118,15 @@ test('control 取消后到达的回显不能产出读数', async () => {
   assert.ok((await outcome(operation)) instanceof Error)
 })
 
-const DIRECT_SEGMENT = 32 * 1024 * 1024
+// 直链首段是探测段：固定小值，既测出宿主是否会流式回调，也让段长从实测速率起步。
+// 段长此后按实测速率放大（见下面的自适应用例），所以断言只钉「不超过剩余预算」与「从 offset 接续」。
+const PROBE_SEGMENT = 1024 * 1024
 
-function expectRange(header: Readonly<Record<string, string>>, start: number): void {
-  assert.equal(header.range, `bytes=${start}-${start + DIRECT_SEGMENT - 1}`)
+function expectRange(header: Readonly<Record<string, string>>, start: number, end: number): void {
+  assert.equal(header.range, `bytes=${start}-${end}`)
 }
 
-test('download 直链走 Range 分段、只接受 206，段间累计字节到达预算即停', async () => {
+test('download 直链首段用探测段长，只接受 206，段间累计字节到达预算即停', async () => {
   const { clock, requester, instance } = adapter()
   const limits = { deadlineMs: 5000, maxBytes: 3 * 1024 * 1024 }
   const operation = instance.open(candidate(), identity, limits).download(limits)
@@ -134,7 +136,7 @@ test('download 直链走 Range 分段、只接受 206，段间累计字节到达
   assert.equal(first.options.method, 'GET')
   assert.equal(first.options.url, DIRECT)
   assert.equal(first.options.url.includes('size='), false)
-  expectRange(first.options.header, 0)
+  expectRange(first.options.header, 0, PROBE_SEGMENT - 1)
   assert.equal(first.options.redirect, 'manual')
   assert.equal(first.options.enableCache, false)
   assert.equal(first.options.enableChunked, true)
@@ -147,7 +149,8 @@ test('download 直链走 Range 分段、只接受 206，段间累计字节到达
   clock.advance(100)
   first.options.success({ statusCode: 206, data: zeros(2 * 1024 * 1024), header: {} })
   assert.equal(requester.calls.length, 2)
-  expectRange(requester.calls[1]!.options.header, 2 * 1024 * 1024)
+  // 下一段从上一段末尾接续，且不超过该方向剩余预算（3 MiB − 2 MiB）。
+  expectRange(requester.calls[1]!.options.header, 2 * 1024 * 1024, 3 * 1024 * 1024 - 1)
 
   clock.advance(100)
   requester.chunk(1, zeros(1024 * 1024))
@@ -188,6 +191,64 @@ test('download 直链在段内到达预算就结算并中止，不等 success �
     elapsedMs: 50,
   })
   assert.equal(requester.calls[0]!.aborted, 1)
+})
+
+test('download 直链收到流式分块后段长取上限：窗口末尾不再碎成小段反复重连', async () => {
+  const { clock, requester, instance } = adapter()
+  // 10 秒窗口、预算远大于窗口内能读到的量，让窗口成为唯一约束。
+  const limits = { deadlineMs: 10_000, maxBytes: 1_000_000_000 }
+  const operation = instance.open(candidate(), identity, limits).download(limits)
+
+  // 首段固定 1 MiB 探测段：段长不能一上来就按未知速率猜。
+  expectRange(requester.calls[0]!.options.header, 0, PROBE_SEGMENT - 1)
+
+  clock.advance(500)
+  requester.chunk(0, zeros(1024 * 1024))
+  requester.calls[0]!.options.success({ statusCode: 206, data: zeros(1024 * 1024), header: {} })
+
+  // 首段收到过分块 = 宿主会流式交付 = 到点能用已收字节结算在途段，
+  // 因此下一段直接取上限，而不是按「剩余时间 × 速率」估成越来越小的段。
+  assert.equal(requester.calls.length, 2)
+  const match = /^bytes=(\d+)-(\d+)$/.exec(requester.calls[1]!.options.header.range!)
+  assert.ok(match)
+  const start = Number(match[1])
+  const length = Number(match[2]) - start + 1
+  assert.equal(start, 1024 * 1024, '下一段必须从上一段末尾接续')
+  assert.equal(length, 64 * 1024 * 1024)
+
+  // 到点结算：在途段已收到的字节也计入，不因为段还没跑完就丢弃。
+  clock.advance(4_000)
+  requester.chunk(1, zeros(1024 * 1024))
+  clock.advance(5_500)
+  const fact = await outcome(operation) as { effectiveBytes: number, direction: string }
+  assert.equal(fact.direction, 'download')
+  // 已完成的首段 1 MiB 加在途段的 1 MiB。
+  assert.equal(fact.effectiveBytes, 2 * 1024 * 1024)
+})
+
+test('download 直链不回调分块时段长按剩余窗口留余量，避免末尾整段作废', async () => {
+  const { clock, requester, instance } = adapter()
+  const limits = { deadlineMs: 10_000, maxBytes: 1_000_000_000 }
+  const operation = instance.open(candidate(), identity, limits).download(limits)
+
+  // 首段没有任何分块回调，字节只随 `success` 一起到达。
+  clock.advance(1_000)
+  requester.calls[0]!.options.success({ statusCode: 206, data: zeros(1024 * 1024), header: {} })
+
+  // 1 MiB / 1s = 1 MiB/s，剩余 9 秒，只按 1/3 估 ≈ 3 MiB：必须给整段留出完成余量。
+  assert.equal(requester.calls.length, 2)
+  const match = /^bytes=(\d+)-(\d+)$/.exec(requester.calls[1]!.options.header.range!)
+  assert.ok(match)
+  const start = Number(match[1])
+  const length = Number(match[2]) - start + 1
+  assert.equal(start, 1024 * 1024)
+  assert.ok(length < 64 * 1024 * 1024, `不回调分块时不应直接取上限，实际 ${length}`)
+  assert.ok(length >= 1024 * 1024, `段长不应低于下限，实际 ${length}`)
+
+  // 到点结算首段字节；必须消费结果，避免留下未处理的拒绝。
+  clock.advance(9_000)
+  const fact = await outcome(operation) as { effectiveBytes: number }
+  assert.equal(fact.effectiveBytes, 1024 * 1024)
 })
 
 test('download 直链到点用已完成段加在途段结算', async () => {
@@ -444,7 +505,8 @@ test('下载请求按响应级来源分派：直链走 Range、节点走 size，
   directRun.instance.open(candidate(), { ...identity, download: downloadSource() }, LIMITS).download(LIMITS)
   assert.equal(directRun.requester.calls.length, 1)
   assert.equal(directRun.requester.calls[0]!.options.url, DIRECT)
-  expectRange(directRun.requester.calls[0]!.options.header, 0)
+  // 段长由预算封顶：探测段 1 MiB 大于 LIMITS 的 4096 字节预算，就取预算本身。
+  expectRange(directRun.requester.calls[0]!.options.header, 0, LIMITS.maxBytes - 1)
 
   // 直链换一台主机仍是同一协议：走 Range 分段、只接受 206，不带节点的 `?size=`。
   const otherRun = adapter()
@@ -453,7 +515,7 @@ test('下载请求按响应级来源分派：直链走 Range、节点走 size，
   assert.equal(otherRun.requester.calls.length, 1)
   assert.equal(otherRun.requester.calls[0]!.options.url, OTHER_DIRECT_DOWNLOAD)
   assert.equal(otherRun.requester.calls[0]!.options.url.includes('size='), false)
-  expectRange(otherRun.requester.calls[0]!.options.header, 0)
+  expectRange(otherRun.requester.calls[0]!.options.header, 0, LIMITS.maxBytes - 1)
 
   const nodeRun = adapter()
   nodeRun.instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, LIMITS).download(LIMITS)

@@ -20,13 +20,27 @@ export const SPEEDTEST_CN_V3_METHOD_ID = SPEEDTEST_CN_V3_ADAPTER_ID
 const SOCKET_PATH = '/ws'
 const UPLOAD_PATH = '/upload'
 // 下行两种来源协议不同，请求形状不共用：
-// - 直链（`direct`）认 `Range` 不认 `size`，按固定段长逐段 `206` 读取，段间累计字节；
+// - 直链（`direct`）认 `Range` 不认 `size`，按 Range 读取、每段只接受 `206`，段间累计字节；
 // - 节点 `/download` 认 `size` 不认 `Range`，用一次请求按剩余预算精确下发。
 // 两种来源都是单连接：实测单连接已达 335–354 Mbps、打满线路，四连接聚合速率不变，
 // 只会把流量放大四倍。
-// 段长取 32 MiB：实测 335 Mbps 下单段约 0.8 秒完成，10 秒窗口能完成十余段，既及时累计读数，
-// 又不会因段太多放大请求开销。
-const DOWNLOAD_SEGMENT_BYTES = 32 * 1024 * 1024
+//
+// 直链的段长不能写死。固定 32 MiB 时，350 Mbps 的线路上每 0.8 秒就换一次连接，
+// 10 秒窗口内要重连十余次，宿主也要反复交付十几个 32 MiB 正文；真机上表现为读数逐段走低、
+// 跑不到线路能力（实测 144 Mbps，同一线路单连接可达 340 Mbps）。
+//
+// 改为按实测速率自适应，且分两种宿主处理（由首段是否收到分块判断）：
+// - 宿主在传输中回调 `onChunkReceived`：到点能用已收字节结算，在途段不必跑完，
+//   段长直接取上限，一个 10 秒窗口通常只发两段。
+// - 宿主只在 `success` 交付正文：到点时未完成的段会被整段丢弃，段长必须给完成留余量，
+//   只按剩余窗口的一部分估，宁可多换几次连接也不能让最后一段白跑。
+const DOWNLOAD_PROBE_SEGMENT_BYTES = 1024 * 1024
+const DOWNLOAD_MIN_SEGMENT_BYTES = 1024 * 1024
+// 上限取 64 MiB：段长再大，宿主要为一整段准备连续正文，低内存设备上崩溃风险高于省下的重连次数。
+// 它同时是内存上界——不回调分块的宿主只会在 `success` 时交付整段正文。
+const DOWNLOAD_MAX_SEGMENT_BYTES = 64 * 1024 * 1024
+// 只在 `success` 交付时段长只占剩余窗口的这份：留出完成余量，否则到点整段作废。
+const DOWNLOAD_BUFFERED_SEGMENT_SHARE = 1 / 3
 // 节点 `/download` 的最小下发粒度（实测 10 MiB）。剩余预算低于它时节点只回八字节存活标记，
 // 这一轮下行因此没有读数——默认预算（10 GB）远高于该粒度，只有测试或极小预算会触及。
 const DOWNLOAD_MARKER = 'download'
@@ -354,6 +368,14 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     let offset = 0
     let firstAt: number | undefined
     let lastCompletedAt: number | undefined
+    // 下一段的长度。首段取探测值；此后每完成一段就按该段实测速率与剩余窗口重估一次。
+    let nextSegmentBytes = DOWNLOAD_PROBE_SEGMENT_BYTES
+    // 当前段发出时刻与请求时的段长，只用于在段完成时算出这一段的实测速率。
+    let segmentSentAt = startedAt
+    let segmentSize = DOWNLOAD_PROBE_SEGMENT_BYTES
+    // 首段是否收到过流式分块。它决定到点结算能否依赖已收字节：
+    // 不回调分块的宿主只在 `success` 交付正文，段必须整段完成才拿得到。
+    let streamed = false
     // 节点是单次请求：分块即样本，直到到点或用完预算。
     let nodeBytes = 0
     let nodeLastAt: number | undefined
@@ -423,7 +445,8 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       fail()
     }
 
-    // 直链：按 Range 逐段请求，每段独立校验 206，段间累计字节。
+    // 直链：按 Range 分段读取，每段独立校验 206，段间累计字节。段长自适应，
+    // 让一个 10 秒窗口只发一到三段，而不是固定段长下的十余段重连。
     const requestSegment = () => {
       if (settled) {
         return
@@ -436,13 +459,17 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       segmentBytes = 0
       segmentLastAt = undefined
       const start = offset
+      // 段长不超过该方向剩余预算：越过预算的部分到点也是丢弃，没必要请求。
+      const room = maxBytes - completedBytes
+      segmentSize = Math.max(1, Math.min(nextSegmentBytes, room))
+      segmentSentAt = now
       try {
         task = request({
           url: endpoint.url,
           method: 'GET',
           header: {
             // 直链认 Range 不认 `?size=`；以精确字节区间推进，不看 Content-Length。
-            'range': `bytes=${start}-${start + DOWNLOAD_SEGMENT_BYTES - 1}`,
+            'range': `bytes=${start}-${start + segmentSize - 1}`,
             'accept': 'application/octet-stream',
             'accept-encoding': 'identity',
             'cache-control': 'no-cache, no-store, max-age=0',
@@ -486,6 +513,22 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
               succeed(Math.min(completedBytes, maxBytes), lastCompletedAt)
               return
             }
+            // 按这一段实测速率重估下一段。
+            // 流式回调可用时段长直接取上限：到点会用已收字节结算在途段，段不必在截止前跑完，
+            // 若仍按「剩余时间 × 速率」估，窗口末尾会碎成若干小段、反复重连，读数随之下滑。
+            // 只在宿主不回调分块时（字节仅随 `success` 到达）才必须给完成留余量。
+            let share: number | undefined
+            if (!streamed) {
+              const spentMs = Math.max(1, at - segmentSentAt)
+              const remainingMs = Math.max(1, deadlineMs - at)
+              share = delivered / spentMs * remainingMs * DOWNLOAD_BUFFERED_SEGMENT_SHARE
+            }
+            nextSegmentBytes = share === undefined
+              ? DOWNLOAD_MAX_SEGMENT_BYTES
+              : Math.round(Math.max(
+                  DOWNLOAD_MIN_SEGMENT_BYTES,
+                  Math.min(DOWNLOAD_MAX_SEGMENT_BYTES, share),
+                ))
             requestSegment()
           },
           fail: settle,
@@ -507,6 +550,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
           firstAt ??= at
           segmentLastAt = at
           segmentBytes += size
+          streamed = true
           const from = windowStart()
           if (at > from) {
             limits.onProgress?.(received(), at - from)

@@ -126,7 +126,7 @@ test('延迟阶段每次采样完成后仪表盘更新为该次采样值', async
   assert.deepEqual(readings(latency), [null, 11, 28, 34])
 })
 
-test('下载分块读数按 1 秒节流：首次立即出现，满一秒后才更新', async () => {
+test('下载读数用满 1 秒的增量窗口换算：首个读数不再从首块起算', async () => {
   const r = rig()
   const { seen } = await throughLatency(r)
   const phase = downloadPhase(r)
@@ -134,32 +134,42 @@ test('下载分块读数按 1 秒节流：首次立即出现，满一秒后才�
   assert.equal(seen.at(-1)?.reading, null)
   assert.equal(seen.at(-1)?.phase, 'download')
 
-  // 首个有效上报（累计字节 + 已用耗时）不需要等满一个间隔。
+  // 首个上报只记锚点：没有前一个点，窗口不完整，仪表盘保持待测占位。
+  // 这一点正是真机上「开局十倍虚高」的来源——旧实现拿这段瞬时值当读数。
   phase.limits.onProgress?.(32_768, 100)
-  assert.equal(liveReading(r), 2.62144)
+  assert.equal(liveReading(r), null)
 
-  // 同一秒内的后续上报必须被丢弃，读数停留在上一次发布的值。
+  // 不足一个节流间隔的上报同样不发布，锚点也不前移。
   r.advance(400)
   phase.limits.onProgress?.(65_536, 500)
-  r.advance(599)
-  phase.limits.onProgress?.(98_304, 1_099)
-  assert.equal(liveReading(r), 2.62144)
+  assert.equal(liveReading(r), null)
 
-  // 与上次发布满一秒后放行，读数用新的累计量与耗时。
-  r.advance(1)
-  phase.limits.onProgress?.(131_072, 1_100)
-  assert.equal(liveReading(r), 131_072 * 8 / 1_100_000)
+  // 满 1 秒：用这一整段窗口的增量换算，得到的才是稳定速率。
+  r.advance(600)
+  phase.limits.onProgress?.(98_304, 1_100)
+  assert.equal(liveReading(r), (98_304 - 32_768) * 8 / 1_000_000)
+
+  // 窗口不足一秒时继续按住，读数停留在上一次发布的值。
+  r.advance(500)
+  phase.limits.onProgress?.(131_072, 1_600)
+  assert.equal(liveReading(r), (98_304 - 32_768) * 8 / 1_000_000)
+
+  // 再满一秒后放行，窗口从上一个发布点起算。
+  r.advance(500)
+  phase.limits.onProgress?.(163_840, 2_100)
+  assert.equal(liveReading(r), (163_840 - 98_304) * 8 / 1_000_000)
 
   const published = seen.filter(state => state.phase === 'download' && state.reading !== null)
   assert.equal(published.length, 2)
 })
 
-test('高带宽下连续 20 次分块上报只发布两次读数', async () => {
+test('高带宽下连续分块上报按窗口节流，不会逐块刷新', async () => {
   const r = rig()
   const { seen } = await throughLatency(r)
   const phase = downloadPhase(r)
   let bytes = 0
-  for (let index = 0; index < 20; index++) {
+  // 3 秒、每 100 ms 一块：首个上报只记锚点，之后每满 1 秒发布一次，共两次。
+  for (let index = 0; index < 30; index++) {
     r.advance(100)
     bytes += 65_536
     phase.limits.onProgress?.(bytes, (index + 1) * 100)
@@ -171,8 +181,12 @@ test('进入上传阶段清空上一方向读数，实时上报不污染最终�
   const r = rig()
   const { handle, seen } = await throughLatency(r)
   const download = downloadPhase(r)
+  // 两个相距 1 秒的点才构成一个可发布的窗口。
   download.limits.onProgress?.(32_768, 100)
-  r.advance(1_024)
+  r.advance(1_000)
+  download.limits.onProgress?.(98_304, 1_100)
+  assert.equal(liveReading(r), (98_304 - 32_768) * 8 / 1_000_000)
+  r.advance(24)
   download.done({
     ...r.probes[0]!.identity,
     direction: 'download',
@@ -189,9 +203,9 @@ test('进入上传阶段清空上一方向读数，实时上报不污染最终�
   assert.equal(entering.reading, null)
   assert.equal(entering.completed.downloadMbps, 0.512)
 
-  // 远超实际能力的实时上报也不能进入最终成绩。
+  // 远超实际能力的实时上报也不能进入最终成绩：它至多成为窗口锚点，不直接当读数。
   upload.limits.onProgress?.(1_000_000_000, 1)
-  assert.equal(liveReading(r), 1_000_000_000 * 8 / 1_000)
+  assert.equal(liveReading(r), null)
 
   r.advance(512)
   upload.done({

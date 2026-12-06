@@ -109,6 +109,23 @@ export const LATENCY_SAMPLE_COUNT = 3
 // 下载到点结算也可能晚于名义截止；没有余量时这些抖动会直接吃掉上传的窗口。
 export const ROUND_MARGIN_MS = 6_000
 
+// 连接稳定期：第一次吞吐请求前的预热窗口。移动网络的接入层在建连后仍有带宽爬坡
+// （TCP 慢启动、无线调制切换、运营商限速策略收敛），直接把首批字节计入读数会得到明显偏高的
+// 开局速率。这里先跑一段只计流量、不计读数的传输，等链路吞吐稳定后再进入正式窗口。
+//
+// 它必须独立于两个方向的窗口：正式读数仍各测满 Hub 下发的 `downloadMaxMs` / `uploadMaxMs`，
+// 稳定期只扩大整轮墙钟上限（见 `roundBudgetMs`），不从任一方向的窗口里扣。
+// 稳定期流量计入该方向预算，因此预热按方向剩余预算封顶，预算很小时宁可不预热也不超发。
+export const STABILIZE_MAX_MS = 1_500
+// 预热只为「高带宽链路的爬坡」服务：方向预算够大时才预热，否则跳过。
+// 判据是字节而不是比例——产线预算以 GiB 计，比例扣减对它们没有意义；而测试或极小预算下
+// 预热会直接吃掉本该用于测量的额度，把可用窗口压到测不出读数。
+export const STABILIZE_MIN_BUDGET_BYTES = 1024 * 1024
+// 预热占用的字节上限：够让链路爬到稳定吞吐，又不会明显抬高该方向的流量。
+export const STABILIZE_MAX_BYTES = 512 * 1024
+// 预热时间窗短于这个值就不预热：太短的窗口等不到爬坡结束，只是白花流量。
+export const STABILIZE_MIN_SLICE_MS = 400
+
 export const PRE_MEASUREMENT_BUDGET_MS = CONNECTION_LIMIT_MS + CANDIDATE_REQUEST_LIMIT_MS
   + SELECTION_WINDOW_MS + LATENCY_SAMPLE_COUNT * PING_LIMIT_MS
 
@@ -117,11 +134,13 @@ export const PRE_MEASUREMENT_BUDGET_MS = CONNECTION_LIMIT_MS + CANDIDATE_REQUEST
 export const PRE_MEASUREMENT_LIMIT_MS = PRE_MEASUREMENT_BUDGET_MS + ROUND_MARGIN_MS
 
 /**
- * 一轮的墙钟上限：前序阶段上限之和 + 两个方向的 Hub 名义窗口 + 调度余量。
- * 双向窗口各自独立计入，所以前序阶段即使把自身预算全部用完，也不会挤掉任一个方向的窗口。
+ * 一轮的墙钟上限：前序阶段上限之和 + 两个方向的稳定期 + 两个方向的 Hub 名义窗口 + 调度余量。
+ * 双向窗口与稳定期各自独立计入，所以前序阶段即使把自身预算全部用完，也不会挤掉任一个
+ * 方向的测量窗口。
  */
 export function roundBudgetMs(budget: Pick<CandidateBudget, 'downloadMaxMs' | 'uploadMaxMs'>): number {
-  return PRE_MEASUREMENT_BUDGET_MS + budget.downloadMaxMs + budget.uploadMaxMs + ROUND_MARGIN_MS
+  return PRE_MEASUREMENT_BUDGET_MS + 2 * STABILIZE_MAX_MS
+    + budget.downloadMaxMs + budget.uploadMaxMs + ROUND_MARGIN_MS
 }
 
 // 选站同时探测几条候选。探测是单批并发而不是串行轮次，首屏等待由窗口

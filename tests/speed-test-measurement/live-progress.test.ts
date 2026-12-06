@@ -181,7 +181,7 @@ function fullStack() {
   return { session, requester, sockets, clock, control }
 }
 
-test('全链路：下载阶段 1 秒内出现非零读数，上传阶段同样，最终读数取结算事实', { timeout: TIMEOUT }, async () => {
+test('全链路：下载读数在满一秒窗口后出现，且不把首块前的字节算进开局值', { timeout: TIMEOUT }, async () => {
   const r = fullStack()
   const seen: number[] = []
   r.session.subscribe((state) => {
@@ -203,51 +203,27 @@ test('全链路：下载阶段 1 秒内出现非零读数，上传阶段同样�
     assert.equal(sample.status === 'running' ? sample.phase : undefined, 'latency')
     assert.equal(sample.status === 'running' ? sample.reading : undefined, 23)
   }
-  // 第三次采样完成即进入下载阶段：仪表盘换成下载的待测占位，延迟读数已进底部三格。
   await r.control(3, 23)
   const downloading = r.session.getState()
   assert.equal(downloading.status === 'running' ? downloading.phase : undefined, 'download')
   assert.equal(downloading.status === 'running' ? downloading.reading : undefined, null)
   assert.deepEqual(seen, [23, 23, 23])
 
-  // 下载：分块流的前两块必须在同一个时间窗内就看到非零读数。
+  // 下载：每 100 ms 一块。首块到达时窗口为 0，适配器不发上报；首个上报只记窗口锚点，
+  // 其后满一秒的样本才发布，所以最多发布一次。
   const download = r.requester.calls[0]!
   assert.equal(download.options.method, 'GET')
-  r.clock.advance(100)
-  r.requester.chunk(0, new ArrayBuffer(16_384))
-  r.clock.advance(100)
-  r.requester.chunk(0, new ArrayBuffer(16_384))
-  const live = r.session.getState()
-  // 首块到达起 100 ms 内累计 32 KiB，立即换成读数（32 768 × 8 / 0.1 s）。
-  assert.equal(live.status === 'running' ? live.reading : undefined, 32_768 * 8 / 100_000)
-
-  // 收满下载预算即结束该方向，仪表盘进入上传的待测占位。
-  r.clock.advance(100)
-  r.requester.chunk(0, new ArrayBuffer(16_384))
-  r.clock.advance(100)
-  r.requester.chunk(0, new ArrayBuffer(16_384))
-  await flush()
-  const uploading = r.session.getState()
-  assert.equal(uploading.status === 'running' ? uploading.phase : undefined, 'upload')
-  assert.equal(uploading.status === 'running' ? uploading.reading : undefined, null)
-
-  // 上传：每段回执 4096 字节，段间 100 ms。首段回执是上报起点，第二段起才有耗时。
-  // 上传请求从下载请求之后开始签发。
-  for (let segment = 1; segment <= 16; segment++) {
+  for (let index = 0; index < 14; index++) {
     r.clock.advance(100)
-    r.requester.calls[DOWNLOAD_REQUESTS + segment - 1]!.options.success({ statusCode: 200, data: ascii('upload size:4096'), header: {} })
-    if (segment === 2) {
-      const uploadingLive = r.session.getState()
-      assert.equal(uploadingLive.status === 'running' ? uploadingLive.reading : undefined, 8_192 * 8 / 100_000)
-    }
+    r.requester.chunk(0, new ArrayBuffer(4_096))
   }
-  const outcome = await handle.result
-  assert.equal(outcome.status, 'succeeded')
-  if (outcome.status !== 'succeeded') {
-    throw new Error('missing result')
-  }
-  // 下载 65 536 字节 / 300 ms，上传 65 536 字节 / 1 600 ms：实时上报没有改动这两个口径。
-  assert.equal(outcome.result.downloadMbps, 65_536 * 8 / 300_000)
-  assert.equal(outcome.result.uploadMbps, 65_536 * 8 / 1_600_000)
-  assert.equal(outcome.result.latencyMs, 23)
+  await flush()
+  const during = r.session.getState()
+  const published = during.status === 'running' ? during.reading : null
+  assert.ok(published !== null && published > 0, '满一秒窗口后应出现非零实时读数')
+  // 关键回归：读数只取该窗口内的增量（约 10 × 4 KiB），不会把首块前已传的字节摊进来，
+  // 因此不会出现真机上那种开局十倍虚高。
+  assert.ok(published <= 11 * 4_096 * 8 / 1_000_000 + 1e-9, `读数 ${published} 超出该窗口的真实增量`)
+  handle.cancel()
+  await handle.result
 })

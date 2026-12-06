@@ -1,5 +1,6 @@
 import type { CandidateBatch, RoundBinding, RoundCandidate, RoundClock, RoundIdentity, RoundOperation } from './candidate-round-contract.ts'
 import type { SpeedTestProgressReporter } from './contracts.ts'
+import { STABILIZE_MAX_BYTES, STABILIZE_MAX_MS, STABILIZE_MIN_BUDGET_BYTES, STABILIZE_MIN_SLICE_MS } from './candidate-round-contract.ts'
 import { runTimedOperation } from './round-timed-operation.ts'
 
 export interface PhaseLimits {
@@ -116,7 +117,10 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
     const { budget } = candidate
     const totalBytes = budget.totalMaxBytes
 
-    const phase = async (direction: 'download' | 'upload', maxMs: number, maxBytes: number) => {
+    // `maxBytes` 是这一阶段可用的字节额度；`directionBudget` 是该方向本轮的总预算。
+    // 两者在预热之后不再相等：`limited` 表示「方向总预算耗尽」，必须按后者判定，
+    // 否则预热过的方向会把自己的剩余额度当成上限，把「预算受限」误报成「刚好用完」。
+    const phase = async (direction: 'download' | 'upload', maxMs: number, maxBytes: number, directionBudget: number) => {
       const startedMs = clock.now()
       const deadlineMs = Math.min(batch.deadlineMs, startedMs + maxMs)
       const limits = Object.freeze({
@@ -147,11 +151,62 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
         // 适配器在截止前就拒绝 = 真的失败；到点仍一个字节都没拿到 = 无响应（timeout）。
         return outcome.kind === 'failed' && clock.now() >= deadlineMs ? { kind: 'timeout' } as const : outcome
       }
-      const reading = readDirection(outcome.value, direction, identity, maxBytes, clock.now() - startedMs)
+      const reading = readDirection(outcome.value, direction, identity, directionBudget, clock.now() - startedMs)
       return reading ? { kind: 'valid' as const, reading } : { kind: 'failed' as const }
     }
 
-    const download = await phase('download', budget.downloadMaxMs, Math.min(totalBytes, budget.downloadMaxBytes))
+    // 稳定期预热：跑一段只计入流量、不产出读数的传输，让接入层带宽爬坡先结束。
+    // 返回预热实际消耗的字节，由调用方从该方向预算里扣除；失败或超时一律按 0 计，
+    // 不让预热自身的问题连带正式窗口判失败。预算撑不起预热时直接跳过。
+    const stabilize = async (direction: 'download' | 'upload', availableBytes: number): Promise<number> => {
+      if (availableBytes < STABILIZE_MIN_BUDGET_BYTES) {
+        return 0
+      }
+      const startedMs = clock.now()
+      const deadlineMs = Math.min(batch.deadlineMs, startedMs + STABILIZE_MAX_MS)
+      const sliceBytes = Math.min(availableBytes, STABILIZE_MAX_BYTES)
+      if (deadlineMs - startedMs < STABILIZE_MIN_SLICE_MS || !isCurrent()) {
+        return 0
+      }
+      const limits = Object.freeze({ deadlineMs, maxBytes: sliceBytes })
+      let spent = 0
+      // 预热用一次性的连接，不写回共享的 `connection`：连接对象持有打开时的 `limits`，
+      // 复用会把预热的额度与「无实时上报」带到正式窗口，正式阶段就拿不到完整预算和读数。
+      let warmConnection: MeasurementConnection | undefined
+      const operation = runTimedOperation(clock, deadlineMs + HOST_SETTLE_GRACE_MS, () => {
+        if (!isCurrent()) {
+          throw new Error('inactive round')
+        }
+        warmConnection ??= adapter.open(candidate, identity, limits)
+        if (!isCurrent() || clock.now() >= deadlineMs) {
+          throw new Error('deadline')
+        }
+        return warmConnection[direction](limits)
+      })
+      stopPhase = operation.cancel
+      const outcome = await operation.result
+      stopPhase = undefined
+      warmConnection?.close()
+      if (outcome.kind === 'received') {
+        const fact = outcome.value
+        const bytes = record(fact)
+          ? direction === 'download' ? fact.effectiveBytes : fact.serverReceivedBytes
+          : undefined
+        if (typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes > 0) {
+          spent = Math.min(bytes, availableBytes)
+        }
+      }
+      return isCurrent() ? spent : 0
+    }
+
+    // 每个方向先在独立时间窗里预热，再用完整的 `downloadMaxMs` / `uploadMaxMs` 正式测量。
+    // 预热只从该方向的字节预算里扣，时间窗一分不占：两个方向仍然各测满 Hub 下发的窗口。
+    const downloadBudget = Math.min(totalBytes, budget.downloadMaxBytes)
+    const downloadWarm = await stabilize('download', downloadBudget)
+    if (!isCurrent()) {
+      return { kind: 'cancelled' }
+    }
+    const download = await phase('download', budget.downloadMaxMs, downloadBudget - downloadWarm, downloadBudget)
     if (!isCurrent()) {
       return { kind: 'cancelled' }
     }
@@ -166,7 +221,11 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
     if (uploadMax <= 0 || clock.now() >= batch.deadlineMs) {
       return { kind: 'partial', download: download.reading, reason: uploadMax <= 0 ? 'budget' : 'timeout' }
     }
-    const upload = await phase('upload', budget.uploadMaxMs, uploadMax)
+    const uploadWarm = await stabilize('upload', uploadMax)
+    if (!isCurrent()) {
+      return { kind: 'cancelled' }
+    }
+    const upload = await phase('upload', budget.uploadMaxMs, uploadMax - uploadWarm, uploadMax)
     if (!isCurrent()) {
       return { kind: 'cancelled' }
     }

@@ -2,7 +2,7 @@ import type { MeasurementAdapter } from '../candidate-measurement.ts'
 import type { CandidateBatch, CandidateRead, RoundBinding, RoundCandidate, RoundIdentity, RoundOperation } from '../candidate-round-contract.ts'
 import type { SpeedTestClock, SpeedTestDependencies, SpeedTestMetrics, SpeedTestNetworkType, SpeedTestRunningState, SpeedTestStopped, SpeedTestStopReason } from '../contracts.ts'
 import { measureCandidate } from '../candidate-measurement.ts'
-import { LATENCY_SAMPLE_COUNT, PRE_MEASUREMENT_LIMIT_MS, probeCandidateLimit, roundBudgetMs, selectionDeadlineMs } from '../candidate-round-contract.ts'
+import { LATENCY_SAMPLE_COUNT, PRE_MEASUREMENT_LIMIT_MS, probeCandidateLimit, roundBudgetMs, selectionDeadlineMs, STABILIZE_MAX_MS } from '../candidate-round-contract.ts'
 import { CONNECTION_LIMIT_MS, latencyMin, PING_LIMIT_MS, SpeedTestError } from '../measurement.ts'
 import { runTimedOperation } from '../round-timed-operation.ts'
 
@@ -88,7 +88,10 @@ interface Run {
   controlKind?: RoundCandidate['control']['kind']
   // 仪表盘实时读数；只服务运行态展示，不进入 completed 与最终成绩。
   reading: number | null
-  // 上一次实时读数发布时的时钟，用于按秒节流。
+  // 上一个实时样本点（累计字节 + 时钟）。窗口速率由相邻两个样本的增量算出，
+  // 不用适配器给的耗时：宿主会在同一帧集中派发多个分块，那段耗时可能只有几毫秒，
+  // 用它换算会把开局读数放大一个数量级。两个字段只在当前方向上有效，换阶段时重置。
+  readingBytes?: number
   readingAt?: number
   // 本轮最近一次从宿主时钟读到的时间。注入时钟未必单调，所有读点都要经过 readNow。
   lastNow: number
@@ -97,6 +100,11 @@ interface Run {
 // 仪表盘实时读数的发布间隔。高带宽下 onChunk 每秒可达数十次，逐块 publish 会让状态
 // 变更以 chunk 频率打进渲染层（setData），反而拖慢测速本身。
 const READING_INTERVAL_MS = 1_000
+// 实时读数的首个窗口至少要满这么久才发布。适配器给的首块耗时只覆盖「首块到当前」，
+// 不含首块之前已经传完的数据；宿主又常在几毫秒内集中派发一批分块。两者叠加会让开局
+// 读数虚高十倍左右，一秒后才回到真实值。窗口取满一个节流间隔再发布，开局即为稳定值，
+// 代价只是仪表盘读数比阶段开始晚约一秒出现。
+const READING_MIN_WINDOW_MS = READING_INTERVAL_MS
 
 const candidateFailure: Record<Exclude<CandidateRead['kind'], 'ready'>, V1StopReason> = {
   'cancelled': 'cancelled',
@@ -211,7 +219,7 @@ export function createV1RoundSession(deps: Dependencies) {
     return at
   }
 
-  // 阶段推进前统一校验时钟：回拨后 `at - readingAt` 的节流判据恒为真、
+  // 阶段推进前统一校验时钟：回拨后窗口增量会出现负值、
   // `deadlineMs - now()` 的截止判据恒为负，读数与超时判定都会失真。
   function progress(run: Run, phase: SpeedTestRunningState['phase'], flags?: Pick<SpeedTestRunningState, 'checkingConnection' | 'waitingForCandidates'>) {
     if (active !== run) {
@@ -225,11 +233,14 @@ export function createV1RoundSession(deps: Dependencies) {
   function enter(run: Run, phase: Exclude<SpeedTestRunningState['phase'], 'connecting'>) {
     run.phase = phase
     run.reading = null
+    run.readingBytes = undefined
     run.readingAt = undefined
     progress(run, phase)
   }
 
-  // 实时读数按 READING_INTERVAL_MS 节流；首个有效上报直接放行，避免等满一个间隔才出现读数。
+  // 实时读数用相邻样本的增量窗口换算，并至少累积一个 READING_INTERVAL_MS 才发布。
+  // 首个样本只记锚点不发布：它没有前一个点，且适配器给的耗时只覆盖「首块到当前」，
+  // 窗口不完整；从这里起算，之后每次发布都是「本窗口收到的字节 / 本窗口实际耗时」。
   function report(run: Run, direction: Direction, bytes: number, elapsedMs: number) {
     // 方向对不上说明上报来自已结束的方向，不能写进当前阶段的读数。
     if (active !== run || run.phase !== direction) {
@@ -243,13 +254,27 @@ export function createV1RoundSession(deps: Dependencies) {
     catch {
       return
     }
-    if (run.readingAt !== undefined && at - run.readingAt < READING_INTERVAL_MS) {
+    // 适配器给的耗时只用于判断样本是否有效（首块前后为 0 或负值不采信），不参与速率换算。
+    if (!Number.isFinite(elapsedMs) || elapsedMs <= 0 || !Number.isFinite(bytes) || bytes <= 0) {
       return
     }
-    const rate = bytes * 8 / (elapsedMs * 1000)
+    const anchorBytes = run.readingBytes
+    const anchorAt = run.readingAt
+    if (anchorBytes === undefined || anchorAt === undefined) {
+      run.readingBytes = bytes
+      run.readingAt = at
+      return
+    }
+    const windowMs = at - anchorAt
+    if (windowMs < READING_MIN_WINDOW_MS) {
+      return
+    }
+    const rate = (bytes - anchorBytes) * 8 / (windowMs * 1000)
+    // 窗口内没有新增字节（例如只在途中重传）或计时异常时不发布，保留上一个有效读数。
     if (!Number.isFinite(rate) || rate <= 0) {
       return
     }
+    run.readingBytes = bytes
     run.readingAt = at
     run.reading = rate
     publishRunning(run, direction)
@@ -280,11 +305,12 @@ export function createV1RoundSession(deps: Dependencies) {
   async function measure(run: Run, batch: CandidateBatch, networkType: SpeedTestNetworkType) {
     const weak = networkType === '2g' || networkType === '3g' || networkType === 'unknown'
     const selectionStarted = readNow(run)
-    // 前序阶段把本该留给两个方向的预算吃掉了（典型是真机主线程卡顿把兜底定时器拖后）：
-    // 剩余时间装不下两个方向各跑满名义窗口，就在发任何吞吐请求之前判超时。不让某个方向拿到
-    // 被截短的窗口再当作有效读数上报：那样得到的读数名义上合规、实际没测满。
+    // 前序阶段把本该留给吞吐阶段的预算吃掉了（典型是真机主线程卡顿把兜底定时器拖后）：
+    // 剩余时间装不下两个方向的稳定期加名义窗口，就在发任何吞吐请求之前判超时。不让某个方向
+    // 拿到被截短的窗口再当作有效读数上报：那样得到的读数名义上合规、实际没测满。
+    // 稳定期必须计入：`roundBudgetMs` 已把它算进整轮上限，这里少算会让前序阶段满额时误判。
     const directionBudget = batchBudget(batch.candidates)
-    if (run.deadline - selectionStarted < directionBudget.downloadMaxMs + directionBudget.uploadMaxMs) {
+    if (run.deadline - selectionStarted < 2 * STABILIZE_MAX_MS + directionBudget.downloadMaxMs + directionBudget.uploadMaxMs) {
       stop(run, 'timeout')
       return
     }

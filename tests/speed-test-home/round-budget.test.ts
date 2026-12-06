@@ -11,6 +11,7 @@ import {
   ROUND_MARGIN_MS,
   roundBudgetMs,
   SELECTION_WINDOW_MS,
+  STABILIZE_MAX_MS,
 } from '../../src/features/speed-test/candidate-round-contract.ts'
 import { createV1RoundSession } from '../../src/features/speed-test/home/v1-round.ts'
 import { CONNECTION_LIMIT_MS, PING_LIMIT_MS } from '../../src/features/speed-test/measurement.ts'
@@ -94,7 +95,8 @@ function station(): RoundCandidate {
 }
 
 interface PhaseCall {
-  readonly direction: 'download' | 'upload'
+  // 稳定期预热按 `download-warmup` / `upload-warmup` 单列，与正式窗口分开记录。
+  readonly direction: 'download' | 'upload' | 'download-warmup' | 'upload-warmup'
   readonly limits: { readonly deadlineMs: number, readonly maxBytes: number }
   readonly done: (fact: unknown) => void
 }
@@ -125,7 +127,36 @@ function rig() {
       return task as RoundOperation<never>
     },
     open() {
+      // 稳定期预热与正式窗口走同一个 `open` 入口，靠额度区分：预热只拿 STABILIZE_MAX_BYTES，
+      // 正式窗口拿完整方向预算。预热按方向单列，方便用例直接找正式窗口。
       const phase = (direction: 'download' | 'upload') => (limits: { readonly deadlineMs: number, readonly maxBytes: number }) => {
+        // 预热窗口不携带 `onProgress`：候选层只给正式窗口挂实时上报入口，据此区分两者。
+        const warmup = !('onProgress' in limits)
+        if (warmup) {
+          // 预热不产出读数，直接给一个已结算的事实，让正式窗口从稳定期之后起算。
+          const fact = {
+            direction,
+            validEnd: true,
+            ...(direction === 'download'
+              ? { effectiveBytes: 1 }
+              : { serverReceivedBytes: 1, ackRound: measurementRound }),
+            elapsedMs: 1,
+          }
+          let settled = false
+          phases.push({ direction: `${direction}-warmup`, limits, done: () => {} })
+          return {
+            result: {
+              then(onFulfilled: (value: never) => unknown) {
+                if (!settled) {
+                  settled = true
+                  return Promise.resolve(onFulfilled(fact as never))
+                }
+                return Promise.resolve()
+              },
+            } as unknown as Promise<never>,
+            cancel() {},
+          }
+        }
         const task = pending<never>()
         phases.push({ direction, limits, done: task.done })
         return task as RoundOperation<never>
@@ -200,7 +231,7 @@ async function exhaustPreMeasurement(r: ReturnType<typeof rig>) {
   return handle
 }
 
-test('整轮预算 = 前序阶段上限之和 + 双向名义窗口 + 余量', () => {
+test('整轮预算 = 前序阶段上限之和 + 双向稳定期 + 双向名义窗口 + 余量', () => {
   // 每一项都必须等于该阶段实际生效的上限；改阶段上限时漏改这里会让整轮截止小于各阶段之和。
   assert.equal(
     PRE_MEASUREMENT_BUDGET_MS,
@@ -209,25 +240,33 @@ test('整轮预算 = 前序阶段上限之和 + 双向名义窗口 + 余量', ()
   assert.equal(PRE_MEASUREMENT_BUDGET_MS, 11_700)
   assert.equal(PRE_MEASUREMENT_LIMIT_MS, PRE_MEASUREMENT_BUDGET_MS + ROUND_MARGIN_MS)
 
-  // Hub 默认预算下的整轮上限：11.7 + 10 + 10 + 6 = 37.7 秒。
+  // Hub 默认预算下的整轮上限：11.7 + 1.5 + 1.5 + 10 + 10 + 6 = 40.7 秒。
+  // 稳定期独立计入，它不从任一方向的测量窗口里扣。
   assert.equal(
     roundBudgetMs({ downloadMaxMs: DOWNLOAD_MAX_MS, uploadMaxMs: UPLOAD_MAX_MS }),
-    PRE_MEASUREMENT_BUDGET_MS + DOWNLOAD_MAX_MS + UPLOAD_MAX_MS + ROUND_MARGIN_MS,
+    PRE_MEASUREMENT_BUDGET_MS + 2 * STABILIZE_MAX_MS + DOWNLOAD_MAX_MS + UPLOAD_MAX_MS + ROUND_MARGIN_MS,
   )
-  assert.equal(roundBudgetMs({ downloadMaxMs: DOWNLOAD_MAX_MS, uploadMaxMs: UPLOAD_MAX_MS }), 37_700)
+  assert.equal(roundBudgetMs({ downloadMaxMs: DOWNLOAD_MAX_MS, uploadMaxMs: UPLOAD_MAX_MS }), 40_700)
 
-  // 关键不变式：前序阶段用满之后，两个方向各自仍能拿到完整的名义窗口。
+  // 关键不变式：前序阶段与两个稳定期都满额之后，两个方向各自仍能拿到完整的名义窗口。
   assert.ok(roundBudgetMs({ downloadMaxMs: DOWNLOAD_MAX_MS, uploadMaxMs: UPLOAD_MAX_MS })
-    >= PRE_MEASUREMENT_BUDGET_MS + DOWNLOAD_MAX_MS + UPLOAD_MAX_MS)
+    >= PRE_MEASUREMENT_BUDGET_MS + 2 * STABILIZE_MAX_MS + DOWNLOAD_MAX_MS + UPLOAD_MAX_MS)
 })
 
 test('前序阶段用满自身预算后，上传仍拿到完整 10 秒窗口且整轮不提前终止', async () => {
   const r = rig()
   const handle = await exhaustPreMeasurement(r)
 
+  // 前序阶段满额耗尽后先进入稳定期预热，再进正式下载窗口；两者都是单列的阶段。
+  const warmup = r.phases.find(entry => entry.direction === 'download-warmup')
+  assert.ok(warmup, '前序阶段结束后应先进入下载稳定期')
+  // 稳定期用独立的时间窗，不占用方向测量窗口。
+  assert.equal(warmup.limits.deadlineMs - r.clock.now(), STABILIZE_MAX_MS)
+  await flush()
+
   const download = r.phases.find(entry => entry.direction === 'download')
-  assert.ok(download, '前序阶段结束后应进入下载')
-  // 下载窗口不受前序阶段影响。
+  assert.ok(download, '稳定期结束后应进入正式下载窗口')
+  // 下载窗口不受前序阶段与稳定期影响。
   assert.equal(download.limits.deadlineMs - r.clock.now(), DOWNLOAD_MAX_MS)
 
   // 下载跑满它的窗口后结算：上传的窗口从这一刻起算，必须还是完整的 10 秒。

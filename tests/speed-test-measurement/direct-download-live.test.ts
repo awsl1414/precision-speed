@@ -29,7 +29,7 @@ const WHOLE_FILE_BYTES = 2_918_598_656
 const WINDOW_MS = 2_500
 const WHOLE_BUDGET_BYTES = 10_000_000_000
 const SMALL_BUDGET_BYTES = 64 * 1024 * 1024
-const SEGMENT_BYTES = 32 * 1024 * 1024
+const SEGMENT_BYTES = 64 * 1024 * 1024
 
 interface Lane {
   url: string
@@ -168,11 +168,16 @@ test('真实直链按 Range 分段读取，到点用已读字节结算并停止�
     assert.ok(!lane.url.includes('size='), `直链请求不应带 ?size=，实际 ${lane.url}`)
     assert.match(lane.range ?? '', /^bytes=\d+-\d+$/, `每段都应带 Range，实际 ${lane.range}`)
   }
-  // 2. 段间推进：从 0 开始逐段接续，每段长度不超过段长。
+  // 2. 段间推进：从 0 开始逐段接续，每段长度不超过段长上限。
+  // 段长自适应：首段是 1 MiB 探测段，此后上限 64 MiB（见 measurement-adapter 的段长说明）。
   const ranges = lanes.map(lane => lane.range!).map(range => range.slice('bytes='.length).split('-').map(Number))
   assert.equal(ranges[0]![0], 0)
   for (const [start, end] of ranges) {
-    assert.ok(end! - start! + 1 <= SEGMENT_BYTES, `单段不应超过段长：${start}-${end}`)
+    assert.ok(end! - start! + 1 <= SEGMENT_BYTES, `单段不应超过段长上限：${start}-${end}`)
+  }
+  // 段间必须首尾相接：重连不能跳过字节，否则读数会缺一段。
+  for (let index = 1; index < ranges.length; index++) {
+    assert.equal(ranges[index]![0], ranges[index - 1]![1]! + 1, '下一段必须从上一段末尾接续')
   }
   // 每段都应回 206；416 只会在文件读完后出现。
   for (const lane of lanes) {
