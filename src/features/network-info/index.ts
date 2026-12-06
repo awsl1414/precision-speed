@@ -36,10 +36,15 @@ export type LocalIpField
     | { readonly status: 'unsupported' }
     | { readonly status: 'failed' }
 
+/**
+ * 首页只订阅这份摘要。两个地址都从 `details` 同步过来（见 `publish`），而不是另发一次查询：
+ * 首页与详情页共用同一份数据，不存在只有详情页才读的路径。
+ */
 export interface NetworkSummary {
   readonly connection: NetworkField<ConnectionType>
   readonly signal: NetworkField<SignalStrength>
   readonly publicIp: NetworkField<string>
+  readonly localIp: LocalIpField
 }
 
 export interface NetworkDetails {
@@ -51,10 +56,11 @@ export interface NetworkDetails {
 
 // 公网出口地址默认展示（D-07）：条件满足时进入 pending 并立即自动发起查询，
 // 没有「等用户点按」的停留态。pending 只在一个同步回合内存在，页面按「获取中」呈现。
+// 测速状态不作为这个字段的输入：取消暂停后没有「测速中」这种中间态，也不保留分支。
 export type PublicIpField
   = | { readonly status: 'disabled' }
     | NetworkField<string>
-    | { readonly status: 'checking' | 'pending' | 'offline' | 'paused' }
+    | { readonly status: 'checking' | 'pending' | 'offline' }
 
 export type IpField = 'publicIp' | 'localIp'
 export type CopyIpResult = 'copied' | 'failed' | 'unavailable' | 'stale'
@@ -74,7 +80,7 @@ const unavailable = { status: 'unavailable' } as const
 
 export const initialNetworkDetails: NetworkDetails = {
   revision: 0,
-  summary: { connection: loading, signal: loading, publicIp: unavailable },
+  summary: { connection: loading, signal: loading, publicIp: unavailable, localIp: loading },
   publicIp: { status: 'disabled' },
   localIp: loading,
 }
@@ -85,6 +91,19 @@ function available<T>(value: T): NetworkField<T> {
 
 function fieldFrom<T>(value: T | null): NetworkField<T> {
   return value === null ? unavailable : available(value)
+}
+
+/** 摘要里的公网地址：只有取得地址与读取中两种状态，其余原因（未装配、离线）都按暂不可用呈现。 */
+function summaryPublicIp(field: PublicIpField): NetworkField<string> {
+  if (field.status === 'available') {
+    return available(field.value)
+  }
+  return field.status === 'loading' || field.status === 'checking' || field.status === 'pending' ? loading : unavailable
+}
+
+// 摘要字段有真实值才算变化，避免每次 publish 都换新对象，把所有摘要订阅者都叫醒。
+function sameAddress(a: { readonly status: string, readonly value?: string }, b: { readonly status: string, readonly value?: string }): boolean {
+  return a.status === b.status && a.value === b.value
 }
 
 /**
@@ -125,18 +144,36 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
   let publicIpSource: PublicIpSource | undefined
   let publicIpRequest: SpeedTestRequest<string | null> | undefined
   let publicIpRevision = 0
-  let speedTestActive = false
+  // 需要重新读取：首次进入，或上一次切网后还没有页面看过。
+  // 页面来回切换不置位，所以重进页面只展示已取得的地址（见规格「刷新只由切网与用户主动操作触发」）。
+  let reread = true
+  let rereadConnection: ConnectionType | undefined
+
+  function hasListeners() {
+    return summaryListeners.size + detailListeners.size > 0
+  }
+
+  // 摘要里的两个地址始终跟 details 走：调用方只写一次，不存在「详情有值、摘要恒不可用」的分叉。
+  function syncSummary(next: NetworkDetails): NetworkDetails {
+    const publicIp = summaryPublicIp(next.publicIp)
+    const { localIp } = next
+    if (sameAddress(next.summary.publicIp, publicIp) && sameAddress(next.summary.localIp, localIp)) {
+      return next
+    }
+    return { ...next, summary: { ...next.summary, publicIp, localIp } }
+  }
 
   function publish(next: NetworkDetails) {
-    const summaryChanged = details.summary !== next.summary
-    details = next
+    const merged = syncSummary(next)
+    const summaryChanged = details.summary !== merged.summary
+    details = merged
     const listeners = summaryChanged ? [...summaryListeners, ...detailListeners] : [...detailListeners]
     for (const listener of listeners) {
-      if (details !== next) {
+      if (details !== merged) {
         break
       }
       if (summaryListeners.has(listener) || detailListeners.has(listener)) {
-        listener(next)
+        listener(merged)
       }
     }
     // 所有进入 pending 的路径都从 publish 收口，查询在此统一自动发起。
@@ -149,7 +186,8 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
     return revision === fieldRevision && !(connection.status === 'available' && connection.value === 'offline')
   }
 
-  function resetPublicIp(connection: NetworkField<ConnectionType>): PublicIpField {
+  // 作废代次并释放在途查询：切网、重新读取或配置变化后，迟到的旧回执不再落到页面上。
+  function invalidatePublicIp(): void {
     ++publicIpRevision
     const pending = publicIpRequest
     publicIpRequest = undefined
@@ -159,19 +197,24 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
     catch {
       // 代次已失效，即使宿主释放失败也不接收旧回执。
     }
+  }
+
+  function resetPublicIp(connection: NetworkField<ConnectionType>): PublicIpField {
+    invalidatePublicIp()
     if (!publicIpSource) {
       return initialNetworkDetails.publicIp
     }
-    const offline = connection.status === 'available' && connection.value === 'offline'
-    const status = speedTestActive ? 'paused' : offline ? 'offline' : connection.status === 'loading' ? 'checking' : 'pending'
-    return { status }
+    if (connection.status === 'available' && connection.value === 'offline') {
+      return { status: 'offline' }
+    }
+    return { status: connection.status === 'loading' ? 'checking' : 'pending' }
   }
 
   function setOffline(fieldRevision: number) {
     const connection = available<ConnectionType>('offline')
     publish({
       revision: fieldRevision,
-      summary: { connection, signal: unavailable, publicIp: unavailable },
+      summary: { connection, signal: unavailable, publicIp: unavailable, localIp: unavailable },
       publicIp: resetPublicIp(connection),
       localIp: unavailable,
     })
@@ -206,15 +249,18 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
   async function loadLocalIp(fieldRevision: number) {
     const reading = await read(deps.readLocalIp)
     const field = localIpField(reading)
-    if (canApply(fieldRevision) && detailListeners.size) {
+    // 没有订阅者时也写入：地址是页面共用的缓存，重进页面直接展示，不再重读。
+    if (canApply(fieldRevision)) {
       publish({ ...details, localIp: field })
     }
   }
 
   function refresh(knownConnection?: ConnectionType) {
-    if (!summaryListeners.size && !detailListeners.size) {
+    if (!hasListeners()) {
       return
     }
+    reread = false
+    rereadConnection = undefined
     const fieldRevision = ++revision
     if (knownConnection === 'offline') {
       setOffline(fieldRevision)
@@ -223,46 +269,46 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
     const connection = knownConnection ? available(knownConnection) : loading
     publish({
       revision: fieldRevision,
-      summary: { connection, signal: loading, publicIp: unavailable },
+      summary: { connection, signal: loading, publicIp: unavailable, localIp: loading },
       publicIp: resetPublicIp(connection),
-      localIp: detailListeners.size ? loading : unavailable,
+      localIp: loading,
     })
     if (canApply(fieldRevision)) {
       void loadSignal(fieldRevision, knownConnection)
-    }
-    if (canApply(fieldRevision) && detailListeners.size) {
       void loadLocalIp(fieldRevision)
     }
   }
 
+  // 切网是唯一的外部触发点。页面在时立即清空并重读；页面都不在时只作废在途回执，
+  // 等下一次订阅再读，避免离开过页面就丢掉这次切换。
+  function connectionChanged(connection: ConnectionType) {
+    reread = true
+    rereadConnection = connection
+    if (hasListeners()) {
+      refresh(connection)
+      return
+    }
+    ++revision
+    invalidatePublicIp()
+  }
+
   function subscribe(listeners: Set<Listener>, listener: Listener) {
-    const subscribed = summaryListeners.size + detailListeners.size > 0
-    const needsLocalIp = listeners === detailListeners && !detailListeners.size
     const notify = (snapshot: NetworkDetails) => listener(snapshot)
     listeners.add(notify)
-    const previousRevision = revision
-    if (!subscribed) {
-      stopConnection = deps.subscribeConnection(refresh)
+    const previous = details
+    // 连接监听跨页面保留：页面来回切换不再重读地址，切网仍能被察觉并清空重读。
+    stopConnection ??= deps.subscribeConnection(connectionChanged)
+    if (reread) {
+      const connection = rereadConnection
+      refresh(connection)
     }
-    if ((!subscribed || needsLocalIp) && previousRevision === revision) {
-      refresh()
-    }
-    else if (subscribed) {
+    else if (details === previous) {
+      // 订阅连接时宿主可能同步回放一次连接事件，那个分支已经通过 publish 通知过，不重复通知。
       notify(details)
     }
     return () => {
-      if (!listeners.delete(notify)) {
-        return
-      }
-      if (listeners === detailListeners && !detailListeners.size) {
-        details = { ...details, publicIp: resetPublicIp(details.summary.connection) }
-      }
-      if (!summaryListeners.size && !detailListeners.size) {
-        ++revision
-        stopConnection?.()
-        stopConnection = undefined
-        details = initialNetworkDetails
-      }
+      // 取消订阅只停止通知，不清空已取得的地址、不解绑连接监听。
+      listeners.delete(notify)
     }
   }
 
@@ -273,17 +319,9 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
     }
   }
 
-  function setSpeedTestActive(active: boolean): void {
-    if (speedTestActive !== active) {
-      speedTestActive = active
-      if (publicIpSource) {
-        publish({ ...details, publicIp: resetPublicIp(details.summary.connection) })
-      }
-    }
-  }
-
   function beginPublicIpLookup(): void {
-    if (!publicIpSource || !detailListeners.size || details.publicIp.status !== 'pending') {
+    // 摘要订阅也要发起：首页展示与详情页同一份公网地址，不保留「只有详情页才查」的路径。
+    if (!publicIpSource || !hasListeners() || details.publicIp.status !== 'pending') {
       return
     }
     void lookupPublicIp()
@@ -342,7 +380,6 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
   return {
     refresh: () => refresh(),
     configurePublicIpReader,
-    setSpeedTestActive,
     subscribeSummary: (listener: (summary: NetworkSummary) => void) =>
       subscribe(summaryListeners, snapshot => listener(snapshot.summary)),
     subscribeDetails: (listener: Listener) => subscribe(detailListeners, listener),
@@ -395,15 +432,14 @@ const publicIpLabels: Record<Exclude<PublicIpField['status'], 'available'>, stri
   checking: '获取中…',
   pending: '获取中…',
   offline: '离线时不可用',
-  paused: '测速中暂停',
   loading: '获取中…',
   unavailable: '暂不可用',
 }
 
 /**
- * 公网出口字段的展示文案。`paused` 必须与读取失败的「暂不可用」分开：
- * 测速期间暂停不是读取失败，共用一句文案会让用户以为查询坏了，也不能表达测速结束后
- * 会自动恢复。新增状态时先补这张表，文案集中在这里，页面不再各自维护一份。
+ * 公网出口字段的展示文案。字段只有读取中、有效地址和未取得三种结论，测速不是这个字段的输入，
+ * 因此既没有暂停态，也不需要一条只在测速期间出现的文案（见规格「两个 IP 始终显示，不因测速暂停」）。
+ * 新增状态时先补这张表，文案集中在这里，页面不再各自维护一份。
  */
 export function formatPublicIpField(field: PublicIpField): string {
   return field.status === 'available' ? field.value : publicIpLabels[field.status]
@@ -421,5 +457,6 @@ export function formatNetworkSummary(summary: NetworkSummary) {
     connection: formatNetworkField(summary.connection, formatConnectionType),
     signal: formatNetworkField(summary.signal, formatSignalStrength),
     publicIp: formatNetworkField(summary.publicIp),
+    localIp: formatLocalIpField(summary.localIp),
   }
 }

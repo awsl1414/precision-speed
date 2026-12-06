@@ -60,6 +60,7 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
   let holdNetworkType = false
   let requestAttempts = 0
   let loginAttempts = 0
+  let localIpReads = 0
   const storageWrites: string[] = []
   const storageReads: string[] = []
   const legacyCatalogReads: string[] = []
@@ -111,12 +112,19 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
           success({ networkType: connection })
         }
       },
-      // 局域网地址的三条宿主回执分别造出来：缺接口、调用 fail、正常回执。
+      // 局域网地址的三条宿主回执分别造出来：缺接口、调用 fail、正常回执。读取次数单独计数，
+      // 用来断言「重进页面不重读」。
       ...(localIp === 'ok'
-        ? { getLocalIPAddress: ({ success }: { success: (sample: { localip: string }) => void }) => success({ localip: '192.168.1.4' }) }
+        ? { getLocalIPAddress: ({ success }: { success: (sample: { localip: string }) => void }) => {
+            localIpReads++
+            success({ localip: '192.168.1.4' })
+          } }
         : {}),
       ...(localIp === 'failed'
-        ? { getLocalIPAddress: ({ fail }: { fail: (result: { errMsg: string }) => void }) => fail({ errMsg: 'getLocalIPAddress:fail 系统错误' }) }
+        ? { getLocalIPAddress: ({ fail }: { fail: (result: { errMsg: string }) => void }) => {
+            localIpReads++
+            fail({ errMsg: 'getLocalIPAddress:fail 系统错误' })
+          } }
         : {}),
       request() {
         requestAttempts++
@@ -229,6 +237,24 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
     },
     get requestAttempts() { return requestAttempts },
     get loginAttempts() { return loginAttempts },
+    get localIpReads() { return localIpReads },
+    summary: () => structuredClone(page.data.summary),
+    // 闭锁产物没有真实公网自查入口，按装配层同一个公开接口接一个替身：只验证首页与详情读同一份地址，
+    // 不发宿主请求。返回读取次数，用来断言测速与切页都不重发查询。
+    wirePublicEgress(address: string) {
+      // 平台装配与两个页面共用同一个 store，它随共享 vendor 产物一起编译。
+      const network = load(join(directory, 'weapp-vendors/wevu-runtime.js')) as {
+        networkInformation: { configurePublicIpReader: (source: { read: () => { promise: Promise<string>, abort: () => void } }) => void }
+      }
+      let reads = 0
+      network.networkInformation.configurePublicIpReader({
+        read() {
+          reads++
+          return { promise: Promise.resolve(address), abort() {} }
+        },
+      })
+      return () => reads
+    },
     storageReads,
     storageWrites,
     show,
@@ -508,6 +534,41 @@ function addressText(page: Data, key: string): string | undefined {
   return undefined
 }
 
+test('首页「当前网络」同时显示公网与局域网地址，切页与重进不重读', async (t) => {
+  const directory = await buildHome(t, true)
+  const homeMarkup = readFileSync(join(directory, `${pagePath}.wxml`), 'utf8')
+  const home = await renderHome(t, directory, 'wifi')
+  // 闭锁产物里两个字段都要在：公网按暂不可用呈现，局域网照常读取，不因一个失败藏起另一个。
+  assert.deepEqual(home.summary(), { connection: 'Wi-Fi', signal: '暂不可用', publicIp: '暂不可用', localIp: '192.168.1.4' })
+  assert.equal(home.localIpReads, 1, '进入首页读一次局域网地址')
+  const networkBlock = homeMarkup.slice(homeMarkup.indexOf('speed-home__network-fields'))
+  assert.match(networkBlock, /信号强度/)
+  assert.match(networkBlock, /\{\{summary\.signal\}\}/)
+  assert.match(networkBlock, /公网出口 IP/)
+  assert.match(networkBlock, /\{\{summary\.publicIp\}\}/)
+  assert.match(networkBlock, /局域网 IP/)
+  assert.match(networkBlock, /\{\{summary\.localIp\}\}/)
+
+  const publicReads = home.wirePublicEgress('8.8.4.4')
+  await setImmediate()
+  await setImmediate()
+  assert.equal(publicReads(), 1)
+  assert.deepEqual(home.summary(), { connection: 'Wi-Fi', signal: '暂不可用', publicIp: '8.8.4.4', localIp: '192.168.1.4' })
+  assert.equal(home.localIpReads, 1, '取得公网地址不触发局域网重读')
+
+  // 首页与详情页读同一份地址。
+  const detail = await home.openDetails()
+  await setImmediate()
+  assert.equal(addressText(detail, 'publicIp'), '8.8.4.4')
+  assert.equal(addressText(detail, 'localIp'), '192.168.1.4')
+
+  // 回首页不重读，也不重新查询公网出口。
+  await home.show()
+  assert.deepEqual(home.summary().publicIp, '8.8.4.4', '重进页面仍展示已取得的公网地址')
+  assert.equal(home.localIpReads, 1, '重进页面不重读局域网地址')
+  assert.equal(publicReads(), 1, '重进页面不重新查询公网出口')
+})
+
 test('网络详情把「设备不支持」与「读取失败」显示成两个结论，不与「暂不可用」共用', async (t) => {
   const directory = await buildHome(t)
 
@@ -525,4 +586,33 @@ test('网络详情把「设备不支持」与「读取失败」显示成两个�
   await setImmediate()
   assert.equal(addressText(ok, 'localIp'), '192.168.1.4')
   assert.notEqual(addressText(unsupported, 'localIp'), addressText(failed, 'localIp'))
+})
+
+test('首页把局域网读取失败说成「读取失败」，也不因此藏起公网地址', async (t) => {
+  const directory = await buildHome(t, true)
+
+  const homeFailed = await renderHome(t, directory, 'wifi', true, {}, {}, 'failed')
+  assert.equal(homeFailed.summary().localIp, '读取失败', '首页与详情页用同一个结论，不说成暂不可用')
+  assert.notEqual(homeFailed.summary().localIp, '暂不可用')
+  // 适配层对同一次读取最多重试一次宿主调用（既有行为），所以这里断言的是「失败后不再发起新的读取」。
+  const localIpReads = homeFailed.localIpReads
+  assert.ok(localIpReads > 0)
+  await setImmediate()
+  await setImmediate()
+  assert.equal(homeFailed.localIpReads, localIpReads, '失败后不自动重试')
+  assert.equal(homeFailed.summary().localIp, '读取失败', '失败态保持到用户刷新或切网')
+
+  // 局域网失败不影响公网地址：两个字段各走各的结论。
+  const publicReads = homeFailed.wirePublicEgress('8.8.4.4')
+  await setImmediate()
+  await setImmediate()
+  assert.equal(publicReads(), 1)
+  assert.deepEqual(
+    { publicIp: homeFailed.summary().publicIp, localIp: homeFailed.summary().localIp },
+    { publicIp: '8.8.4.4', localIp: '读取失败' },
+  )
+
+  const homeUnsupported = await renderHome(t, directory, 'wifi', true, {}, {}, 'unsupported')
+  assert.equal(homeUnsupported.summary().localIp, '设备不支持')
+  assert.notEqual(homeUnsupported.summary().localIp, homeFailed.summary().localIp, '两种原因给两个结论')
 })
