@@ -13,8 +13,8 @@ export interface SignalStrength {
 }
 
 /**
- * 局域网地址的宿主回执。把「宿主没有该接口」「调用失败」「返回空串」分开报告：
- * 三种原因在页面上都按「暂不可用」呈现，但排障时必须能分辨，否则真机失败无从定位。
+ * 局域网地址的宿主回执。把「宿主没有该接口」「调用失败」「返回空值」分开报告：
+ * 三种原因在页面上分别对应「设备不支持」「读取失败」「暂不可用」，排障时也必须能分辨。
  * 地址是否可用（含占位值与非法形态）仍由 `readIpAddress` 判定，不在此处放行。
  */
 export type LocalIpReading
@@ -23,8 +23,18 @@ export type LocalIpReading
     | { readonly status: 'empty' }
     | { readonly status: 'failed', readonly errMsg: string }
 
-/** 局域网地址读不到时的宿主回执原因；页面一律按「暂不可用」呈现。 */
+/** 局域网地址读不到时的宿主回执原因；页面按三种不同结论呈现，不共用一句「暂不可用」。 */
 export type LocalIpFailure = Exclude<LocalIpReading, { status: 'available' }>
+
+/**
+ * 局域网地址字段。除了通用的读取中 / 有值 / 暂不可用，还保留宿主回执给出的两个原因：
+ * `unsupported` 是当前设备没有该能力（刷新也没用），`failed` 是本次调用失败（可重试）。
+ * 三者混成一句「暂不可用」会让用户无法判断要不要再试，也无法从页面分辨责任方。
+ */
+export type LocalIpField
+  = | NetworkField<string>
+    | { readonly status: 'unsupported' }
+    | { readonly status: 'failed' }
 
 export interface NetworkSummary {
   readonly connection: NetworkField<ConnectionType>
@@ -36,7 +46,7 @@ export interface NetworkDetails {
   readonly revision: number
   readonly summary: NetworkSummary
   readonly publicIp: PublicIpField
-  readonly localIp: NetworkField<string>
+  readonly localIp: LocalIpField
 }
 
 // 公网出口地址默认展示（D-07）：条件满足时进入 pending 并立即自动发起查询，
@@ -75,6 +85,25 @@ function available<T>(value: T): NetworkField<T> {
 
 function fieldFrom<T>(value: T | null): NetworkField<T> {
   return value === null ? unavailable : available(value)
+}
+
+/**
+ * 宿主回执到展示字段的映射。地址能否展示仍由本层校验：`0.0.0.0`、全零和非法形态按未读到
+ * 处理，不把占位值或错误值当成实测地址；同时保留「设备不支持」与「读取失败」两个独立结论。
+ * `null` 是读取本身抛错，与宿主回调失败同样归为读取失败。
+ */
+function localIpField(reading: LocalIpReading | null): LocalIpField {
+  if (!reading) {
+    return { status: 'failed' }
+  }
+  if (reading.status === 'available') {
+    const address = readIpAddress(reading.address)
+    return address ? available(address) : unavailable
+  }
+  if (reading.status === 'unsupported' || reading.status === 'failed') {
+    return { status: reading.status }
+  }
+  return unavailable
 }
 
 async function read<T>(reader: () => Promise<T>): Promise<T | null> {
@@ -176,11 +205,9 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
 
   async function loadLocalIp(fieldRevision: number) {
     const reading = await read(deps.readLocalIp)
-    // 宿主回执说明了「取到了什么」，地址能否展示仍由本层校验：`0.0.0.0`、全零和
-    // 非法形态一律按未读到处理，不把占位值或错误值当成实测地址。
-    const address = reading?.status === 'available' ? readIpAddress(reading.address) : null
+    const field = localIpField(reading)
     if (canApply(fieldRevision) && detailListeners.size) {
-      publish({ ...details, localIp: fieldFrom(address) })
+      publish({ ...details, localIp: field })
     }
   }
 
@@ -342,6 +369,25 @@ export function formatNetworkField<T>(field: NetworkField<T>, format: (value: T)
 
 export function formatConnectionType(type: ConnectionType): string {
   return connectionLabels[type]
+}
+
+const localIpLabels: Record<'unsupported' | 'failed', string> = {
+  unsupported: '设备不支持',
+  failed: '读取失败',
+}
+
+/**
+ * 局域网地址字段的展示文案。「设备不支持」与「读取失败」必须分开：前者刷新无用，
+ * 后者可重试，共用「暂不可用」会让用户反复刷新一个本就不会通过的接口。
+ */
+export function formatLocalIpField(field: LocalIpField): string {
+  if (field.status === 'available') {
+    return field.value
+  }
+  if (field.status === 'unsupported' || field.status === 'failed') {
+    return localIpLabels[field.status]
+  }
+  return field.status === 'loading' ? '读取中' : '暂不可用'
 }
 
 const publicIpLabels: Record<Exclude<PublicIpField['status'], 'available'>, string> = {

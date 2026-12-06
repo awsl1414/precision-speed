@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onHide, onResize, onShow, onUnload, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
-import { formatNetworkField, formatNetworkSummary, formatPublicIpField, initialNetworkDetails } from '../../features/network-info'
+import { formatLocalIpField, formatNetworkSummary, formatPublicIpField, initialNetworkDetails } from '../../features/network-info'
 import { goBack, openSignalHelp } from '../../platform/wechat/navigation'
 import { networkInformation } from '../../platform/wechat/network'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
@@ -31,7 +31,7 @@ const addresses = computed(() => {
     {
       key: 'localIp',
       label: addressLabels.localIp,
-      text: formatNetworkField(localIp),
+      text: formatLocalIpField(localIp),
       canCopy: localIp.status === 'available',
     },
   ]
@@ -48,6 +48,12 @@ const notice = computed(() => {
   const { localIp, summary: { connection } } = details.value
   if (connection.status === 'available' && connection.value === 'offline') {
     return { text: '网络连接恢复后，可以刷新当前信息。', warning: false }
+  }
+  if (localIp.status === 'unsupported') {
+    return { text: '当前设备不支持读取局域网 IP。', warning: false }
+  }
+  if (localIp.status === 'failed') {
+    return { text: '局域网 IP 读取失败，刷新后可重试。', warning: false }
   }
   if (localIp.status === 'unavailable') {
     return { text: '局域网 IP 暂不可用，刷新后可重试。', warning: false }

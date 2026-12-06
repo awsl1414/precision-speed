@@ -12,8 +12,10 @@ import type {
   OwnResultSummary,
 } from './hub-results-contract.ts'
 import type { HubHistoryResults } from './hub-results-runtime.ts'
+import type { PublicationInvalidEvent, PublicationInvalidReason } from './publication-diagnostics.ts'
 import { sameOwnResultsScope } from './hub-results-client.ts'
 import { failure, ok, PUBLICATION_WINDOW_MS } from './hub-results-contract.ts'
+import { reportPublicationInvalid } from './publication-diagnostics.ts'
 
 export interface HistoryOwnResultView {
   readonly resultId: string
@@ -90,8 +92,11 @@ function publicationExpiry(completedAtMs: number): number {
 export function createHistoryPublicationFlows(deps: {
   readonly results: HubHistoryResults
   readonly now?: () => number
+  /** 审阅或确认被本地拒绝时接收具体条件。默认按构建开关输出诊断，测试可注入取代。 */
+  readonly onInvalid?: (event: PublicationInvalidEvent) => void
 }) {
   const now = deps.now ?? (() => Date.now())
+  const diagnose = deps.onInvalid ?? reportPublicationInvalid
   // 页面可能把审阅对象放进反应式引用，读回时拿到的是代理而不是原对象。
   // 因此按模块签发的不透明 reviewId 记账，身份判断不依赖对象引用。
   const issued = new Map<string, { readonly kind: PublicationReview['kind'], readonly scope: OwnResultsScope }>()
@@ -113,10 +118,27 @@ export function createHistoryPublicationFlows(deps: {
     return { ...review, reviewId } as T
   }
 
+  // 页面文案不随条件变化（都提示重新预览或不可操作），因此这里只记诊断；
+  // 共用一个 `INVALID` 码时，没有这条记录就只能靠回到代码逐处反查。
+  function invalid(reason: PublicationInvalidReason, kind: string, resultId: string): OwnResultsFailure {
+    diagnose({ kind, resultId, reason })
+    return { code: 'INVALID', retryable: false }
+  }
+
+  function reject<T>(kind: string, resultId: string, reason: PublicationInvalidReason): OwnResultsResult<T> {
+    return { ok: false, error: invalid(reason, kind, resultId) }
+  }
+
   function consume(review: PublicationReview, kind: PublicationReview['kind'], deadlineMs: number): OwnResultsFailure | undefined {
     const entry = typeof review.reviewId === 'string' ? issued.get(review.reviewId) : undefined
-    if (!entry || spent.has(review.reviewId) || entry.kind !== kind || review.kind !== kind) {
-      return { code: 'INVALID', retryable: false }
+    if (!entry) {
+      return invalid('review-not-issued', kind, review.resultId)
+    }
+    if (spent.has(review.reviewId)) {
+      return invalid('review-spent', kind, review.resultId)
+    }
+    if (entry.kind !== kind || review.kind !== kind) {
+      return invalid('review-kind-mismatch', kind, review.resultId)
     }
     spent.add(review.reviewId)
     const scope = deps.results.scope()
@@ -124,7 +146,7 @@ export function createHistoryPublicationFlows(deps: {
       return { code: 'SESSION_CHANGED', retryable: false }
     }
     if (!(now() < deadlineMs)) {
-      return { code: 'INVALID', retryable: false }
+      return invalid('review-expired', kind, review.resultId)
     }
     return undefined
   }
@@ -176,9 +198,17 @@ export function createHistoryPublicationFlows(deps: {
             return result
           }
           const preview: OwnPublicationPreview = result.value
-          if (!preview.eligible || preview.state === 'published'
-            || !(now() < preview.expiresAtMs) || pending.has(resultId)) {
-            return failure('INVALID')
+          if (!preview.eligible) {
+            return reject('publish-review', resultId, 'preview-not-eligible')
+          }
+          if (preview.state === 'published') {
+            return reject('publish-review', resultId, 'preview-already-published')
+          }
+          if (!(now() < preview.expiresAtMs)) {
+            return reject('publish-review', resultId, 'preview-expired')
+          }
+          if (pending.has(resultId)) {
+            return reject('publish-review', resultId, 'pending-receipt')
           }
           return ok(issue({
             kind: 'publish-review' as const,
@@ -221,8 +251,11 @@ export function createHistoryPublicationFlows(deps: {
             return result
           }
           const preview = result.value
-          if (preview.state !== 'published' || pending.has(resultId)) {
-            return failure('INVALID')
+          if (preview.state !== 'published') {
+            return reject('withdraw-review', resultId, 'preview-not-published')
+          }
+          if (pending.has(resultId)) {
+            return reject('withdraw-review', resultId, 'pending-receipt')
           }
           return ok(issue({
             kind: 'withdraw-review' as const,
@@ -265,7 +298,7 @@ export function createHistoryPublicationFlows(deps: {
             return result
           }
           if (pending.has(resultId)) {
-            return failure('INVALID')
+            return reject('delete-review', resultId, 'pending-receipt')
           }
           return ok(issue({
             kind: 'delete-review' as const,
@@ -309,7 +342,7 @@ export function createHistoryPublicationFlows(deps: {
           }
           const preview: OwnClaimPreview = result.value
           if (pending.has(resultId)) {
-            return failure('INVALID')
+            return reject('claim-review', resultId, 'pending-receipt')
           }
           return ok(issue({
             kind: 'claim-review' as const,
@@ -351,7 +384,7 @@ export function createHistoryPublicationFlows(deps: {
     checkReceipt(resultId: string): OwnResultsTask<OwnResultReceipt> {
       const entry = pending.get(resultId)
       if (!entry) {
-        return delivered(failure('INVALID'))
+        return delivered(reject('receipt', resultId, 'receipt-not-pending'))
       }
       const task = deps.results.receipt(entry.action, entry.key)
       return {

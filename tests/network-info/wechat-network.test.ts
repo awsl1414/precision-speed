@@ -267,9 +267,13 @@ test('缺失原生接口时字段降级，局域网读取和完整地址剪贴�
 })
 
 test('局域网回执区分接口缺失、调用 fail 与空串，失败重试一次后仍如实上报', async () => {
-  const failures: unknown[] = []
+  const failures: { operation: string, status: string, errMsg?: string }[] = []
   const { host } = fixture()
-  const network = createWechatNetwork(() => host as unknown as NetworkHost, undefined, failure => failures.push(failure))
+  const network = createWechatNetwork(
+    () => host as unknown as NetworkHost,
+    undefined,
+    (operation, failure) => failures.push({ operation, ...failure }),
+  )
 
   host.getLocalIPAddress = ({ success }: WechatMiniprogram.GetLocalIPAddressOption) => success?.({
     localip: ' 192.168.1.4 ',
@@ -286,7 +290,7 @@ test('局域网回执区分接口缺失、调用 fail 与空串，失败重试�
   }
   assert.deepEqual(await network.readLocalIp(), { status: 'empty' })
   assert.equal(calls, 2, '空串按偶发失败处理，重试一次')
-  assert.deepEqual(failures, [{ status: 'empty' }])
+  assert.deepEqual(failures, [{ operation: 'getLocalIPAddress', status: 'empty' }])
 
   calls = 0
   host.getLocalIPAddress = ({ fail }: WechatMiniprogram.GetLocalIPAddressOption) => {
@@ -295,13 +299,17 @@ test('局域网回执区分接口缺失、调用 fail 与空串，失败重试�
   }
   assert.deepEqual(await network.readLocalIp(), { status: 'failed', errMsg: 'getLocalIPAddress:fail 系统错误' })
   assert.equal(calls, 2, 'fail 后重试一次，仍失败就如实上报原始 errMsg')
-  assert.deepEqual(failures.at(-1), { status: 'failed', errMsg: 'getLocalIPAddress:fail 系统错误' })
+  assert.deepEqual(failures.at(-1), { operation: 'getLocalIPAddress', status: 'failed', errMsg: 'getLocalIPAddress:fail 系统错误' })
 })
 
 test('首次读取失败、重试成功时直接采用地址且不报失败', async () => {
   const failures: unknown[] = []
   const { host } = fixture()
-  const network = createWechatNetwork(() => host as unknown as NetworkHost, undefined, failure => failures.push(failure))
+  const network = createWechatNetwork(
+    () => host as unknown as NetworkHost,
+    undefined,
+    (operation, failure) => failures.push({ operation, ...failure }),
+  )
   let calls = 0
   host.getLocalIPAddress = ({ success, fail }: WechatMiniprogram.GetLocalIPAddressOption) => {
     calls++
@@ -314,4 +322,104 @@ test('首次读取失败、重试成功时直接采用地址且不报失败', as
   assert.deepEqual(await network.readLocalIp(), { status: 'available', address: '192.168.31.7' })
   assert.equal(calls, 2)
   assert.deepEqual(failures, [], '重试成功不是失败，不输出失败回执')
+})
+
+function recorder() {
+  const reports: unknown[] = []
+  const report: Parameters<typeof createWechatNetwork>[2] = (operation, failure) => {
+    reports.push({ operation, ...failure })
+  }
+  return { reports, report }
+}
+
+test('制式读取按宿主回执区分能力缺失、调用失败、返回空值与成功', async () => {
+  const { reports, report } = recorder()
+
+  const ok = createWechatNetwork(() => ({
+    getNetworkType: ({ success }: WechatMiniprogram.GetNetworkTypeOption) => success?.(networkSample('5g') as WechatMiniprogram.GetNetworkTypeSuccessCallbackResult),
+  }) as unknown as NetworkHost, undefined, report)
+  assert.equal(await ok.readConnection(), '5g')
+  assert.deepEqual(reports, [], '成功回执不上报')
+
+  const unsupported = createWechatNetwork(() => ({}), undefined, report)
+  assert.equal(await unsupported.readConnection(), 'unknown')
+  assert.deepEqual(reports.at(-1), { operation: 'getNetworkType', status: 'unsupported' })
+
+  const failed = createWechatNetwork(() => ({
+    getNetworkType: ({ fail }: WechatMiniprogram.GetNetworkTypeOption) => fail?.({ errMsg: 'getNetworkType:fail 系统错误' }),
+  }) as unknown as NetworkHost, undefined, report)
+  assert.equal(await failed.readConnection(), 'unknown')
+  assert.deepEqual(reports.at(-1), { operation: 'getNetworkType', status: 'failed', errMsg: 'getNetworkType:fail 系统错误' })
+
+  const empty = createWechatNetwork(() => ({
+    getNetworkType: ({ success }: WechatMiniprogram.GetNetworkTypeOption) => success?.(networkSample('') as WechatMiniprogram.GetNetworkTypeSuccessCallbackResult),
+  }) as unknown as NetworkHost, undefined, report)
+  assert.equal(await empty.readConnection(), 'unknown')
+  assert.deepEqual(reports.at(-1), { operation: 'getNetworkType', status: 'empty' })
+})
+
+test('Wi-Fi 强度读取按四态区分能力缺失、调用失败、返回空值与成功', async () => {
+  const { reports, report } = recorder()
+
+  const ok = createWechatNetwork(() => ({
+    startWifi: ({ success }: WechatMiniprogram.StartWifiOption) => success?.({ errMsg: 'startWifi:ok' }),
+    getConnectedWifi: ({ success }: WechatMiniprogram.GetConnectedWifiOption) => success?.(wifiSample(82)),
+    getDeviceInfo: () => ({ platform: 'android' }),
+  }) as unknown as NetworkHost, undefined, report)
+  assert.deepEqual(await ok.readWifiSignal(), { value: 82, unit: '%' })
+  assert.deepEqual(reports, [], '成功回执不上报')
+
+  const noStart = createWechatNetwork(() => ({ getConnectedWifi: () => {} }) as unknown as NetworkHost, undefined, report)
+  assert.equal(await noStart.readWifiSignal(), null)
+  assert.deepEqual(reports.at(-1), { operation: 'startWifi', status: 'unsupported' })
+
+  const noConnected = createWechatNetwork(() => ({ startWifi: () => {} }) as unknown as NetworkHost, undefined, report)
+  assert.equal(await noConnected.readWifiSignal(), null)
+  assert.deepEqual(reports.at(-1), { operation: 'getConnectedWifi', status: 'unsupported' })
+
+  const startFailed = createWechatNetwork(() => ({
+    startWifi: ({ fail }: WechatMiniprogram.StartWifiOption) => fail?.({ errMsg: 'startWifi:fail 系统错误' }),
+    getConnectedWifi: () => assert.fail('startWifi 失败后不应继续读取 Wi-Fi'),
+  }) as unknown as NetworkHost, undefined, report)
+  assert.equal(await startFailed.readWifiSignal(), null)
+  assert.deepEqual(reports.at(-1), { operation: 'startWifi', status: 'failed', errMsg: 'startWifi:fail 系统错误' })
+
+  const wifiFailed = createWechatNetwork(() => ({
+    startWifi: ({ success }: WechatMiniprogram.StartWifiOption) => success?.({ errMsg: 'startWifi:ok' }),
+    getConnectedWifi: ({ fail }: WechatMiniprogram.GetConnectedWifiOption) => fail?.({ errMsg: 'getConnectedWifi:fail 未开启 Wi-Fi' }),
+  }) as unknown as NetworkHost, undefined, report)
+  assert.equal(await wifiFailed.readWifiSignal(), null)
+  assert.deepEqual(reports.at(-1), { operation: 'getConnectedWifi', status: 'failed', errMsg: 'getConnectedWifi:fail 未开启 Wi-Fi' })
+
+  const wifiEmpty = createWechatNetwork(() => ({
+    startWifi: ({ success }: WechatMiniprogram.StartWifiOption) => success?.({ errMsg: 'startWifi:ok' }),
+    getConnectedWifi: ({ success }: WechatMiniprogram.GetConnectedWifiOption) => success?.({ errMsg: 'getConnectedWifi:ok' }),
+  }) as unknown as NetworkHost, undefined, report)
+  assert.equal(await wifiEmpty.readWifiSignal(), null)
+  assert.deepEqual(reports.at(-1), { operation: 'getConnectedWifi', status: 'empty' })
+})
+
+test('剪贴板写入按四态区分能力缺失、宿主拒绝与成功', async () => {
+  const { reports, report } = recorder()
+
+  const missing = createWechatNetwork(() => ({}), undefined, report)
+  await assert.rejects(missing.copyText('192.0.2.24'), /剪贴板暂不可用/)
+  assert.deepEqual(reports.at(-1), { operation: 'setClipboardData', status: 'unsupported' })
+
+  const denied = createWechatNetwork(() => ({
+    setClipboardData: ({ fail }: WechatMiniprogram.SetClipboardDataOption) => fail?.({ errMsg: 'setClipboardData:fail 系统限制' }),
+  }) as unknown as NetworkHost, undefined, report)
+  await assert.rejects(denied.copyText('192.0.2.24'), /setClipboardData:fail 系统限制/)
+  assert.deepEqual(reports.at(-1), { operation: 'setClipboardData', status: 'failed', errMsg: 'setClipboardData:fail 系统限制' })
+
+  const copied: string[] = []
+  const ok = createWechatNetwork(() => ({
+    setClipboardData: ({ data, success }: WechatMiniprogram.SetClipboardDataOption) => {
+      copied.push(data)
+      success?.({ errMsg: 'setClipboardData:ok' })
+    },
+  }) as unknown as NetworkHost, undefined, report)
+  await ok.copyText('192.0.2.24')
+  assert.deepEqual(copied, ['192.0.2.24'])
+  assert.equal(reports.length, 2, '成功回执不追加诊断')
 })

@@ -30,6 +30,7 @@ function rig(t: { after: (fn: () => void) => void }, options: { claim?: boolean 
   const host = createHost({ claim: options.claim })
   let now = NOW
   let key: string | undefined = ACTION_KEY
+  const invalid: { kind: string, resultId: string, reason: string }[] = []
   const unbind = bindHubHistoryResults({
     origin: ORIGIN,
     app: APP_KEY,
@@ -39,10 +40,15 @@ function rig(t: { after: (fn: () => void) => void }, options: { claim?: boolean 
     now: () => now,
   })
   t.after(unbind)
-  const flows = createHistoryPublicationFlows({ results: hubHistoryResults, now: () => now })
+  const flows = createHistoryPublicationFlows({
+    results: hubHistoryResults,
+    now: () => now,
+    onInvalid: event => invalid.push(event),
+  })
   return {
     host,
     flows,
+    invalid,
     setNow: (value: number) => {
       now = value
     },
@@ -207,12 +213,13 @@ test('上榜结果未知时保留待核：unresolved 不推断未写，只在原
 })
 
 test('撤回只对已公开版本签发；撤回带期望公开版本与动作键', async (t) => {
-  const { host, flows } = rig(t)
+  const { host, flows, invalid } = rig(t)
   const blocked = flows.prepareWithdraw(RESULT_ID)
   host.calls[0].reply(publicationPreview())
   const rejected = await blocked.result
   assert.equal(rejected.ok, false)
   assert.equal((rejected as { error: { code: string } }).error.code, 'INVALID')
+  assert.deepEqual(invalid.at(-1), { kind: 'withdraw-review', resultId: RESULT_ID, reason: 'preview-not-published' })
   assert.equal(host.calls.length, 1)
 
   const prepared = flows.prepareWithdraw(RESULT_ID)
@@ -414,4 +421,84 @@ test('列表与详情读取使用同一作用域，换号后旧游标不再续�
   const read = flows.read(RESULT_ID)
   assert.equal(typeof read.cancel, 'function')
   read.cancel()
+})
+
+test('预览被拒的 INVALID 诊断能指出命中哪个条件', async (t) => {
+  const { host, flows, invalid } = rig(t)
+
+  const ineligible = flows.preparePublish(RESULT_ID)
+  host.calls[0].reply(publicationPreview({ eligible: false, publicItem: null }))
+  assert.equal((await ineligible.result).ok, false)
+  assert.deepEqual(invalid.at(-1), { kind: 'publish-review', resultId: RESULT_ID, reason: 'preview-not-eligible' })
+
+  const alreadyPublished = flows.preparePublish(RESULT_ID)
+  host.calls[1].reply(publicationPreview({ state: 'published', publicItem: null }))
+  assert.equal((await alreadyPublished.result).ok, false)
+  assert.deepEqual(invalid.at(-1), { kind: 'publish-review', resultId: RESULT_ID, reason: 'preview-already-published' })
+
+  const expiredPreview = flows.preparePublish(RESULT_ID)
+  host.calls[2].reply(publicationPreview({ expiresAtMs: NOW - 1 }))
+  assert.equal((await expiredPreview.result).ok, false)
+  assert.deepEqual(invalid.at(-1), { kind: 'publish-review', resultId: RESULT_ID, reason: 'preview-expired' })
+
+  const prepared = flows.preparePublish(RESULT_ID)
+  host.calls[3].reply(publicationPreview())
+  const review = (await prepared.result) as { ok: true, value: PublishReview }
+  const submitted = flows.publish(review.value)
+  host.calls[4].reply(errorBody('service_unavailable'), 503)
+  await submitted.result
+  assert.deepEqual(flows.pendingReceipt(RESULT_ID), { action: 'publish', key: ACTION_KEY })
+
+  const blocked = flows.preparePublish(RESULT_ID)
+  host.calls[5].reply(publicationPreview())
+  assert.equal((await blocked.result).ok, false)
+  assert.deepEqual(invalid.at(-1), { kind: 'publish-review', resultId: RESULT_ID, reason: 'pending-receipt' })
+})
+
+test('确认被拒的 INVALID 诊断区分未签发、已用过、类型不符与过期', async (t) => {
+  const { host, flows, invalid, setNow } = rig(t)
+
+  const fabricated = {
+    kind: 'publish-review',
+    resultId: RESULT_ID,
+    expectedPublicationRevision: 'fixture-publication-rev-9',
+    state: 'notPublished',
+    expiresAtMs: NOW + 1000,
+    reviewedAtMs: NOW,
+  } as unknown as PublishReview
+  assert.equal((await flows.publish(fabricated).result).ok, false)
+  assert.deepEqual(invalid.at(-1), { kind: 'publish-review', resultId: RESULT_ID, reason: 'review-not-issued' })
+
+  const prepared = flows.preparePublish(RESULT_ID)
+  host.calls[0].reply(publicationPreview())
+  const review = (await prepared.result) as { ok: true, value: PublishReview }
+  const first = flows.publish(review.value)
+  host.calls[1].reply(publicationReceipt('publish'))
+  await first.result
+  const second = await flows.publish(review.value).result
+  assert.equal((second as { error: { code: string } }).error.code, 'INVALID')
+  assert.deepEqual(invalid.at(-1), { kind: 'publish-review', resultId: RESULT_ID, reason: 'review-spent' })
+
+  const withdrawPrepared = flows.prepareWithdraw(RESULT_ID)
+  host.calls[2].reply(publicationPreview({ state: 'published', publicItem: null }))
+  const withdrawReview = (await withdrawPrepared.result) as { ok: true, value: WithdrawReview }
+  assert.equal((await flows.publish(withdrawReview.value as unknown as PublishReview).result).ok, false)
+  assert.deepEqual(invalid.at(-1), { kind: 'publish-review', resultId: RESULT_ID, reason: 'review-kind-mismatch' })
+  assert.equal(host.calls.length, 3, '类型不符不发写请求')
+
+  const expiringPrepared = flows.preparePublish(RESULT_ID)
+  host.calls[3].reply(publicationPreview())
+  const expiring = (await expiringPrepared.result) as { ok: true, value: PublishReview }
+  setNow(NOW + 169 * 60 * 60 * 1000)
+  assert.equal((await flows.publish(expiring.value).result).ok, false)
+  assert.deepEqual(invalid.at(-1), { kind: 'publish-review', resultId: RESULT_ID, reason: 'review-expired' })
+  assert.equal(host.calls.length, 4, '过期后不发写请求')
+})
+
+test('没有待查动作时查证记录 receipt-not-pending，不发请求', async (t) => {
+  const { host, flows, invalid } = rig(t)
+  const result = await flows.checkReceipt(RESULT_ID).result
+  assert.equal((result as { error: { code: string } }).error.code, 'INVALID')
+  assert.deepEqual(invalid, [{ kind: 'receipt', resultId: RESULT_ID, reason: 'receipt-not-pending' }])
+  assert.deepEqual(host.calls, [])
 })

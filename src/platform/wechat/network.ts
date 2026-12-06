@@ -1,7 +1,10 @@
-import type { LocalIpFailure, LocalIpReading, SignalStrength } from '../../features/network-info/index.ts'
+import type { LocalIpReading, SignalStrength } from '../../features/network-info/index.ts'
 import type { ConnectionType, SpeedTestDependencies } from '../../features/speed-test/index.ts'
+import type { HostFailure } from './host-call.ts'
+import type { HostOperation } from './network-diagnostics.ts'
 import { createNetworkInformation } from '../../features/network-info/index.ts'
-import { reportLocalIpFailure } from './network-diagnostics.ts'
+import { callHost, hasNonEmptyString, hasObject } from './host-call.ts'
+import { reportHostFailure } from './network-diagnostics.ts'
 
 type NetworkApi
   = | 'getNetworkType'
@@ -15,6 +18,7 @@ type NetworkApi
 type NetworkHost = Partial<Pick<WechatMiniprogram.Wx, NetworkApi>>
 type ConnectionListener = Parameters<SpeedTestDependencies['subscribeConnection']>[0]
 type VerifyCellularSignal = (platform: string, value: number) => boolean
+type ReportHostFailure = (operation: HostOperation, failure: HostFailure) => void
 
 function normalizeConnection(type: unknown): ConnectionType {
   switch (type) {
@@ -31,12 +35,6 @@ function normalizeConnection(type: unknown): ConnectionType {
   }
 }
 
-function request<T>(start: (success: (result: T) => void, fail: () => void) => void): Promise<T | null> {
-  return new Promise<T | null>((resolve) => {
-    start(resolve, () => resolve(null))
-  }).catch(() => null)
-}
-
 /**
  * 蜂窝信号的可信区间：`wx.getNetworkType` 的 `signalStrength` 以 dBm 表示，真机上恒为负数。
  * 只有 Android/iOS 真机可能给出蜂窝实测值；缺字段、0、正值以及 -140 以外的离群值都按未读到处理，
@@ -46,15 +44,14 @@ export function plausibleCellularSignal(platform: string, value: number): boolea
   return (platform === 'android' || platform === 'ios') && value < 0 && value >= -140
 }
 
+// 制式读取是「连接类型」和「蜂窝强度」共用的入口：能力缺失、调用失败、返回空值都不能塌成
+// 同一个空值，否则真机读不到制式时无法判断是宿主没有该接口还是本次调用失败。
 function readNetworkSample(host: NetworkHost) {
-  return request<WechatMiniprogram.GetNetworkTypeSuccessCallbackResult>((success, fail) => {
-    if (host.getNetworkType) {
-      host.getNetworkType({ success, fail })
-    }
-    else {
-      fail()
-    }
-  })
+  return callHost<WechatMiniprogram.GetNetworkTypeSuccessCallbackResult>(
+    host.getNetworkType,
+    handlers => host.getNetworkType?.({ success: handlers.success, fail: handlers.fail }),
+    value => hasNonEmptyString(value, 'networkType'),
+  )
 }
 
 function wifiIdentity(value: unknown): string | undefined {
@@ -68,7 +65,7 @@ function wifiIdentity(value: unknown): string | undefined {
 export function createWechatNetwork(
   getHost: () => NetworkHost,
   verifyCellularSignal: VerifyCellularSignal = plausibleCellularSignal,
-  onLocalIpFailure: (failure: LocalIpFailure) => void = () => {},
+  reportFailure: ReportHostFailure = () => {},
 ) {
   const listeners = new Set<ConnectionListener>()
   let stopObserving: (() => void) | undefined
@@ -110,8 +107,15 @@ export function createWechatNetwork(
 
   async function readConnection(): Promise<ConnectionType> {
     const observedRevision = connectionRevision
-    const sample = await readNetworkSample(getHost())
-    return observedRevision === connectionRevision ? normalizeConnection(sample?.networkType) : lastObservedType
+    const reply = await readNetworkSample(getHost())
+    // 制式读不到时页面按「未知」呈现，所以这里仍返回 ConnectionType：能力缺失、调用失败、
+    // 返回空串的区分留在 `reportFailure` 的回执里，不在包装处再构造第二个结论。
+    if (reply.status !== 'ok') {
+      reportFailure('getNetworkType', reply)
+    }
+    return observedRevision === connectionRevision
+      ? normalizeConnection(reply.status === 'ok' ? reply.value.networkType : undefined)
+      : lastObservedType
   }
 
   function subscribeConnection(listener: ConnectionListener): () => void {
@@ -122,6 +126,8 @@ export function createWechatNetwork(
         stopObserving = observeConnection(getHost())
       }
       catch {
+        // 事件订阅失败只少一条变化推送，读取连接仍按需轮询，页面不会因此空白；
+        // 因此不把它当成需要人工介入的失败，也不在这里补诊断。
         stopObserving = undefined
       }
     }
@@ -137,22 +143,43 @@ export function createWechatNetwork(
 
   async function readWifiSignal(): Promise<SignalStrength | null> {
     const host = getHost()
-    if (!host.startWifi || !host.getConnectedWifi) {
+    // 两个能力必须同时存在才能完成一次 Wi-Fi 读取：分开上报，避免把「没有 startWifi」
+    // 说成「没有 getConnectedWifi」。
+    if (!host.startWifi) {
+      reportFailure('startWifi', { status: 'unsupported' })
+      return null
+    }
+    if (!host.getConnectedWifi) {
+      reportFailure('getConnectedWifi', { status: 'unsupported' })
       return null
     }
     const observedRevision = connectionRevision
     const latestRead = ++wifiRead
-    const started = await request<boolean>((success, fail) => host.startWifi?.({ success: () => success(true), fail }))
-    if (!started || observedRevision !== connectionRevision || latestRead !== wifiRead) {
+    const started = await callHost<boolean>(
+      host.startWifi,
+      handlers => host.startWifi?.({ success: () => handlers.success(true), fail: handlers.fail }),
+    )
+    if (started.status !== 'ok') {
+      reportFailure('startWifi', started)
       return null
     }
-    const sample = await request<WechatMiniprogram.GetConnectedWifiSuccessCallbackResult>(
-      (success, fail) => host.getConnectedWifi?.({ partialInfo: false, success, fail }),
-    )
     if (observedRevision !== connectionRevision || latestRead !== wifiRead) {
       return null
     }
-    const identity = wifiIdentity(sample?.wifi?.BSSID)
+    const reply = await callHost<WechatMiniprogram.GetConnectedWifiSuccessCallbackResult>(
+      host.getConnectedWifi,
+      handlers => host.getConnectedWifi?.({ partialInfo: false, success: handlers.success, fail: handlers.fail }),
+      value => hasObject(value, 'wifi'),
+    )
+    if (reply.status !== 'ok') {
+      reportFailure('getConnectedWifi', reply)
+      return null
+    }
+    if (observedRevision !== connectionRevision || latestRead !== wifiRead) {
+      return null
+    }
+    const wifi = reply.value.wifi
+    const identity = wifiIdentity(wifi?.BSSID)
     if (identity && listeners.size) {
       const changed = lastWifiIdentity !== undefined && lastWifiIdentity !== identity
       lastWifiIdentity = identity
@@ -162,7 +189,7 @@ export function createWechatNetwork(
       }
     }
     const platform = host.getDeviceInfo?.().platform
-    const strength = sample?.wifi?.signalStrength
+    const strength = wifi?.signalStrength
     if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0) {
       return null
     }
@@ -180,10 +207,14 @@ export function createWechatNetwork(
       return null
     }
     const host = getHost()
-    const sample = await readNetworkSample(host)
+    const reply = await readNetworkSample(host)
+    if (reply.status !== 'ok') {
+      reportFailure('getNetworkType', reply)
+      return null
+    }
     const platform = host.getDeviceInfo?.().platform
-    const strength = sample?.signalStrength
-    if (sample?.networkType !== type || !platform || typeof strength !== 'number' || !Number.isFinite(strength) || strength >= 0) {
+    const strength = reply.value.signalStrength
+    if (reply.value.networkType !== type || !platform || typeof strength !== 'number' || !Number.isFinite(strength) || strength >= 0) {
       return null
     }
     return verifyCellularSignal(platform, strength) ? { value: strength, unit: 'dBm' } : null
@@ -191,31 +222,24 @@ export function createWechatNetwork(
 
   async function readLocalIpSample(): Promise<LocalIpReading> {
     const host = getHost()
-    const call = host.getLocalIPAddress
-    if (!call) {
+    const reply = await callHost<WechatMiniprogram.GetLocalIPAddressSuccessCallbackResult>(
+      host.getLocalIPAddress,
+      handlers => host.getLocalIPAddress?.({ success: handlers.success, fail: handlers.fail }),
+    )
+    if (reply.status === 'failed') {
+      return { status: 'failed', errMsg: reply.errMsg }
+    }
+    if (reply.status !== 'ok') {
       return { status: 'unsupported' }
     }
-    let errMsg = ''
-    const sample = await request<WechatMiniprogram.GetLocalIPAddressSuccessCallbackResult>((success, fail) => {
-      call.call(host, {
-        success,
-        fail: (result: WechatMiniprogram.GeneralCallbackResult) => {
-          errMsg = typeof result?.errMsg === 'string' ? result.errMsg : ''
-          fail()
-        },
-      })
-    })
-    if (!sample) {
-      return { status: 'failed', errMsg }
-    }
-    const address = typeof sample.localip === 'string' ? sample.localip.trim() : ''
+    const address = typeof reply.value.localip === 'string' ? reply.value.localip.trim() : ''
     return address ? { status: 'available', address } : { status: 'empty' }
   }
 
   // 局域网地址只在本机读取，不经任何网络请求。回执把「宿主没有该接口」「调用失败」
-  // 「返回空串」分开报告：三种原因在页面上都按「暂不可用」呈现，此前一律塌成 null，
-  // 真机失败时无法从回执区分是哪一种。地址是否可用仍由 features/network-info 的
-  // `readIpAddress` 判定，这里只如实转达宿主结果。
+  // 「返回空值」分开报告：三者在页面上各给不同结论（设备不支持 / 读取失败 / 暂不可用），
+  // 此前一律塌成 null，真机失败时无法从回执区分是哪一种。地址是否可用仍由
+  // features/network-info 的 `readIpAddress` 判定，这里只如实转达宿主结果。
   async function readLocalIp(): Promise<LocalIpReading> {
     let reading = await readLocalIpSample()
     if (reading.status === 'failed' || reading.status === 'empty') {
@@ -225,21 +249,24 @@ export function createWechatNetwork(
       reading = await readLocalIpSample()
     }
     if (reading.status !== 'available') {
-      onLocalIpFailure(reading)
+      reportFailure('getLocalIPAddress', reading)
     }
     return reading
   }
 
+  // 剪贴板失败不需要人工介入，但页面只能区分「复制失败」。原因（没有接口 / 宿主拒绝 / 同步抛错）
+  // 只存在于回执里，因此同样按四态上报一条诊断；对外仍只 reject 一个错误。
   async function copyText(text: string): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      const host = getHost()
-      if (host.setClipboardData) {
-        host.setClipboardData({ data: text, success: () => resolve(), fail: reject })
-      }
-      else {
-        reject(new Error('剪贴板暂不可用'))
-      }
-    })
+    const host = getHost()
+    const reply = await callHost<boolean>(
+      host.setClipboardData,
+      handlers => host.setClipboardData?.({ data: text, success: () => handlers.success(true), fail: handlers.fail }),
+    )
+    if (reply.status === 'ok') {
+      return
+    }
+    reportFailure('setClipboardData', reply)
+    throw new Error(reply.status === 'failed' && reply.errMsg ? reply.errMsg : '剪贴板暂不可用')
   }
 
   return { readConnection, subscribeConnection, readWifiSignal, readSignal, readLocalIp, copyText }
@@ -251,8 +278,12 @@ export function createWechatSpeedTestConnection(getHost: () => Pick<NetworkHost,
   return {
     async readConnection(): Promise<ConnectionType> {
       const initialRevision = revision
-      const sample = await readNetworkSample(getHost())
-      return revision === initialRevision ? normalizeConnection(sample?.networkType) : latest
+      const reply = await readNetworkSample(getHost())
+      // 测速专用订阅只读制式：能力缺失或调用失败一律按 unknown 处理。诊断不在这里重复输出，
+      // 同一失败在主适配层的 `readConnection` 已经上报一次（见 `network-diagnostics.ts`）。
+      return revision === initialRevision
+        ? normalizeConnection(reply.status === 'ok' ? reply.value.networkType : undefined)
+        : latest
     },
     subscribeConnection(listener: ConnectionListener): () => void {
       const host = getHost()
@@ -280,7 +311,7 @@ export function createWechatSpeedTestConnection(getHost: () => Pick<NetworkHost,
 
 export const wechatSpeedTestConnection = createWechatSpeedTestConnection(() => wx)
 
-const wechatNetwork = createWechatNetwork(() => wx, plausibleCellularSignal, reportLocalIpFailure)
+const wechatNetwork = createWechatNetwork(() => wx, plausibleCellularSignal, reportHostFailure)
 
 export const { readConnection, subscribeConnection, readWifiSignal, readLocalIp } = wechatNetwork
 

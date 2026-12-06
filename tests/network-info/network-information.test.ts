@@ -3,7 +3,7 @@ import type { ConnectionType } from '../../src/features/speed-test/index.ts'
 import assert from 'node:assert/strict'
 
 import { test } from 'node:test'
-import { createNetworkInformation, formatNetworkSummary, formatPublicIpField, initialNetworkDetails } from '../../src/features/network-info/index.ts'
+import { createNetworkInformation, formatLocalIpField, formatNetworkSummary, formatPublicIpField, initialNetworkDetails } from '../../src/features/network-info/index.ts'
 import { readIpAddress } from '../../src/features/network-info/ip-address.ts'
 
 function localAddress(address: string): LocalIpReading {
@@ -299,4 +299,46 @@ test('地址校验接受完整 IPv4、压缩和未压缩 IPv6、IPv4 嵌入 IPv6
   ]) {
     assert.equal(readIpAddress(invalid), null)
   }
+})
+
+test('局域网地址的「设备不支持」与「读取失败」给不同结论，不与「暂不可用」共用', async () => {
+  const unsupported = fixture({ readLocalIp: async () => ({ status: 'unsupported' }) })
+  unsupported.openDetails()
+  await settled()
+  assert.deepEqual(unsupported.details().localIp, { status: 'unsupported' })
+  assert.equal(formatLocalIpField(unsupported.details().localIp), '设备不支持')
+
+  const failed = fixture({ readLocalIp: async () => ({ status: 'failed', errMsg: 'getLocalIPAddress:fail 系统错误' }) })
+  failed.openDetails()
+  await settled()
+  assert.deepEqual(failed.details().localIp, { status: 'failed' })
+  assert.equal(formatLocalIpField(failed.details().localIp), '读取失败')
+
+  const empty = fixture({ readLocalIp: async () => ({ status: 'empty' }) })
+  empty.openDetails()
+  await settled()
+  assert.deepEqual(empty.details().localIp, { status: 'unavailable' })
+  assert.equal(formatLocalIpField(empty.details().localIp), '暂不可用')
+
+  const broken = fixture({
+    readLocalIp: async () => {
+      throw new Error('适配层中断')
+    },
+  })
+  broken.openDetails()
+  await settled()
+  assert.deepEqual(broken.details().localIp, { status: 'failed' })
+
+  const conclusions = [unsupported, failed, empty].map(session => formatLocalIpField(session.details().localIp))
+  assert.equal(new Set(conclusions).size, 3, '三种原因给出三个不同结论')
+
+  const placeholder = fixture({ readLocalIp: async () => ({ status: 'available', address: '0.0.0.0' }) })
+  placeholder.openDetails()
+  await settled()
+  assert.deepEqual(placeholder.details().localIp, { status: 'unavailable' }, '占位地址仍按未读到处理')
+
+  const loading = fixture()
+  assert.equal(formatLocalIpField(initialNetworkDetails.localIp), '读取中')
+  assert.equal(formatLocalIpField({ status: 'available', value: '192.168.1.4' }), '192.168.1.4')
+  assert.equal(loading.details().localIp.status, 'loading')
 })

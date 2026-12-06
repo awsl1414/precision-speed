@@ -52,7 +52,7 @@ function readBuild(directory: string) {
 type Connection = 'wifi' | '4g' | 'none'
 type Data = Record<string, any>
 
-async function renderHome(t: TestContext, directory: string, connection: Connection, visible = true, stored: Data = {}, cardProps: Data = {}) {
+async function renderHome(t: TestContext, directory: string, connection: Connection, visible = true, stored: Data = {}, cardProps: Data = {}, localIp: 'ok' | 'unsupported' | 'failed' = 'ok') {
   const { pageWxml, cardWxml, pageCard, statePath, branches } = readBuild(directory)
   const host = harness()
   const connections: ((connection: Connection) => void)[] = []
@@ -111,7 +111,13 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
           success({ networkType: connection })
         }
       },
-      getLocalIPAddress: ({ success }: { success: (sample: { localip: string }) => void }) => success({ localip: '192.168.1.4' }),
+      // 局域网地址的三条宿主回执分别造出来：缺接口、调用 fail、正常回执。
+      ...(localIp === 'ok'
+        ? { getLocalIPAddress: ({ success }: { success: (sample: { localip: string }) => void }) => success({ localip: '192.168.1.4' }) }
+        : {}),
+      ...(localIp === 'failed'
+        ? { getLocalIPAddress: ({ fail }: { fail: (result: { errMsg: string }) => void }) => fail({ errMsg: 'getLocalIPAddress:fail 系统错误' }) }
+        : {}),
       request() {
         requestAttempts++
         assert.fail('未准入的测速及详情不可调用 wx.request')
@@ -487,4 +493,36 @@ test('保存回执绑定后结果页出现公开入口，点击跳转历史详�
   })
   assert.equal(unbound.publicPreviewRendered(), false)
   assert.deepEqual(unbound.navigation, [])
+})
+
+function addressText(page: Data, key: string): string | undefined {
+  for (const value of Object.values(page.data)) {
+    if (!Array.isArray(value)) {
+      continue
+    }
+    const field = value.find((item: Data) => item?.key === key)
+    if (field) {
+      return field.text
+    }
+  }
+  return undefined
+}
+
+test('网络详情把「设备不支持」与「读取失败」显示成两个结论，不与「暂不可用」共用', async (t) => {
+  const directory = await buildHome(t)
+
+  const unsupported = await (await renderHome(t, directory, 'wifi', true, {}, {}, 'unsupported')).openDetails()
+  await setImmediate()
+  assert.equal(addressText(unsupported, 'localIp'), '设备不支持')
+  assert.equal(unsupported.data.notice?.text, '当前设备不支持读取局域网 IP。')
+
+  const failed = await (await renderHome(t, directory, 'wifi', true, {}, {}, 'failed')).openDetails()
+  await setImmediate()
+  assert.equal(addressText(failed, 'localIp'), '读取失败')
+  assert.equal(failed.data.notice?.text, '局域网 IP 读取失败，刷新后可重试。')
+
+  const ok = await (await renderHome(t, directory, 'wifi')).openDetails()
+  await setImmediate()
+  assert.equal(addressText(ok, 'localIp'), '192.168.1.4')
+  assert.notEqual(addressText(unsupported, 'localIp'), addressText(failed, 'localIp'))
 })

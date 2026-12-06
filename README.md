@@ -60,6 +60,8 @@ pnpm open
 
 ## 项目调试工具
 
+现场排障入口见[排障指南](docs/troubleshooting.md)：诊断开关、`[network]` / `[history]` 输出与责任层判定。
+
 MCP 源配置在 `.rulesync/mcp.jsonc`。`pnpm rulesync` 为 Codex、Claude Code 和 Pi 生成项目级配置。先安装项目依赖，再重启客户端加载 MCP。 [MCP 源配置](.rulesync/mcp.jsonc)
 
 - `weapp-vite` 用于检查小程序项目、构建产物和微信开发者工具。需要操作 IDE 的工具依赖已登录的微信开发者工具和已启用的服务端口。

@@ -7,6 +7,7 @@ interface ImportMetaEnv {
   readonly VITE_PRECISION_SPEED_HUB_APP_ID?: string
   readonly VITE_PRECISION_SPEED_HUB_CLOCK_SKEW_MS?: string
   readonly VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS?: string
+  readonly VITE_PRECISION_SPEED_PUBLICATION_DIAGNOSTICS?: string
 }
 
 interface ImportMeta {

@@ -8,7 +8,7 @@ import process from 'node:process'
  * 键清单必须与源码读取面一致：新增 `import.meta.env.VITE_PRECISION_*` 时同步这里，
  * 用 `rg -o --no-filename "VITE_PRECISION_[A-Z_]+" src --glob '!*.md' | sort -u` 核对。
  * 清单里没有的键会被 `.env.local` 悄悄注入回产物，闭锁用例重新变红；清单里多出的键则是死键，
- * 会让人误以为 `src` 还读它，因此只保留 `src` 真实读取的 13 个键（6 个 HUB + 7 个 AD）。
+ * 会让人误以为 `src` 还读它，因此只保留 `src` 真实读取的 15 个键（6 个 HUB + 7 个 AD + 2 个诊断开关）。
  * 注意 `.env.local` 的键不在 `process.env` 里，因此只能逐个键显式置空，无法靠扫描进程环境兜底。
  */
 export const VITE_PRECISION_ENV_KEYS = [
@@ -25,6 +25,8 @@ export const VITE_PRECISION_ENV_KEYS = [
   'VITE_PRECISION_AD_PUBLIC_POST',
   'VITE_PRECISION_AD_HISTORY',
   'VITE_PRECISION_AD_ABOUT',
+  'VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS',
+  'VITE_PRECISION_SPEED_PUBLICATION_DIAGNOSTICS',
 ] as const
 
 /**
