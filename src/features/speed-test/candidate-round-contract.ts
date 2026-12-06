@@ -126,15 +126,67 @@ export const ROUND_MARGIN_MS = 6_000
 // 它必须独立于两个方向的窗口：正式读数仍各测满 Hub 下发的 `downloadMaxMs` / `uploadMaxMs`，
 // 稳定期只扩大整轮墙钟上限（见 `roundBudgetMs`），不从任一方向的窗口里扣。
 // 稳定期流量计入该方向预算，因此预热按方向剩余预算封顶，预算很小时宁可不预热也不超发。
-export const STABILIZE_MAX_MS = 1_500
+
+// 预热是**时间窗**，不是字节窗。适配器的 `download` / `upload` 按 `{ deadlineMs, maxBytes }`
+// 运行、两者先到者结束，所以字节上限一旦压得比「该时长内真实能收到的字节」还小，就等于把
+// 时间语义取消掉：512 KiB 的旧上限在 300 Mbps 上只有 14 ms，用户要求的 1.5 秒预热从未发生。
+// 现在字节上限降级为异常链路的兜底安全帽（见 `warmupCapBytes`），正常链路上永远由时间结束预热。
+
+/** 预热时长默认值，也是配置缺失或非法时的回落值。 */
+export const WARMUP_DEFAULT_MS = 1_500
+// 可配置区间。下限 400 ms：TCP 慢启动退出口与无线调制切换通常要几个往返才收敛，更短的窗口
+// 等不到爬坡结束，只是白花流量。上限 5 000 ms：再长不会继续改善读数，只推高整轮墙钟
+// （按默认预算两个方向各一次，5 秒会把整轮上限从 40.7 秒推到 47.7 秒）。
+// 下限也用作「本轮剩余时间不够跑完一段预热」的判据：那种情况下预热拿不到有效时长，不如跳过。
+export const WARMUP_MIN_MS = 400
+export const WARMUP_MAX_MS = 5_000
 // 预热只为「高带宽链路的爬坡」服务：方向预算够大时才预热，否则跳过。
 // 判据是字节而不是比例——产线预算以 GiB 计，比例扣减对它们没有意义；而测试或极小预算下
 // 预热会直接吃掉本该用于测量的额度，把可用窗口压到测不出读数。
-export const STABILIZE_MIN_BUDGET_BYTES = 1024 * 1024
-// 预热占用的字节上限：够让链路爬到稳定吞吐，又不会明显抬高该方向的流量。
-export const STABILIZE_MAX_BYTES = 512 * 1024
-// 预热时间窗短于这个值就不预热：太短的窗口等不到爬坡结束，只是白花流量。
-export const STABILIZE_MIN_SLICE_MS = 400
+export const WARMUP_MIN_BUDGET_BYTES = 1024 * 1024
+// 安全帽的换算系数：每毫秒字节数。万兆（10 Gbps）链路是 1.25 MB/ms，这里取两倍
+// （≈20 Gbps），于是安全帽只在「比万兆还快一倍」的链路上才会先于时间触发，含万兆在内的
+// 正常链路一律由时间结束预热；同时它仍然是兜底——宿主若忽略 `deadlineMs` 持续回传，
+// 单方向最多传到 `预热时长 × 2.5 MB`（默认配置 3.75 GB，且仍受该方向字节预算封顶）。
+export const WARMUP_BYTES_PER_MS = 2_500_000
+
+/**
+ * 预热字节安全帽。正常链路上远大于该时长内真实能收到的字节，只在异常高速链路或宿主异常
+ * 回执（忽略截止时间）时兜底，正常链路上永远由时间结束预热。
+ */
+export function warmupCapBytes(warmupMs: number): number {
+  return Number.isSafeInteger(warmupMs) && warmupMs > 0 ? warmupMs * WARMUP_BYTES_PER_MS : 0
+}
+
+// 配置以字符串注入（`import.meta.env` 只给字符串）；数值形状同样接受，日后改为从契约对象下发
+// 时不必再改解析。空串、空白串与其他类型一律当缺失。
+function warmupNumber(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return raw
+  }
+  return typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : Number.NaN
+}
+
+/**
+ * 读预热时长配置。只认正整数：缺失、非数字、零与负数一律回落 `WARMUP_DEFAULT_MS`；越界值夹到
+ * `[WARMUP_MIN_MS, WARMUP_MAX_MS]` 边界，不报错——预热时长不影响正确性，夹到边界比让构建
+ * 失败有用。
+ */
+export function readWarmupMs(raw: unknown): number {
+  const value = warmupNumber(raw)
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    return WARMUP_DEFAULT_MS
+  }
+  return Math.min(WARMUP_MAX_MS, Math.max(WARMUP_MIN_MS, value))
+}
+
+// 生效的预热时长。构建期由 `VITE_PRECISION_SPEED_WARMUP_MS` 注入；宿主测试以纯 Node 加载时
+// 没有 `import.meta.env`，先探测再读（与 `network-diagnostics.ts` 同一写法）。
+const warmupEnv: unknown = typeof import.meta.env === 'undefined'
+  ? undefined
+  : import.meta.env.VITE_PRECISION_SPEED_WARMUP_MS
+
+export const CONFIGURED_WARMUP_MS: number = readWarmupMs(warmupEnv)
 
 export const PRE_MEASUREMENT_BUDGET_MS = CONNECTION_LIMIT_MS + CANDIDATE_REQUEST_LIMIT_MS
   + SELECTION_WINDOW_MS + LATENCY_SAMPLE_COUNT * PING_LIMIT_MS
@@ -147,9 +199,15 @@ export const PRE_MEASUREMENT_LIMIT_MS = PRE_MEASUREMENT_BUDGET_MS + ROUND_MARGIN
  * 一轮的墙钟上限：前序阶段上限之和 + 两个方向的稳定期 + 两个方向的 Hub 名义窗口 + 调度余量。
  * 双向窗口与稳定期各自独立计入，所以前序阶段即使把自身预算全部用完，也不会挤掉任一个
  * 方向的测量窗口。
+ *
+ * 稳定期部分取**生效的**预热配置值：预热配置调大时整轮上限必须同步变大，否则多出来的预热
+ * 时间会从后一个方向的名义窗口里扣。`warmupMs` 参数只为用例注入不同配置，生产调用走默认值。
  */
-export function roundBudgetMs(budget: Pick<CandidateBudget, 'downloadMaxMs' | 'uploadMaxMs'>): number {
-  return PRE_MEASUREMENT_BUDGET_MS + 2 * STABILIZE_MAX_MS
+export function roundBudgetMs(
+  budget: Pick<CandidateBudget, 'downloadMaxMs' | 'uploadMaxMs'>,
+  warmupMs: number = CONFIGURED_WARMUP_MS,
+): number {
+  return PRE_MEASUREMENT_BUDGET_MS + 2 * warmupMs
     + budget.downloadMaxMs + budget.uploadMaxMs + ROUND_MARGIN_MS
 }
 
