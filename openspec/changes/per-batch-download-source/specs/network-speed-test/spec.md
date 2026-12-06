@@ -21,12 +21,12 @@
 #### Scenario: 直链下行源被接受
 
 - **WHEN** 响应顶层带 `download: { url: "https://direct.example.invalid/firmware/ios.ipsw", source: "direct" }`，其中地址落在与节点不同的另一台主机上
-- **THEN** 客户端接受该批次，并按直链协议测量：`Range` 分段、每段只接受 `206`，URL 上不带 `?size=`。协议只由 `source` 决定，与主机名、路径形状无关。
+- **THEN** 客户端接受该批次，并按直链协议测量：`Range` 分段、每段只接受 `206`，URL 上不带 `?size=`。协议只由 `source` 决定，与主机名、路径形状无关。`direct` 是「外部文件直链」这一种取数方式，不是某个供应商或某台主机：地址只取响应下发的 `url`，客户端不含任何具体域名，换 CDN 或厂商只改部署配置。
 
 #### Scenario: 下载源缺失或不合形
 
-- **WHEN** 响应没有 `download`，或 `download.url` 不是 https、带 query（如 `?size=1`）、带 fragment、带凭据、指向裸 origin，或 `download.source` 缺失、不是 `direct`/`node`、大小写不符（如 `DIRECT`）、或取旧供应商值（如 `tuna`、`apple`）或其它白名单外的值，或 `download` 夹带 `url`/`source` 以外的键
-- **THEN** 整批按坏响应拒收，本轮不发起任何探测或吞吐请求。
+- **WHEN** 响应没有 `download`，或 `download.url` 不是 https、带 query（如 `?size=1`）、带 fragment、带凭据、指向裸 origin，或 `download.source` 缺失、不是 `direct`/`node`、大小写不符（如 `DIRECT`）、或取已下线的历史供应商值（如 `tuna`、`apple`）或其它白名单外的值，或 `download` 夹带 `url`/`source` 以外的键
+- **THEN** 整批按坏响应拒收，本轮不发起任何探测或吞吐请求。合法取值只有 `direct` 与 `node`；`tuna`、`apple` 一类旧供应商名属于历史值，不保留别名或兼容分支。
 
 #### Scenario: 直链故障不做运行时回退
 
