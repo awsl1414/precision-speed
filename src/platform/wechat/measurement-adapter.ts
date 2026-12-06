@@ -341,15 +341,22 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
 
   function download(identity: RoundIdentity, limits: PhaseLimits): RoundOperation<unknown> {
     const { deadlineMs, maxBytes } = limits
-    const endpoint = identity.download
-    if (!endpoint || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || deadlineMs <= clock.now()) {
+    const source = identity.download.source
+    // 两种来源各只有一条取址路径，不存在「候选有就用候选」的回退：
+    // - `direct`：批次级地址，整轮量同一个部署方配置的文件；
+    // - `node`：本候选自己的 `/download`，下行与上行落在同一节点。
+    // 地址缺失说明发布方与契约不一致——DTO 已按各自模式校验，这里只是防止上游构造出错。
+    const endpoint = source === 'node' ? identity.candidateDownload : identity.download
+    if (!endpoint?.url || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || deadlineMs <= clock.now()) {
       return rejected('download unavailable')
     }
+    // 上面已判过非空，收窄成字符串后闭包里才不用反复判。
+    const downloadUrl = endpoint.url
     const startedAt = clock.now()
-    // 协议按响应级 `download.source` 分派，只有两种：`direct` 直链走 Range 分段，`node` 节点认
-    // 自己的 `?size=`。来源取值已由 DTO 白名单收口，未知值到不了这里；将来若要新增一种另写
-    // 协议的来源，必须在此显式列出，否则它会默认落进直链路径。
-    const direct = endpoint.source !== 'node'
+    // 协议按来源分派，只有两种：`direct` 直链走 Range 分段，`node` 节点认自己的 `?size=`。
+    // 来源取值已由 DTO 白名单收口，未知值到不了这里；将来若要新增一种另写协议的来源，
+    // 必须在此显式列出，否则它会默认落进直链路径。
+    const direct = source !== 'node'
     let task: MeasurementRequestTask | undefined
     let cancelWatchdog: (() => void) | undefined
     let settled = false
@@ -465,7 +472,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       segmentSentAt = now
       try {
         task = request({
-          url: endpoint.url,
+          url: downloadUrl,
           method: 'GET',
           header: {
             // 直链认 Range 不认 `?size=`；以精确字节区间推进，不看 Content-Length。
@@ -572,7 +579,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       const now = clock.now()
       try {
         task = request({
-          url: `${endpoint.url}?size=${maxBytes}&r=${random()}`,
+          url: `${downloadUrl}?size=${maxBytes}&r=${random()}`,
           method: 'GET',
           header: {
             'accept': 'application/octet-stream',

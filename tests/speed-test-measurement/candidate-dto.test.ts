@@ -54,7 +54,7 @@ function envelope(node: Record<string, unknown>, batch: Record<string, unknown> 
   }
 }
 
-test('批次级 download 解析为下载源与来源，与候选同级', () => {
+test('批次级 download 解析为来源；直链带地址，节点不带', () => {
   const parsed = parse(envelope(candidate()))!
   assert.ok(parsed)
   assert.equal(parsed.download.url, DOWNLOAD)
@@ -62,13 +62,9 @@ test('批次级 download 解析为下载源与来源，与候选同级', () => {
   assert.equal(parsed.download.hostname, 'files.example.invalid')
   assert.equal(parsed.download.explicitPort, null)
   assert.equal(parsed.download.effectivePort, 443)
-  // 下载源不挂在候选上：候选只有上传端点。
+  // 直链模式下候选不带下行地址：整轮量同一个部署方配置的文件。
   assert.equal(parsed.candidates[0].upload?.url, `https://${HOST}:${PORT}/upload`)
   assert.equal('download' in parsed.candidates[0], false)
-
-  // 节点来源按同一形状解析，只是标签不同。
-  const node = parse(envelope(candidate(), { download: { url: `https://${HOST}:${PORT}/download`, source: 'node' } }))!
-  assert.equal(node.download.source, 'node')
 
   // 直链落在另一台主机上同样被接受：校验只看 `source` 与 URL 形状，不靠主机名猜协议。
   const other = parse(envelope(candidate(), { download: { url: OTHER_DIRECT_DOWNLOAD, source: 'direct' } }))!
@@ -77,6 +73,30 @@ test('批次级 download 解析为下载源与来源，与候选同级', () => {
   assert.equal(other.download.source, 'direct')
   assert.equal(other.download.hostname, 'static.example.invalid')
   assert.equal(other.candidates.length, 1)
+})
+
+test('节点模式：批次级只有来源，每条候选必带自己的 downloadUrl', () => {
+  const nodeBatch = { download: { source: 'node' } }
+  const withAddress = parse(envelope(
+    candidate({ downloadUrl: `https://${HOST}:${PORT}/download` }),
+    nodeBatch,
+  ))!
+  assert.ok(withAddress)
+  // 节点模式下响应级没有地址：下行地址逐条候选给出。
+  assert.equal(withAddress.download.url, undefined)
+  assert.equal(withAddress.download.source, 'node')
+  assert.equal(withAddress.candidates[0].download?.url, `https://${HOST}:${PORT}/download`)
+  assert.equal(withAddress.candidates[0].download?.source, 'node')
+
+  // 节点模式下候选缺地址就是整批拒绝：没有回退到批次级的第二条路径。
+  assert.equal(parse(envelope(candidate(), nodeBatch)), undefined)
+  // 节点模式的批次级不得再发一份地址，否则客户端会面对两条路径。
+  assert.equal(parse(envelope(
+    candidate({ downloadUrl: `https://${HOST}:${PORT}/download` }),
+    { download: { url: `https://${HOST}:${PORT}/download`, source: 'node' } },
+  )), undefined)
+  // 直链模式下候选带地址同样拒绝：两种模式各只有一条路径。
+  assert.equal(parse(envelope(candidate({ downloadUrl: `https://${HOST}:${PORT}/download` }))), undefined)
 })
 
 test('下载源缺失、非 https、带 query/fragment 或不是文件路径时整批拒绝', () => {
@@ -116,12 +136,7 @@ test('下载源缺失、非 https、带 query/fragment 或不是文件路径时�
   }
 })
 
-test('候选缺 downloadUrl 不再影响解析（该字段已下线），uploadUrl 仍按旧规则可选', () => {
-  // T114 之后候选上不再下发 downloadUrl；即使有残留字段也不会被当成端点。
-  const withStale = parse(envelope(candidate({ downloadUrl: `https://${HOST}:${PORT}/download` })))!
-  assert.ok(withStale)
-  assert.equal('download' in withStale.candidates[0], false)
-
+test('候选上行端点仍按旧规则可选', () => {
   const noUpload = parse(envelope(candidate({ uploadUrl: undefined })))!
   assert.ok(noUpload)
   assert.equal(noUpload.candidates[0].upload, undefined)

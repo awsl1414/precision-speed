@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measurement-adapter.ts'
-import { ascii, candidate, DIRECT, downloadSource, fakeClock, fakeConnectSocket, fakeRequester, HOST, identity, NODE_DOWNLOAD, nodeDownloadSource, PORT, zeros } from './fixture.ts'
+import { ascii, candidate, candidateDownload, DIRECT, downloadSource, fakeClock, fakeConnectSocket, fakeRequester, HOST, identity, NODE_DOWNLOAD, nodeBatchSource, PORT, zeros } from './fixture.ts'
 
 const LIMITS = { deadlineMs: 5000, maxBytes: 4096 }
 
@@ -314,7 +314,7 @@ test('download 直链 416 表示源已读完，用已完成段结算', async () 
 test('download 节点按剩余预算发一次 ?size= 请求，接受 200', async () => {
   const { clock, requester, instance } = adapter()
   const limits = { deadlineMs: 5000, maxBytes: 4096 }
-  const operation = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
+  const operation = instance.open(candidate(), { ...identity, download: nodeBatchSource(), candidateDownload: candidateDownload() }, limits).download(limits)
   // 节点单次请求，size 取整份剩余预算；不带 Range，那是直链的协议。
   assert.equal(requester.calls.length, 1)
   const call = requester.calls[0]!
@@ -341,7 +341,7 @@ test('download 节点按剩余预算发一次 ?size= 请求，接受 200', async
 test('download 节点完整响应以正文长度结算，8 字节标记与非 200 均失败', async () => {
   const { clock, requester, instance } = adapter()
   const limits = { deadlineMs: 5000, maxBytes: 100_000 }
-  const first = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
+  const first = instance.open(candidate(), { ...identity, download: nodeBatchSource(), candidateDownload: candidateDownload() }, limits).download(limits)
   clock.advance(100)
   requester.chunk(0, zeros(1024))
   clock.advance(50)
@@ -365,7 +365,7 @@ test('download 节点完整响应以正文长度结算，8 字节标记与非 20
     { statusCode: 200, data: undefined, header: {} },
   ]) {
     const { clock: stepClock, requester: stepRequester, instance: stepInstance } = adapter()
-    const operation = stepInstance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
+    const operation = stepInstance.open(candidate(), { ...identity, download: nodeBatchSource(), candidateDownload: candidateDownload() }, limits).download(limits)
     stepClock.advance(10)
     stepRequester.calls[0]!.options.success(response as never)
     assert.ok((await outcome(operation)) instanceof Error)
@@ -375,7 +375,7 @@ test('download 节点完整响应以正文长度结算，8 字节标记与非 20
 test('download 节点到点用已收分块结算，并 abort 剩余流量', async () => {
   const { clock, requester, instance } = adapter()
   const limits = { deadlineMs: 3000, maxBytes: 100_000 }
-  const operation = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
+  const operation = instance.open(candidate(), { ...identity, download: nodeBatchSource(), candidateDownload: candidateDownload() }, limits).download(limits)
   clock.advance(100)
   requester.chunk(0, zeros(512))
   clock.advance(1000)
@@ -518,7 +518,7 @@ test('下载请求按响应级来源分派：直链走 Range、节点走 size，
   expectRange(otherRun.requester.calls[0]!.options.header, 0, LIMITS.maxBytes - 1)
 
   const nodeRun = adapter()
-  nodeRun.instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, LIMITS).download(LIMITS)
+  nodeRun.instance.open(candidate(), { ...identity, download: nodeBatchSource(), candidateDownload: candidateDownload() }, LIMITS).download(LIMITS)
   assert.equal(nodeRun.requester.calls.length, 1)
   assert.equal(nodeRun.requester.calls[0]!.options.url, `${NODE_DOWNLOAD}?size=${LIMITS.maxBytes}&r=0.5`)
   assert.equal(nodeRun.requester.calls[0]!.options.header.range, undefined)

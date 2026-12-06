@@ -1,4 +1,4 @@
-import type { DownloadSource, RoundCandidate, RoundClock, RoundIdentity } from '../../src/features/speed-test/candidate-round-contract.ts'
+import type { CandidateDownload, DownloadSource, RoundCandidate, RoundClock, RoundIdentity } from '../../src/features/speed-test/candidate-round-contract.ts'
 import type {
   MeasurementConnectSocket,
   MeasurementConnectSocketOptions,
@@ -8,8 +8,8 @@ import type {
   MeasurementSocketTask,
 } from '../../src/platform/wechat/measurement-adapter.ts'
 
-// 与 Hub T114 投影一致的候选形状：候选只声明 wss 与 HTTPS 上传端点，两者同主机同端口。
-// 下载源与 candidates 同级，属于批次而不是候选。
+// 与 Hub 投影一致的候选形状：候选只声明 wss 与 HTTPS 上传端点，两者同主机同端口。
+// 下行地址的归属由 `download.source` 决定：直链在批次级，节点在每条候选上。
 export const HOST = 'node-a.example.invalid'
 export const PORT = 51090
 // 下载源故意放在另一台主机：直链与节点不是同一台机器，同源检查不能覆盖它。
@@ -28,14 +28,19 @@ export function downloadSource(overrides: Partial<DownloadSource> = {}): Downloa
   }
 }
 
-export function nodeDownloadSource(overrides: Partial<DownloadSource> = {}): DownloadSource {
+/** 节点模式没有批次级地址，只有来源标签。 */
+export function nodeBatchSource(): DownloadSource {
+  return { source: 'node' }
+}
+
+/** 节点模式下一条候选自己的下行地址。 */
+export function candidateDownload(): CandidateDownload {
   return {
     url: NODE_DOWNLOAD,
     hostname: HOST,
     explicitPort: PORT,
     effectivePort: PORT,
     source: 'node',
-    ...overrides,
   }
 }
 

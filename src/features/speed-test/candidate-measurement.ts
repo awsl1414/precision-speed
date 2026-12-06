@@ -111,8 +111,10 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
       snapshotVersion: batch.snapshotVersion,
       measurementRound: batch.measurementRound,
       endpointFingerprint,
-      // 本轮的下载源随 identity 下达：适配器只按收到的 URL 下载，不参与同源检查，也不回退。
+      // 本轮的下行安排随 identity 下达：直链模式取批次级地址，节点模式取本候选自己的。
+      // 适配器只按收到的 URL 下载，不参与同源检查，也不回退。
       download: batch.download,
+      ...(candidate.download ? { candidateDownload: candidate.download } : {}),
     })
     const { budget } = candidate
     const totalBytes = budget.totalMaxBytes

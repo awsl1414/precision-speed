@@ -34,9 +34,14 @@ export interface CandidateEndpoint {
 // 判），否则它会静默落进直链路径。
 export type DownloadSourceKind = 'direct' | 'node'
 
-/** 批次级下载源：地址加一个显式的来源标签。 */
-export interface DownloadSource extends CandidateEndpoint {
+/** 批次级下载源：来源标签必填；只有直链模式带地址。 */
+export interface DownloadSource extends Partial<CandidateEndpoint> {
   readonly source: DownloadSourceKind
+}
+
+/** 节点模式下一条候选自己的下行地址（该节点的 `/download`）；直链模式没有这个字段。 */
+export interface CandidateDownload extends CandidateEndpoint {
+  readonly source: 'node'
 }
 
 export interface RoundCandidate {
@@ -49,8 +54,10 @@ export interface RoundCandidate {
   readonly socket: CandidateEndpoint
   readonly control: { readonly kind: 'https-request', readonly endpoint: CandidateEndpoint } | { readonly kind: 'socket' }
   // 候选只声明上传端点，由 Hub 按 T5 实测协议投影，与 socket 同主机同端口。
-  // 下载端点不再挂在候选上：它是批次级来源，见 `CandidateBatch.download`。
   readonly upload?: CandidateEndpoint
+  // 节点模式下本候选自己的下行地址：下行与上行必须落在同一节点，成绩才归得到正确的主机。
+  // 直链模式没有这个字段，地址在批次级 `download`。两者互斥，不存在「有就用候选」的回退。
+  readonly download?: CandidateDownload
   readonly budget: CandidateBudget
 }
 
@@ -66,7 +73,10 @@ export interface RoundBinding {
 
 /** 适配器按这一轮的身份构造读数：绑定令牌之外还带本轮唯一下载源。 */
 export interface RoundIdentity extends RoundBinding {
+  // 本轮的下行安排：直链模式是批次级地址，节点模式逐条候选各带各的。
+  // 适配器按 `source` 分派协议，按候选是否带 `download` 取地址，不做回退。
   readonly download: DownloadSource
+  readonly candidateDownload?: CandidateDownload
 }
 
 export interface CandidateBatch {

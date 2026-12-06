@@ -1,4 +1,4 @@
-import type { CandidateBudget, CandidateEndpoint, DownloadSource, DownloadSourceKind, RoundCandidate } from '../../features/speed-test/candidate-round-contract.ts'
+import type { CandidateBudget, CandidateDownload, CandidateEndpoint, DownloadSource, DownloadSourceKind, RoundCandidate } from '../../features/speed-test/candidate-round-contract.ts'
 import { MAX_BATCH_CANDIDATES } from '../../features/speed-test/candidate-round-contract.ts'
 
 export const CANDIDATE_BODY_MAX_BYTES = 32 * 1024
@@ -89,14 +89,14 @@ function budget(value: unknown): CandidateBudget | undefined {
 
 type ThroughputEndpoint = Pick<RoundCandidate, 'upload'>
 
-// 批次级下载源：与 `candidates` 同级的一个精确文件地址（部署方配置的直链或节点）加一个来源标签。
-// - `download` 必须存在且只带 `url` 与 `source`：缺失、夹带其它键或来源值未知都说明发布方
-//   与契约不一致，整批拒绝。
-// - `url` 必须是 https 绝对地址，且无 query、无 fragment：直链本身是稳定资源，带查询串或
-//   片段说明它不是预期的那份文件，而客户端只按收到的 URL 下载，无法在运行时校验目标。
-// - 必须有路径：裸 origin 或根路径不构成一次下载。
-// - `source` 是协议族：`direct` 走 Range 分段读，`node` 走自己的 `?size=`；客户端按它分派，
-//   不靠比对主机名或 URL 形状猜。除白名单外不为某一来源写单独校验。
+// 批次级下载源：与 `candidates` 同级的一个来源标签，直链模式下另带一个精确文件地址。
+// - `source` 必填且只能是 `direct` / `node`，它决定客户端走哪条协议。
+// - `direct` 必须带 `url`：https 绝对地址、无 query、无 fragment、有文件路径。直链本身是稳定
+//   资源，带查询串或片段说明它不是预期的那份文件，而客户端只按收到的 URL 下载，无法在运行时
+//   校验目标。裸 origin 或根路径不构成一次下载。
+// - `node` **不得**带 `url`：地址在每条候选的 `downloadUrl`，下行与上行必须落在同一节点，
+//   成绩才归得到正确的主机。发布方两种都给会让客户端面对两条路径，整批拒绝。
+// 除 `url` 与 `source` 外夹带其它键同样整批拒绝。
 // 这里不复用 `CandidateEndpoint` 的同源规则：直链与节点本来就不是同一台主机。
 const DOWNLOAD_SOURCE_KINDS: readonly DownloadSourceKind[] = ['direct', 'node']
 
@@ -108,9 +108,28 @@ function downloadSource(value: unknown): DownloadSource | undefined {
   if (typeof kind !== 'string' || !DOWNLOAD_SOURCE_KINDS.includes(kind as DownloadSourceKind)) {
     return
   }
+  if (kind === 'node') {
+    // 节点模式的地址逐条候选给出，响应级不得再发一份。
+    return value.url === undefined ? { source: 'node' } : undefined
+  }
   const parsed = endpoint(value.url, 'https')
   return parsed && /^https:\/\/[^/]+\/.+/i.test(parsed.url)
-    ? { ...parsed, source: kind as DownloadSourceKind }
+    ? { ...parsed, source: 'direct' }
+    : undefined
+}
+
+// 节点模式下一条候选自己的下行地址。只有 `source: node` 时允许出现：
+// 直链模式整轮量同一个部署方地址，候选带地址会让客户端面对两条路径。
+function candidateDownload(value: unknown, kind: DownloadSourceKind): CandidateDownload | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (kind !== 'node') {
+    return undefined
+  }
+  const parsed = endpoint(value, 'https')
+  return parsed && /^https:\/\/[^/]+\/.+/i.test(parsed.url)
+    ? { ...parsed, source: 'node' }
     : undefined
 }
 
@@ -128,11 +147,11 @@ function readThroughput(uploadUrl: unknown, hostname: string): ThroughputEndpoin
   return { upload }
 }
 
-function readNode(node: unknown, batchExpiresAtMs: number): RoundCandidate | undefined {
+function readNode(node: unknown, batchExpiresAtMs: number, downloadKind: DownloadSourceKind): RoundCandidate | undefined {
   if (!record(node)) {
     return
   }
-  const { id, label, operator, province, city, adapterId, expiresAtMs, socketUrl, control, uploadUrl } = node
+  const { id, label, operator, province, city, adapterId, expiresAtMs, socketUrl, control, uploadUrl, downloadUrl } = node
   if (!token(id) || !text(label) || !nullableText(operator) || !nullableText(province) || !nullableText(city)
     || !token(adapterId) || !integer(expiresAtMs, batchExpiresAtMs) || !record(control)) {
     return
@@ -142,13 +161,30 @@ function readNode(node: unknown, batchExpiresAtMs: number): RoundCandidate | und
   if (!socket || !limits) {
     return
   }
+  // 节点模式下每条候选必须带自己的下行地址：下行与上行落在同一节点，成绩才归得到正确的主机。
+  // 直链模式下候选不得带地址——两种模式各只有一条路径，给两个地址等于让客户端选。
+  const download = candidateDownload(downloadUrl, downloadKind)
+  if (downloadKind === 'node' ? !download : downloadUrl !== undefined) {
+    return
+  }
   // 上传端点必须与 socket 完全同主机：只声明一侧或换了主机说明发布方没有完整能力，
   // 客户端不接受半套端点，避免一条方向有事实、另一条靠猜。
   const throughput = readThroughput(uploadUrl, socket.hostname)
   if (throughput === null) {
     return
   }
-  const common = { id, label, operator, province, city, adapterId, socket, ...throughput, budget: limits }
+  const common = {
+    id,
+    label,
+    operator,
+    province,
+    city,
+    adapterId,
+    socket,
+    ...throughput,
+    ...(download ? { download } : {}),
+    budget: limits,
+  }
   if (control.kind === 'https-request') {
     const https = endpoint(control.url, 'https')
     if (https?.hostname === socket.hostname) {
@@ -193,7 +229,7 @@ export function parseCandidateDtoV1(body: ArrayBuffer): CandidateDtoV1 | undefin
   const ids = new Set<string>()
   const destinations = new Set<string>()
   for (const node of data.candidates as unknown[]) {
-    const candidate = readNode(node, data.expiresAtMs)
+    const candidate = readNode(node, data.expiresAtMs, download.source)
     if (!candidate) {
       return
     }
