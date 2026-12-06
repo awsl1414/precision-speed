@@ -18,8 +18,10 @@ import { describeWriteError } from './write.ts'
  * 也不会绕过 R7 的一次性确认语义。
  *
  * 只覆盖 R7 的写操作。页面提交的话题、图片与测速记录按既有 DTO 形状原样透传，
- * 不在客户端剥离或改写：Hub 目前只实现了话题字段，图片与测速记录由 Hub 判定
- * 未知字段并拒绝本次提交，页面再按错误码如实反馈，不把拒绝伪装成成功。
+ * 不在客户端剥离或改写；Hub 判定为未知或非法的字段按错误码如实反馈，不把拒绝伪装成成功。
+ *
+ * 页面有两种确认来源：`WriteCommand` 直接可发送；`WritePreparation` 要先用会话凭据
+ * 在本地准备（典型是上传图片换成 `imageIds`）才能得到命令。
  */
 
 interface SubmitInput {
@@ -167,9 +169,12 @@ export function createHubCommunityWriter(
   const { identity, client } = runtime
   let active: object | undefined
   // R7 的动作键在 `prepare` 时就锁定，重复 `prepare` 同键会得到 CONFLICT。
-  // 因此把句柄按命令对象缓存：同一条命令再次确认时复用原句柄，只有新命令才重新准备。
+  // 因此把句柄按对象缓存（原始 source 与它解析出的命令都登记）：同一次确认再次到来时
+  // 复用原句柄，只有新命令才重新准备。
   const handles = new WeakMap<object, ConfirmedAction<unknown>>()
   const actionsByCommand = new WeakMap<object, { readonly key: string, readonly startedAtMs: number }>()
+  // 准备结果也按准备对象缓存：重复准备会换动作键，等于换一条新写入，重试就可能发两帖。
+  const commands = new WeakMap<object, WriteCommand<CommunityWriteOperation>>()
 
   function createConfirmation(onChange: (state: ConfirmationState) => void) {
     let current: object | undefined
@@ -193,9 +198,6 @@ export function createHubCommunityWriter(
         return { status: 'failed', message: '另一项操作正在确认，请稍后重试。', error: { code: 'UNAVAILABLE', retryable: true } }
       }
       const op = source.op
-      if ('prepare' in source) {
-        return { status: 'failed', message: '暂时无法完成该操作，请稍后重试。', error: { code: 'UNAVAILABLE', retryable: true } }
-      }
       const turn = {}
       current = active = turn
       const relevant = () => current === turn && !disposed
@@ -220,27 +222,61 @@ export function createHubCommunityWriter(
         if (identity.currentCredential()?.sessionToken !== sessionToken) {
           return { status: 'failed', message: '登录已失效。请再次确认并重新登录。', error: { code: 'AUTH_REQUIRED', retryable: false } }
         }
+
+        // 准备工作（上传配图换 `imageIds`）依赖会话凭据，所以排在 `ensureSession` 之后；
+        // 它又必须早于 `authorize`：页面在 authorize 里才拿到最终命令，并据它登记「提交中」的草稿。
+        let command: WriteCommand<CommunityWriteOperation>
+        if ('prepare' in source) {
+          const resolved = commands.get(source)
+          if (resolved) {
+            command = resolved
+          }
+          else {
+            const next = await source.prepare(access)
+            if (!relevant()) {
+              return { status: 'ignored' }
+            }
+            if ('message' in next) {
+              // 空文案是页面约定：用户取消上传，不是失败，草稿保留。
+              if (!next.message) {
+                return { status: 'cancelled' }
+              }
+              // 准备阶段的拒绝只带文案，没有结构化错误码，这里只按「输入没能组装成写入」归类；
+              // 文案原样交给页面，不改写成「暂时无法完成该操作」这种指不出原因的说法。
+              return { status: 'failed', message: next.message, error: { code: 'BAD_REQUEST', retryable: false } }
+            }
+            command = next
+            commands.set(source, command)
+          }
+        }
+        else {
+          command = source
+        }
+
         const denied = authorize?.(sessionToken)
         if (denied) {
           return { status: 'failed', message: denied, error: { code: 'FORBIDDEN', retryable: false } }
         }
 
-        // 原命令已有句柄时直接复用；新命令才取动作键并准备一次。
-        let handle = handles.get(source)
+        // 已有句柄时直接复用；新命令才取动作键并准备一次。
+        let handle = handles.get(source) ?? handles.get(command)
         if (!handle) {
           const key = runtime.createActionKey()
           if (!key) {
             return { status: 'failed', message: '暂时无法完成操作，请稍后重试。', error: { code: 'UNAVAILABLE', retryable: true } }
           }
           const action = { key, startedAtMs: now() }
-          const prepared = prepare(client, op, source.input, action)
+          const prepared = prepare(client, op, command.input, action)
           if (!prepared.ok || !prepared.value) {
             const error = pageFailure(prepared.error ?? { code: 'BAD_REQUEST', retryable: false })
             return { status: 'failed', message: describeWriteError(error, op), error }
           }
           handle = prepared.value
+          // 句柄按原始 `source`（可能是准备对象）登记：同一次确认再次到来时不会重新准备，
+          // 动作键因此不变。同时按解析出的命令登记，因为页面重试时手里只有那条命令。
           handles.set(source, handle)
-          actionsByCommand.set(source, action)
+          handles.set(command, handle)
+          actionsByCommand.set(command, action)
         }
 
         const task = client.confirm(handle)
@@ -256,9 +292,9 @@ export function createHubCommunityWriter(
         // 只有结果未知才把动作记到命令上，让页面保留原输入并提示再次确认；
         // 再次确认会命中上面的句柄缓存，用原动作键重试，不会换键补发。
         if (result.attribution === 'unknown') {
-          const action = actionsByCommand.get(source)
+          const action = actionsByCommand.get(command)
           if (action) {
-            source.attempt = { actionKey: action.key, startedAtMs: action.startedAtMs, nickname: '', uncertain: true }
+            command.attempt = { actionKey: action.key, startedAtMs: action.startedAtMs, nickname: '', uncertain: true }
           }
         }
         const error = pageFailure(result.error)
