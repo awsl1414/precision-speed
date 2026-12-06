@@ -1,5 +1,5 @@
 import type { HubFailure } from '../../platform/hub/failure.ts'
-import type { EnsureSessionResult, IdentityPrompt } from '../identity/contracts.ts'
+import type { EnsureSessionResult } from '../identity/contracts.ts'
 import type { CommunityCategory, ReplyItem } from './contracts.ts'
 import type { TopicChoice } from './hub-r7-contract.ts'
 import type { ScoreReport } from './score-report.ts'
@@ -149,14 +149,23 @@ export function describeWriteError(error: WriteFailure, op: Operation): string {
   }
 }
 
+/**
+ * 操作面状态：一次确认是否正在提交。
+ *
+ * 登录提示不在这一层，它是身份面的 `snapshot.prompt`，页面直接订阅 `identity` 取得。
+ * 两者混在一起时，由 gate 触发的提示要经写入器的订阅转发，`guardOperation` 不经过确认
+ * 流程就永远送不到页面，同时把操作面误标成忙碌。
+ */
 export interface ConfirmationState {
-  busy: boolean
-  prompt: IdentityPrompt | null
+  readonly busy: boolean
 }
 
 /**
  * 写操作的确认句柄。页面只经它提交意图：`confirm` 返回业务结果，
- * `login`/`cancelLogin` 只驱动登录提示，`dispose` 释放订阅并忽略迟到回包。
+ * `login`/`cancelLogin` 只驱动登录提示，`dispose` 取消在途请求并忽略迟到回包。
+ *
+ * 提示不从这里发出：需要登录时 `confirm` 由 gate 走 `ensureSession`，提示写进身份面，
+ * 页面订阅身份面即可上屏；登录成功后 gate 继续原动作，`confirm` 的 Promise 照常结算。
  */
 export interface CommunityConfirmation {
   readonly confirm: <Op extends Operation>(
@@ -168,4 +177,5 @@ export interface CommunityConfirmation {
   readonly dispose: () => void
 }
 
+/** `onChange` 只报告操作面的提交占用，不转发登录提示。 */
 export type CommunityConfirmationFactory = (onChange: (state: ConfirmationState) => void) => CommunityConfirmation

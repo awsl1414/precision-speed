@@ -4,8 +4,7 @@ import type { TextareaEvent } from '../../features/community-hashtags/compose-bo
 import type { BodyTopicTrigger, DraftTopicSelection } from '../../features/community-hashtags/index'
 import type { CommunityImageSelectionFailure, CommunityImageSource, CommunityMediaSnapshot } from '../../features/community-media/index'
 import type { CommunityCategory } from '../../features/community/index'
-import type { IdentityPrompt } from '../../features/identity/index'
-import { computed, nextTick, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
+import { computed, nextTick, onLoad, onResize, onShow, onUnload, ref, watch } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
 import AppHeader from '../../components/AppHeader.vue'
 import BottomActionBar from '../../components/BottomActionBar.vue'
@@ -31,6 +30,7 @@ import { bindCommunityOwnership } from '../../features/community/ownership'
 import { formatTextLimitHint, textLimits } from '../../features/community/text-draft'
 import { hubHistoryResults, speedUnitPreference } from '../../features/history/runtime'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
+import { useCommunityLoginPrompt } from '../../features/identity/use-community-login-prompt.ts'
 import { goBack, openPage, selectTab, syncTabBar } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
@@ -40,13 +40,14 @@ const categories = Object.keys(categoryLabels) as CommunityCategory[]
 const layout = ref(readWindowLayout())
 const sheetTopInset = computed(() => layout.value.statusBarHeight + layout.value.navigationBarHeight)
 const { identity } = communitySources
+// 登录提示属于身份面，页面直接订阅；写入器的 `confirm` 不再转发提示。
+const { prompt, login, cancelLogin, dispose: disposeLoginPrompt } = useCommunityLoginPrompt(identity)
 const current = ref(createAuthorDraft(undefined, createComposeImages))
 const draft = computed(() => current.value.text)
 const titleLimitLabel = computed(() => formatTextLimitHint(draft.value.title, textLimits.title))
 const bodyLimitLabel = computed(() => formatTextLimitHint(draft.value.body, textLimits.post))
 const confirmationOpen = ref(false)
 const busy = ref(false)
-const prompt = ref<IdentityPrompt | null>(null)
 const error = ref('')
 const navigating = ref(false)
 const account = ref<string>()
@@ -193,10 +194,7 @@ const viewer = bindCommunityOwnership(identity, (token) => {
   imageSnapshot.value = current.value.images?.getSnapshot()
 })
 
-const confirmation = communitySources.confirmations((state) => {
-  prompt.value = state.prompt
-  syncTabBar(confirmationOpen.value)
-})
+const confirmation = communitySources.confirmations(() => {})
 const submission = createAuthorDraftSubmission({ identity, author: communitySources.author, confirmation, retain: authorDrafts.retain })
 
 function bindImages() {
@@ -356,9 +354,18 @@ onShow(() => {
 onResize(() => {
   layout.value = readWindowLayout()
 })
+// 登录提示是独立的覆盖层：`covered` 只盖住页面内容，tab 栏显隐仍由 `syncTabBar` 控制。
+// 提示出现/消失与确认弹层同权参与；卸载后订阅已解除，这里再按 `unloaded` 兜一层。
+watch(prompt, () => {
+  if (unloaded) {
+    return
+  }
+  syncTabBar(!!prompt.value || confirmationOpen.value)
+})
 onUnload(() => {
   unloaded = true
   confirmation.dispose()
+  disposeLoginPrompt()
   unsubscribeImages?.()
   if (leavingForSpeed || current.value.attempt || current.value.post) {
     current.value.images?.cancelUpload()
@@ -1177,7 +1184,7 @@ async function back() {
       <text v-if="!recovering && !retryingReview" class="compose-preview__visibility">{{ confirmationVisibility }}</text>
       <text v-if="error" class="compose-form__error" role="alert">{{ error }}</text>
     </ActionOverlay>
-    <IdentityLogin :prompt="prompt" @login="confirmation.login" @cancel="confirmation.cancelLogin" />
+    <IdentityLogin :prompt="prompt" @login="login" @cancel="cancelLogin" />
   </view>
 </template>
 

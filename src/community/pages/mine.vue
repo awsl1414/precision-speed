@@ -16,6 +16,8 @@ import CommunityStatus from '../../features/community/CommunityStatus.vue'
 import { categoryLabels, CommunityReadError, formatCommunityTime } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
+import IdentityLogin from '../../features/identity/IdentityLogin.vue'
+import { useCommunityLoginPrompt } from '../../features/identity/use-community-login-prompt.ts'
 import { formatLatency, formatSpeed } from '../../features/speed-units/index'
 import { goBack, openPage, selectTab } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
@@ -23,6 +25,8 @@ import { readWindowLayout } from '../../platform/wechat/window-layout'
 definePageJson({ navigationBarTitleText: '我的发帖', disableScroll: true })
 
 const { identity } = communitySources
+// 发帖入口经 gate 弹登录提示，提示落在身份面，页面必须订阅才能上屏。
+const { prompt, login, cancelLogin, dispose: disposeLoginPrompt } = useCommunityLoginPrompt(identity)
 const images = useCommunityImageGroup()
 const { tiles } = images
 const layout = ref(readWindowLayout())
@@ -148,6 +152,7 @@ onUnload(() => {
   visible = false
   clear()
   viewer.dispose()
+  disposeLoginPrompt()
 })
 
 function more() {
@@ -336,6 +341,7 @@ async function returnToCommunity() {
         </template>
       </view>
     </scroll-view>
+    <IdentityLogin :prompt="prompt" @login="login" @cancel="cancelLogin" />
   </view>
 </template>
 

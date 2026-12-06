@@ -36,6 +36,12 @@ export interface CommunitySources {
   readonly gate: IdentityGate
   readonly reads: CommunityClient
   readonly author: CommunityAuthorSource
+  /**
+   * 写操作的确认句柄。只负责 `confirm`/`login`/`cancelLogin` 与提交占用，
+   * 不转发登录提示：提示是身份面 `snapshot.prompt`，页面直接订阅 `identity`（
+   * 见 `useCommunityLoginPrompt`）。经写入器转发会让 `guardOperation` 触发的提示
+   * 永远到不了页面，点击就像没反应。
+   */
   readonly confirmations: CommunityConfirmationFactory
   /**
    * 社区公开读的游客提升入口，页面只在打开列表页时调用一次。

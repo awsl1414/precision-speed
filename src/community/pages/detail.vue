@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { PostDetail, ReplyItem } from '../../features/community/index'
 import type { CommunityPageState } from '../../features/community/pager'
-import type { IdentityPrompt } from '../../features/identity/index'
 import type { ReportTarget } from '../../features/moderation/contracts.ts'
 import { computed, onHide, onLoad, onResize, onShow, onUnload, ref, watch } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
@@ -25,6 +24,7 @@ import { removePublicPost, useRemovedPublicPosts } from '../../features/communit
 import { textLimits, validateReplyDraft } from '../../features/community/text-draft'
 import { communityCommand } from '../../features/community/write'
 import IdentityLogin from '../../features/identity/IdentityLogin.vue'
+import { useCommunityLoginPrompt } from '../../features/identity/use-community-login-prompt.ts'
 import ReportPrompt from '../../features/moderation/ReportPrompt.vue'
 import { goBack, selectTab, syncTabBar, tabPaths } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
@@ -36,6 +36,8 @@ type Deletion
     | { kind: 'reply', key: string, command: ReturnType<typeof communityCommand<'community.deleteReply'>> }
 
 const { identity } = communitySources
+// 登录提示是身份面的状态：gate 在 `guardOperation`/`confirm` 里弹的提示都从这里上屏。
+const { prompt, login, cancelLogin, dispose: disposeLoginPrompt } = useCommunityLoginPrompt(identity)
 const images = useCommunityImageGroup()
 const { tiles } = images
 const removed = useRemovedPublicPosts()
@@ -59,9 +61,16 @@ const deleteKind = ref<Deletion['kind'] | ''>('')
 const deleteFeedback = ref('')
 const deleteBlocked = ref(false)
 const busy = ref(false)
-const prompt = ref<IdentityPrompt | null>(null)
 const reportTarget = ref<ReportTarget | null>(null)
 const contentActionTarget = ref<ReportTarget | null>(null)
+
+/**
+ * 页面级登录提示。
+ *
+ * 举报弹层里的登录由 `ReportPrompt` 自己订阅身份面渲染（它要把登录盖在自己的 sheet 上），
+ * 页面级只负责“打开举报弹层之前”的那次登录；两者同时画会把同一个提示叠两层。
+ */
+const pagePrompt = computed(() => prompt.value?.action === 'report' && reportTarget.value ? null : prompt.value)
 
 const {
   enabled: adEnabled,
@@ -120,8 +129,6 @@ const pendingDeletions = new Map<string, Deletion>()
 
 const confirmation = communitySources.confirmations((state) => {
   busy.value = state.busy
-  prompt.value = state.prompt
-  syncTabBar(replyOpen.value || !!deleteKind.value)
 })
 
 function closeReport() {
@@ -266,9 +273,19 @@ onHide(images.hide)
 onResize(() => {
   layout.value = readWindowLayout()
 })
+// 登录提示是一层覆盖，原生底栏不随它显隐：`BottomActionBar` 的 `covered` 只能盖住页面内容，
+// tab 栏的隐藏由 `syncTabBar` 控制。提示出现/消失要和 replyOpen/deleteKind 同权参与。
+// 卸载后不再调：`useCommunityLoginPrompt` 会在 onUnload 解除订阅，这里再按 `unloaded` 兜一层。
+watch(prompt, () => {
+  if (unloaded) {
+    return
+  }
+  syncTabBar(!!prompt.value || replyOpen.value || !!deleteKind.value)
+})
 onUnload(() => {
   unloaded = true
   confirmation.dispose()
+  disposeLoginPrompt()
   viewer.dispose()
   pager?.dispose()
 })
@@ -757,7 +774,7 @@ async function openTopic(topicId: string) {
     >
       <text v-if="deleteFeedback" class="community-write-error" role="alert">{{ deleteFeedback }}</text>
     </ActionOverlay>
-    <IdentityLogin :prompt="prompt" @login="confirmation.login" @cancel="confirmation.cancelLogin" />
+    <IdentityLogin :prompt="pagePrompt" @login="login" @cancel="cancelLogin" />
     <ReportPrompt :target="reportTarget" :bottom-inset="layout.bottomInset" :top-inset="sheetTopInset" @close="closeReport" />
   </view>
 </template>

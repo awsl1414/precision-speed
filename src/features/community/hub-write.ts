@@ -186,12 +186,17 @@ export function createHubCommunityWriter(
     let current: object | undefined
     let disposed = false
     let running: { cancel: () => void } | undefined
+    let reportedBusy = false
 
-    const unsubscribe = identity.subscribe((snapshot) => {
-      if (current && snapshot.prompt) {
-        onChange({ busy: true, prompt: snapshot.prompt })
+    // 只在提交占用真正变化时上报：取消登录、会话过期这类没发出写入的路径
+    // 不产生 `busy` 事件，页面也就不会在登录弹层背后看到「处理中」。
+    function reportBusy(busy: boolean) {
+      if (reportedBusy === busy) {
+        return
       }
-    })
+      reportedBusy = busy
+      onChange({ busy })
+    }
 
     async function confirm<Op extends CommunityWriteOperation>(
       source: WriteCommand<Op> | WritePreparation<Op>,
@@ -207,12 +212,14 @@ export function createHubCommunityWriter(
       const turn = {}
       current = active = turn
       const relevant = () => current === turn && !disposed
-      onChange({ busy: true, prompt: null })
 
       // 真正发写请求的一段。登录校验不在这里：它由动作目录声明、由 gate 统一执行，
       // 页面入口用的是同一个 gate，所以登录成功后能直接接着发出去，不需要用户再点一次。
       async function commit(credential: IdentityCredential): Promise<Outcome<Op>> {
         const { sessionToken } = credential
+        // 提交占用从真正发写入这段才置位：登录提示由身份面的 `prompt` 表示，
+        // 两者混用时按钮会在登录弹层后面被一并禁用。
+        reportBusy(true)
         if (identity.currentCredential()?.sessionToken !== sessionToken) {
           return { status: 'failed', message: authFailureMessage({ code: 'AUTH_REQUIRED', retryable: false }), error: { code: 'AUTH_REQUIRED', retryable: false } }
         }
@@ -330,10 +337,7 @@ export function createHubCommunityWriter(
         }
         if (relevant()) {
           current = undefined
-          onChange({ busy: false, prompt: null })
-        }
-        if (disposed) {
-          unsubscribe()
+          reportBusy(false)
         }
       }
     }
@@ -353,7 +357,6 @@ export function createHubCommunityWriter(
       if (active === current) {
         active = undefined
       }
-      unsubscribe()
     }
 
     return { confirm, login, cancelLogin, dispose }

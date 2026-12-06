@@ -13,6 +13,8 @@ import { createTopicFeed, filterTopicPosts } from '../../features/community-hash
 import { topicIdFromRoute } from '../../features/community-hashtags/topic-routing'
 import CommunityStatus from '../../features/community/CommunityStatus.vue'
 import { categoryLabels } from '../../features/community/index'
+import IdentityLogin from '../../features/identity/IdentityLogin.vue'
+import { useCommunityLoginPrompt } from '../../features/identity/use-community-login-prompt.ts'
 import { goBack } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
@@ -26,6 +28,8 @@ const filters: { key: TopicFeedFilter, label: string }[] = [
 
 const layout = ref(readWindowLayout())
 const selected = ref<TopicFeedFilter>('all')
+// 发帖入口经 gate 弹登录提示，提示落在身份面，页面必须订阅才能上屏。
+const { prompt, login, cancelLogin, dispose: disposeLoginPrompt } = useCommunityLoginPrompt(communitySources.identity)
 const feed = ref<TopicFeedState>({ status: 'loading', topic: null, items: [], hasMore: false })
 const errorDescription = ref('')
 const composing = ref(false)
@@ -68,7 +72,10 @@ onShow(() => {
 onResize(() => {
   layout.value = readWindowLayout()
 })
-onUnload(pager.dispose)
+onUnload(() => {
+  disposeLoginPrompt()
+  pager.dispose()
+})
 
 function selectFilter(filter: TopicFeedFilter) {
   selected.value = filter
@@ -256,6 +263,7 @@ async function back() {
         </button>
       </view>
     </scroll-view>
+    <IdentityLogin :prompt="prompt" @login="login" @cancel="cancelLogin" />
   </view>
 </template>
 
