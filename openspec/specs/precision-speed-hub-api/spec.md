@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change fix-publication-preview-eligibility. Update Purpose after archive.
+Precision Speed 与 Miniapp Hub 之间的成绩接口契约：本人成绩的保存、预览与公开如何共用同一份资格判据，使预览端与提交端对「这条成绩能否公开」给出相同结论。
 
 ## Requirements
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change show-network-ips-always. Update Purpose after archive.
+用户可查看当前连接的网络类型、实测信号强度、公网出口地址与局域网地址。首页摘要与网络详情共用同一份数据，按字段独立反馈可用值或失败原因；宿主回执跨层时保留排查所需的上下文。
 
 ## Requirements
 
