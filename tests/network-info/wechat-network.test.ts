@@ -211,6 +211,37 @@ test('按 Android 和 iOS 量程归一 Wi-Fi 百分比，并降级 iOS 中无法
   assert.equal(await network.readSignal('wifi'), null)
 })
 
+test('Wi-Fi 强度按平台契约判读：Android 0～100 原样为百分比，iOS 0～1 乘 100，其余不可读', async () => {
+  const { network, setPlatform, setWifiSample } = fixture()
+
+  setPlatform('devtools')
+  setWifiSample(55)
+  assert.equal(await network.readSignal('wifi'), null, '开发者工具没有实测 Wi-Fi 强度')
+
+  // 官方 `WifiInfo.signalStrength`：安卓 0～100（即百分比），iOS 0～1，值越大越强。
+  const samples = [
+    { platform: 'android', raw: 0, expected: { value: 0, unit: '%' } },
+    { platform: 'android', raw: 1, expected: { value: 1, unit: '%' } },
+    { platform: 'android', raw: 55, expected: { value: 55, unit: '%' } },
+    { platform: 'android', raw: 100, expected: { value: 100, unit: '%' } },
+    { platform: 'android', raw: -1, expected: null },
+    { platform: 'android', raw: 100.1, expected: null },
+    { platform: 'android', raw: Number.NaN, expected: null },
+    { platform: 'android', raw: Number.POSITIVE_INFINITY, expected: null },
+    { platform: 'ios', raw: 0, expected: null },
+    { platform: 'ios', raw: 0.005, expected: { value: 0.5, unit: '%' } },
+    { platform: 'ios', raw: 0.5, expected: { value: 50, unit: '%' } },
+    { platform: 'ios', raw: 1, expected: { value: 100, unit: '%' } },
+    { platform: 'ios', raw: 1.5, expected: null },
+    { platform: 'ios', raw: -1, expected: null },
+  ] as const
+  for (const { platform, raw, expected } of samples) {
+    setPlatform(platform)
+    setWifiSample(raw)
+    assert.deepEqual(await network.readSignal('wifi'), expected, `${platform} 的原生值 ${raw}`)
+  }
+})
+
 test('Wi-Fi 百分比格式化区分精确零、低于 1% 的正值与常规读数', async () => {
   const { network, setPlatform, setWifiSample } = fixture()
   const cases = [
@@ -332,6 +363,64 @@ function recorder() {
   return { reports, report }
 }
 
+test('局域网失败回执的错误码只进诊断，页面形态只带 errMsg', async () => {
+  const failures: unknown[] = []
+  const { host } = fixture()
+  const network = createWechatNetwork(
+    () => host as unknown as NetworkHost,
+    undefined,
+    (operation, failure) => failures.push({ operation, ...failure }),
+  )
+
+  host.getLocalIPAddress = ({ fail }: WechatMiniprogram.GetLocalIPAddressOption) => fail?.({
+    errMsg: 'getLocalIPAddress:fail 系统错误',
+    errCode: 12010,
+  } as unknown as WechatMiniprogram.GeneralCallbackResult)
+  const reading = await network.readLocalIp()
+  assert.deepEqual(reading, { status: 'failed', errMsg: 'getLocalIPAddress:fail 系统错误' })
+  assert.equal('errCode' in reading, false, '页面形态不消费错误码')
+  assert.deepEqual(failures.at(-1), {
+    operation: 'getLocalIPAddress',
+    status: 'failed',
+    errMsg: 'getLocalIPAddress:fail 系统错误',
+    errCode: 12010,
+  })
+
+  // 宿主只回错误码、不回文案时同样保留错误码，不因 errMsg 为空而丢掉唯一线索。
+  host.getLocalIPAddress = ({ fail }: WechatMiniprogram.GetLocalIPAddressOption) => fail?.({
+    errMsg: '',
+    errCode: 12010,
+  } as unknown as WechatMiniprogram.GeneralCallbackResult)
+  assert.deepEqual(await network.readLocalIp(), { status: 'failed', errMsg: '' })
+  assert.deepEqual(failures.at(-1), { operation: 'getLocalIPAddress', status: 'failed', errMsg: '', errCode: 12010 })
+})
+
+test('局域网成功回执没有可用地址时判 empty，非字符串与缺失字段都不构造地址', async () => {
+  const failures: unknown[] = []
+  const { host } = fixture()
+  const network = createWechatNetwork(
+    () => host as unknown as NetworkHost,
+    undefined,
+    (operation, failure) => failures.push({ operation, ...failure }),
+  )
+
+  const addresses = [
+    { localip: 192, reason: '非字符串' },
+    { localip: '   ', reason: '全空白' },
+    { reason: '缺字段' },
+  ]
+  for (const { localip, reason } of addresses) {
+    let calls = 0
+    host.getLocalIPAddress = ({ success }: WechatMiniprogram.GetLocalIPAddressOption) => {
+      calls++
+      success?.({ localip, netmask: '', errMsg: 'getLocalIPAddress:ok' } as unknown as WechatMiniprogram.GetLocalIPAddressSuccessCallbackResult)
+    }
+    assert.deepEqual(await network.readLocalIp(), { status: 'empty' }, reason)
+    assert.equal(calls, 2, `${reason}：空值按偶发失败处理，重试一次`)
+    assert.deepEqual(failures.at(-1), { operation: 'getLocalIPAddress', status: 'empty' }, reason)
+  }
+})
+
 test('制式读取按宿主回执区分能力缺失、调用失败、返回空值与成功', async () => {
   const { reports, report } = recorder()
 
@@ -397,6 +486,33 @@ test('Wi-Fi 强度读取按四态区分能力缺失、调用失败、返回空�
   }) as unknown as NetworkHost, undefined, report)
   assert.equal(await wifiEmpty.readWifiSignal(), null)
   assert.deepEqual(reports.at(-1), { operation: 'getConnectedWifi', status: 'empty' })
+})
+
+test('Wi-Fi 失败按能力归属：startWifi 的错码不记到 getConnectedWifi，后者保留自己的错码', async () => {
+  const { reports, report } = recorder()
+
+  // startWifi 专属失败链（12005 仅安卓出现）。整条读取判失败，且不得继续调用 getConnectedWifi。
+  const startFailed = createWechatNetwork(() => ({
+    startWifi: ({ fail }: WechatMiniprogram.StartWifiOption) => fail?.({ errMsg: 'startWifi:fail', errCode: 12005 } as unknown as WechatMiniprogram.GeneralCallbackResult),
+    getConnectedWifi: () => assert.fail('startWifi 失败后不得读取 Wi-Fi'),
+  }) as unknown as NetworkHost, undefined, report)
+  assert.equal(await startFailed.readWifiSignal(), null)
+  assert.deepEqual(reports.at(-1), { operation: 'startWifi', status: 'failed', errMsg: 'startWifi:fail', errCode: 12005 })
+
+  // getConnectedWifi 的官方错码（12000 未 init / 12006 GPS 未开 / 12010 系统内部错误）都归到它自己。
+  const wifiFailures = [
+    [12000, 'getConnectedWifi:fail not init'],
+    [12006, 'getConnectedWifi:fail gps not turned on'],
+    [12010, 'getConnectedWifi:fail can\'t gain current wifi'],
+  ] as const
+  for (const [errCode, errMsg] of wifiFailures) {
+    const wifiFailed = createWechatNetwork(() => ({
+      startWifi: ({ success }: WechatMiniprogram.StartWifiOption) => success?.({ errMsg: 'startWifi:ok' }),
+      getConnectedWifi: ({ fail }: WechatMiniprogram.GetConnectedWifiOption) => fail?.({ errMsg, errCode } as unknown as WechatMiniprogram.GeneralCallbackResult),
+    }) as unknown as NetworkHost, undefined, report)
+    assert.equal(await wifiFailed.readWifiSignal(), null)
+    assert.deepEqual(reports.at(-1), { operation: 'getConnectedWifi', status: 'failed', errMsg, errCode })
+  }
 })
 
 test('剪贴板写入按四态区分能力缺失、宿主拒绝与成功', async () => {

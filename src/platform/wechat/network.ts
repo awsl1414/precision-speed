@@ -62,6 +62,31 @@ function wifiIdentity(value: unknown): string | undefined {
   return identity === '00:00:00:00:00:00' || identity === '02:00:00:00:00:00' ? undefined : identity
 }
 
+/**
+ * 局域网回执的适配层形态。页面的 `LocalIpReading` 在 `failed` 分支只带 `errMsg`
+ * （页面只用到「读取失败」这个结论），而诊断要区分同一句 `errMsg` 背后的原因还需要 `errCode`，
+ * 因此在适配层内部多保留一个字段；`HostReply` 的 `failed` 分支变化时同步这里。
+ */
+type LocalIpSample
+  = | { readonly status: 'available', readonly address: string }
+    | { readonly status: 'unsupported' }
+    | { readonly status: 'empty' }
+    | { readonly status: 'failed', readonly errMsg: string, readonly errCode?: number }
+
+/** 适配层回执 → 页面形态：`failed` 只转达 `errMsg`，错误码只进诊断输出。 */
+function localIpReading(sample: LocalIpSample): LocalIpReading {
+  switch (sample.status) {
+    case 'available':
+      return { status: 'available', address: sample.address }
+    case 'failed':
+      return { status: 'failed', errMsg: sample.errMsg }
+    case 'empty':
+      return { status: 'empty' }
+    case 'unsupported':
+      return { status: 'unsupported' }
+  }
+}
+
 export function createWechatNetwork(
   getHost: () => NetworkHost,
   verifyCellularSignal: VerifyCellularSignal = plausibleCellularSignal,
@@ -155,6 +180,11 @@ export function createWechatNetwork(
     }
     const observedRevision = connectionRevision
     const latestRead = ++wifiRead
+    // 依赖链：`getConnectedWifi` 在未先调用 `startWifi` 时直接回 `errCode: 12000 (not init)`，
+    // 这个失败与「Wi-Fi 没开」(12005) 看起来一样（都只有一句 `getConnectedWifi:fail`）。
+    // 因此 `startWifi` 不是可选预热步骤：它失败就必须整条判失败，不能继续调用，
+    // 也不得把它删成「只在需要时预热」。平台另有一条 `startWifi` 专属失败链，
+    // 这里如实上报为 `startWifi` 而不得改记到 `getConnectedWifi`。
     const started = await callHost<boolean>(
       host.startWifi,
       handlers => host.startWifi?.({ success: () => handlers.success(true), fail: handlers.fail }),
@@ -220,18 +250,23 @@ export function createWechatNetwork(
     return verifyCellularSignal(platform, strength) ? { value: strength, unit: 'dBm' } : null
   }
 
-  async function readLocalIpSample(): Promise<LocalIpReading> {
+  async function readLocalIpSample(): Promise<LocalIpSample> {
     const host = getHost()
     const reply = await callHost<WechatMiniprogram.GetLocalIPAddressSuccessCallbackResult>(
       host.getLocalIPAddress,
       handlers => host.getLocalIPAddress?.({ success: handlers.success, fail: handlers.fail }),
     )
     if (reply.status === 'failed') {
-      return { status: 'failed', errMsg: reply.errMsg }
+      // 错误码逐字保留给诊断：同一句 `getLocalIPAddress:fail` 可能对应未授权、系统限制或时序，
+      // 区分它们的是 `errCode`。回执没有有限数字错误码时省略该字段，不填占位值。
+      return reply.errCode === undefined
+        ? { status: 'failed', errMsg: reply.errMsg }
+        : { status: 'failed', errMsg: reply.errMsg, errCode: reply.errCode }
     }
     if (reply.status !== 'ok') {
-      return { status: 'unsupported' }
+      return reply.status === 'unsupported' ? { status: 'unsupported' } : { status: 'empty' }
     }
+    // 成功回执也可能没给地址：`localip` 为空串或非字符串都判 `empty`，不构造、不推测地址。
     const address = typeof reply.value.localip === 'string' ? reply.value.localip.trim() : ''
     return address ? { status: 'available', address } : { status: 'empty' }
   }
@@ -241,17 +276,19 @@ export function createWechatNetwork(
   // 此前一律塌成 null，真机失败时无法从回执区分是哪一种。地址是否可用仍由
   // features/network-info 的 `readIpAddress` 判定，这里只如实转达宿主结果。
   async function readLocalIp(): Promise<LocalIpReading> {
-    let reading = await readLocalIpSample()
-    if (reading.status === 'failed' || reading.status === 'empty') {
+    let sample = await readLocalIpSample()
+    if (sample.status === 'failed' || sample.status === 'empty') {
       // 真机上 `getLocalIPAddress` 可能偶发 fail 或空串（模块未就绪、系统限制、时序）。
       // 单次失败直接判能力缺失会让偶发失败看起来像真的不可用，因此同一接口最多重试一次；
       // 重试仍只转达宿主回执，不构造或推测地址。
-      reading = await readLocalIpSample()
+      // 两次都失败时上报的是**第二次**回执：用户看到的「读取失败」由它解释。首轮的错误码
+      // 随之丢弃；若首轮与次轮码不同（例如 12000 后转 12010），只看得到后者，这是已知缺口。
+      sample = await readLocalIpSample()
     }
-    if (reading.status !== 'available') {
-      reportFailure('getLocalIPAddress', reading)
+    if (sample.status !== 'available') {
+      reportFailure('getLocalIPAddress', sample)
     }
-    return reading
+    return localIpReading(sample)
   }
 
   // 剪贴板失败不需要人工介入，但页面只能区分「复制失败」。原因（没有接口 / 宿主拒绝 / 同步抛错）
