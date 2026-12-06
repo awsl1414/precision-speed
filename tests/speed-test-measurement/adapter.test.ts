@@ -311,21 +311,142 @@ test('download 直链 416 表示源已读完，用已完成段结算', async () 
   })
 })
 
-test('download 节点按剩余预算发一次 ?size= 请求，接受 200', async () => {
+// 节点 `/download` 的最小下发正文（实测）：`size` 落在 (0, 10 MiB] 区间时节点一律回 10 MiB，
+// 只有 `size` 缺失或为 0 才回八字节 `download`。段长因此从 10 MiB 起步。
+const NODE_SEGMENT_MIN = 10 * 1024 * 1024
+
+// 截止时间是单调时钟上的绝对时刻，夹具从 1000 起步，因此默认值对应约 4 秒的窗口。
+function nodeLimits(overrides: Partial<{ deadlineMs: number, maxBytes: number }> = {}) {
+  return { deadlineMs: 5000, maxBytes: 1024 * 1024 * 1024, ...overrides }
+}
+
+function requestedSize(url: string): number {
+  const match = /\?size=(\d+)&/.exec(url)
+  if (!match) {
+    throw new Error(`节点请求必须带 ?size=<N>，实际 ${url}`)
+  }
+  return Number(match[1])
+}
+
+test('download 节点分段串行：首段 10 MiB，每段 success 后按本段速率重估下一段', async () => {
   const { clock, requester, instance } = adapter()
-  const limits = { deadlineMs: 5000, maxBytes: 4096 }
+  const limits = nodeLimits()
   const operation = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
-  // 节点单次请求，size 取整份剩余预算；不带 Range，那是直链的协议。
+
+  // 节点认 `size` 不认 `Range`：首段取节点真正会下发的最小正文，不带直链的 Range 头。
   assert.equal(requester.calls.length, 1)
-  const call = requester.calls[0]!
-  assert.equal(call.options.url, `${NODE_DOWNLOAD}?size=4096&r=0.5`)
-  assert.equal(call.options.header.range, undefined)
-  assert.equal(call.options.enableChunked, true)
+  const first = requester.calls[0]!
+  assert.equal(requestedSize(first.options.url), NODE_SEGMENT_MIN)
+  assert.equal(first.options.header.range, undefined)
+  assert.equal(first.options.enableChunked, true)
+
+  // 实测 10 MiB / 782 ms 一趟：这一段在窗口内跑得完，success 才会回来。
+  clock.advance(782)
+  first.options.success({ statusCode: 200, data: zeros(NODE_SEGMENT_MIN), header: {} })
+  // 关键：一段成功后必须接续下一段，而不是等一次 10 GB 响应自然结束。
+  assert.equal(requester.calls.length, 2)
+
+  const second = requester.calls[1]!
+  const size = requestedSize(second.options.url)
+  // 段长 = 本段实测速率 × 剩余窗口 × 1/3 余量，钳在 [10 MiB, 64 MiB]。
+  // 10 MiB / 782 ms ≈ 107 Mbps，剩余约 3.2 秒 → 明显大于首段的 10 MiB。
+  assert.ok(size > NODE_SEGMENT_MIN, `下一段应按实测速率放大，实际 ${size}`)
+  assert.ok(size <= 64 * 1024 * 1024, `段长不应超过上限，实际 ${size}`)
+
+  clock.advance(1000)
+  second.options.success({ statusCode: 200, data: zeros(size), header: {} })
+  assert.equal(requester.calls.length, 3)
+
+  // 第三段在窗口内没跑完：到点只用已完整返回的两段结算，不因末段未完成而全丢。
+  clock.advance(limits.deadlineMs - clock.now())
+  const fact = await outcome(operation) as { effectiveBytes: number, elapsedMs: number, direction: string }
+  assert.equal(fact.direction, 'download')
+  assert.equal(fact.effectiveBytes, NODE_SEGMENT_MIN + size)
+  // 耗时取末个完成段的时刻，不是定时器实际触发时刻。
+  assert.equal(fact.elapsedMs, 1782)
+  assert.equal(requester.calls[2]!.aborted, 1)
+})
+
+test('download 节点不依赖 onChunkReceived：宿主只在 success 交付正文仍能产出读数', async () => {
+  const clock = fakeClock()
+  // 实测宿主行为：非 chunked 响应没有任何分块回调，字节随整段 `success` 一起到。
+  const requester = fakeRequester({ chunked: false })
+  const instance = createWechatMeasurementAdapter({ clock, request: requester.request, random: () => 0.5 })
+  const limits = nodeLimits()
+  const operation = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
+
+  assert.equal(requester.calls[0]!.listeners.length, 0)
+  clock.advance(800)
+  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(NODE_SEGMENT_MIN), header: {} })
+  // 没有分块也能接续下一段：结算只认段完成。
+  assert.equal(requester.calls.length, 2)
+  const size = requestedSize(requester.calls[1]!.options.url)
+
+  clock.advance(1000)
+  requester.calls[1]!.options.success({ statusCode: 200, data: zeros(size), header: {} })
+  clock.advance(limits.deadlineMs - clock.now())
+
+  const fact = await outcome(operation) as { effectiveBytes: number }
+  assert.ok(!(fact instanceof Error), '宿主不回调分块时节点下行仍必须产出读数')
+  assert.equal(fact.effectiveBytes, NODE_SEGMENT_MIN + size)
+})
+
+test('download 节点首段跑不完时到点零字节即判无读数', async () => {
+  const { clock, requester, instance } = adapter()
+  const limits = nodeLimits({ deadlineMs: 4000 })
+  const operation = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
+  // 节点粒度固有限制：下行低于约 8.4 Mbps 时 10 MiB 首段在 10 秒内跑不完，该方向没有读数。
+  clock.advance(3000)
+  assert.ok((await outcome(operation)) instanceof Error)
+  assert.equal(requester.calls[0]!.aborted, 1)
+})
+
+test('download 节点正文优先于分块累计，八字节标记与非 200 均失败', async () => {
+  const { clock, requester, instance } = adapter()
+  const limits = nodeLimits({ maxBytes: 4096 })
+  const operation = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
   clock.advance(100)
-  requester.chunk(0, zeros(2048))
+  requester.chunk(0, zeros(1024))
   clock.advance(50)
-  requester.chunk(0, zeros(2048))
-  // 到达预算即停，样本按预算封顶。
+  requester.chunk(0, zeros(1024))
+  clock.advance(100)
+  // 宿主也可能既回调分块又在结束时给整段正文：两者取大，不重复计数。
+  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(4096), header: {} })
+  assert.deepEqual(await outcome(operation), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    // 正文 4096 大于分块累计 2048：按正文结算，预算 4096 随即用满。
+    effectiveBytes: 4096,
+    elapsedMs: 150,
+  })
+
+  for (const response of [
+    // 八字节存活标记：`size` 缺失或为 0 才有，不是吞吐样本。
+    { statusCode: 200, data: ascii('download'), header: {} },
+    { statusCode: 302, data: zeros(4096), header: { location: NODE_DOWNLOAD } },
+    { statusCode: 200, data: undefined, header: {} },
+  ]) {
+    const { clock: stepClock, requester: stepRequester, instance: stepInstance } = adapter()
+    const stepLimits = nodeLimits({ maxBytes: 100_000 })
+    const step = stepInstance.open(candidate(), { ...identity, download: nodeDownloadSource() }, stepLimits).download(stepLimits)
+    stepClock.advance(10)
+    stepRequester.calls[0]!.options.success(response as never)
+    assert.ok((await outcome(step)) instanceof Error)
+  }
+})
+
+test('download 节点按预算封顶：剩余预算低于节点粒度仍按粒度请求，结算钳到预算', async () => {
+  const { clock, requester, instance } = adapter()
+  const limits = nodeLimits({ maxBytes: 4096 })
+  const operation = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
+  // 请求取节点粒度：更小的 `size` 也会被节点抬到 10 MiB，写 4096 只是让响应形状依赖服务端行为。
+  assert.equal(requestedSize(requester.calls[0]!.options.url), NODE_SEGMENT_MIN)
+  clock.advance(100)
+  // 节点按 `size` 下发 10 MiB：多出预算的部分到点也是丢弃，结算按预算封顶。
+  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(NODE_SEGMENT_MIN), header: {} })
   assert.deepEqual(await outcome(operation), {
     snapshotVersion: identity.snapshotVersion,
     endpointFingerprint: identity.endpointFingerprint,
@@ -333,43 +454,8 @@ test('download 节点按剩余预算发一次 ?size= 请求，接受 200', async
     direction: 'download',
     validEnd: true,
     effectiveBytes: 4096,
-    elapsedMs: 50,
+    elapsedMs: 100,
   })
-  assert.equal(requester.calls[0]!.aborted, 1)
-})
-
-test('download 节点完整响应以正文长度结算，8 字节标记与非 200 均失败', async () => {
-  const { clock, requester, instance } = adapter()
-  const limits = { deadlineMs: 5000, maxBytes: 100_000 }
-  const first = instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
-  clock.advance(100)
-  requester.chunk(0, zeros(1024))
-  clock.advance(50)
-  requester.chunk(0, zeros(1024))
-  clock.advance(100)
-  // 宿主可能只在结束时给整段正文；正文是宿主实际交付的字节，优先于分块累计。
-  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(4096), header: {} })
-  assert.deepEqual(await outcome(first), {
-    snapshotVersion: identity.snapshotVersion,
-    endpointFingerprint: identity.endpointFingerprint,
-    measurementRound: identity.measurementRound,
-    direction: 'download',
-    validEnd: true,
-    effectiveBytes: 4096,
-    elapsedMs: 50,
-  })
-
-  for (const response of [
-    { statusCode: 200, data: ascii('download'), header: {} },
-    { statusCode: 302, data: zeros(4096), header: { location: NODE_DOWNLOAD } },
-    { statusCode: 200, data: undefined, header: {} },
-  ]) {
-    const { clock: stepClock, requester: stepRequester, instance: stepInstance } = adapter()
-    const operation = stepInstance.open(candidate(), { ...identity, download: nodeDownloadSource() }, limits).download(limits)
-    stepClock.advance(10)
-    stepRequester.calls[0]!.options.success(response as never)
-    assert.ok((await outcome(operation)) instanceof Error)
-  }
 })
 
 test('download 节点到点用已收分块结算，并 abort 剩余流量', async () => {
@@ -520,7 +606,8 @@ test('下载请求按响应级来源分派：直链走 Range、节点走 size，
   const nodeRun = adapter()
   nodeRun.instance.open(candidate(), { ...identity, download: nodeDownloadSource() }, LIMITS).download(LIMITS)
   assert.equal(nodeRun.requester.calls.length, 1)
-  assert.equal(nodeRun.requester.calls[0]!.options.url, `${NODE_DOWNLOAD}?size=${LIMITS.maxBytes}&r=0.5`)
+  // 节点段长有下限：节点对更小的 `size` 也回 10 MiB，请求直接按粒度发。
+  assert.equal(nodeRun.requester.calls[0]!.options.url, `${NODE_DOWNLOAD}?size=${NODE_SEGMENT_MIN}&r=0.5`)
   assert.equal(nodeRun.requester.calls[0]!.options.header.range, undefined)
 })
 

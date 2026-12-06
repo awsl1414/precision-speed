@@ -108,28 +108,35 @@ export interface RequestCall {
   readonly listeners: ((result: { readonly data: ArrayBuffer }) => void)[]
 }
 
-export function fakeRequester() {
+// `chunked: false` 模拟实测到的宿主行为：对带 `Content-Length`、无 `Transfer-Encoding: chunked`
+// 的响应不注册 `onChunkReceived`，字节只在 `success` 交付。用它证明下行结算不依赖分块回调。
+export function fakeRequester(options: { readonly chunked?: boolean } = {}) {
   const calls: RequestCall[] = []
-  const request: MeasurementRequest = (options) => {
-    const call: RequestCall = { options, aborted: 0, listeners: [] }
+  const chunked = options.chunked !== false
+  const request: MeasurementRequest = (requestOptions) => {
+    const call: RequestCall = { options: requestOptions, aborted: 0, listeners: [] }
     calls.push(call)
     const task: MeasurementRequestTask = {
       abort() {
         call.aborted++
       },
-      onChunkReceived(listener) {
-        call.listeners.push(listener)
-      },
-      offChunkReceived(listener) {
-        if (!listener) {
-          call.listeners.length = 0
-          return
-        }
-        const index = call.listeners.indexOf(listener)
-        if (index >= 0) {
-          call.listeners.splice(index, 1)
-        }
-      },
+      ...chunked
+        ? {
+            onChunkReceived(listener) {
+              call.listeners.push(listener)
+            },
+            offChunkReceived(listener) {
+              if (!listener) {
+                call.listeners.length = 0
+                return
+              }
+              const index = call.listeners.indexOf(listener)
+              if (index >= 0) {
+                call.listeners.splice(index, 1)
+              }
+            },
+          }
+        : {},
     }
     return task
   }
