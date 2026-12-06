@@ -1,6 +1,7 @@
-import type { SignalStrength } from '../../features/network-info/index.ts'
+import type { LocalIpFailure, LocalIpReading, SignalStrength } from '../../features/network-info/index.ts'
 import type { ConnectionType, SpeedTestDependencies } from '../../features/speed-test/index.ts'
 import { createNetworkInformation } from '../../features/network-info/index.ts'
+import { reportLocalIpFailure } from './network-diagnostics.ts'
 
 type NetworkApi
   = | 'getNetworkType'
@@ -64,7 +65,11 @@ function wifiIdentity(value: unknown): string | undefined {
   return identity === '00:00:00:00:00:00' || identity === '02:00:00:00:00:00' ? undefined : identity
 }
 
-export function createWechatNetwork(getHost: () => NetworkHost, verifyCellularSignal: VerifyCellularSignal = plausibleCellularSignal) {
+export function createWechatNetwork(
+  getHost: () => NetworkHost,
+  verifyCellularSignal: VerifyCellularSignal = plausibleCellularSignal,
+  onLocalIpFailure: (failure: LocalIpFailure) => void = () => {},
+) {
   const listeners = new Set<ConnectionListener>()
   let stopObserving: (() => void) | undefined
   let lastObservedType: ConnectionType = 'unknown'
@@ -184,15 +189,45 @@ export function createWechatNetwork(getHost: () => NetworkHost, verifyCellularSi
     return verifyCellularSignal(platform, strength) ? { value: strength, unit: 'dBm' } : null
   }
 
-  async function readLocalIp(): Promise<string | null> {
+  async function readLocalIpSample(): Promise<LocalIpReading> {
     const host = getHost()
-    if (!host.getLocalIPAddress) {
-      return null
+    const call = host.getLocalIPAddress
+    if (!call) {
+      return { status: 'unsupported' }
     }
-    const sample = await request<WechatMiniprogram.GetLocalIPAddressSuccessCallbackResult>(
-      (success, fail) => host.getLocalIPAddress?.({ success, fail }),
-    )
-    return sample?.localip ?? null
+    let errMsg = ''
+    const sample = await request<WechatMiniprogram.GetLocalIPAddressSuccessCallbackResult>((success, fail) => {
+      call.call(host, {
+        success,
+        fail: (result: WechatMiniprogram.GeneralCallbackResult) => {
+          errMsg = typeof result?.errMsg === 'string' ? result.errMsg : ''
+          fail()
+        },
+      })
+    })
+    if (!sample) {
+      return { status: 'failed', errMsg }
+    }
+    const address = typeof sample.localip === 'string' ? sample.localip.trim() : ''
+    return address ? { status: 'available', address } : { status: 'empty' }
+  }
+
+  // 局域网地址只在本机读取，不经任何网络请求。回执把「宿主没有该接口」「调用失败」
+  // 「返回空串」分开报告：三种原因在页面上都按「暂不可用」呈现，此前一律塌成 null，
+  // 真机失败时无法从回执区分是哪一种。地址是否可用仍由 features/network-info 的
+  // `readIpAddress` 判定，这里只如实转达宿主结果。
+  async function readLocalIp(): Promise<LocalIpReading> {
+    let reading = await readLocalIpSample()
+    if (reading.status === 'failed' || reading.status === 'empty') {
+      // 真机上 `getLocalIPAddress` 可能偶发 fail 或空串（模块未就绪、系统限制、时序）。
+      // 单次失败直接判能力缺失会让偶发失败看起来像真的不可用，因此同一接口最多重试一次；
+      // 重试仍只转达宿主回执，不构造或推测地址。
+      reading = await readLocalIpSample()
+    }
+    if (reading.status !== 'available') {
+      onLocalIpFailure(reading)
+    }
+    return reading
   }
 
   async function copyText(text: string): Promise<void> {
@@ -245,7 +280,7 @@ export function createWechatSpeedTestConnection(getHost: () => Pick<NetworkHost,
 
 export const wechatSpeedTestConnection = createWechatSpeedTestConnection(() => wx)
 
-const wechatNetwork = createWechatNetwork(() => wx)
+const wechatNetwork = createWechatNetwork(() => wx, plausibleCellularSignal, reportLocalIpFailure)
 
 export const { readConnection, subscribeConnection, readWifiSignal, readLocalIp } = wechatNetwork
 

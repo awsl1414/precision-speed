@@ -147,7 +147,7 @@ test('详情自动请求，起测、切网和离页封存地址，只有当前�
   }
   const network = createNetworkInformation({
     ...connection,
-    readLocalIp: async () => '192.168.1.4',
+    readLocalIp: async () => ({ status: 'available', address: '192.168.1.4' }),
     readSignal: async () => ({ value: 70, unit: '%' }),
     copyText: async (text) => { copied.push(text) },
   })

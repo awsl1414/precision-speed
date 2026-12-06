@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onHide, onResize, onShow, onUnload, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
-import { formatNetworkField, formatNetworkSummary, initialNetworkDetails } from '../../features/network-info'
+import { formatNetworkField, formatNetworkSummary, formatPublicIpField, initialNetworkDetails } from '../../features/network-info'
 import { goBack, openSignalHelp } from '../../platform/wechat/navigation'
 import { networkInformation } from '../../platform/wechat/network'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
@@ -19,22 +19,13 @@ const copying = ref(false)
 let unsubscribe: (() => void) | undefined
 
 const summary = computed(() => formatNetworkSummary(details.value.summary))
-const publicIpLabels = {
-  disabled: '暂不可用',
-  checking: '获取中…',
-  pending: '获取中…',
-  offline: '离线时不可用',
-  paused: '测速中暂停',
-  loading: '获取中…',
-  unavailable: '暂不可用',
-}
 const addresses = computed(() => {
   const { localIp, publicIp } = details.value
   return [
     {
       key: 'publicIp',
       label: addressLabels.publicIp,
-      text: publicIp.status === 'available' ? publicIp.value : publicIpLabels[publicIp.status],
+      text: formatPublicIpField(publicIp),
       canCopy: publicIp.status === 'available',
     },
     {
