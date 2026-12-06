@@ -194,8 +194,16 @@ function continueDraft() {
   }
 }
 
-function compose() {
-  void navigate('community/pages/compose')
+async function compose() {
+  // 发帖需要登录：会话在页面停留期间过期时，入口会先弹登录，成功后继续打开发帖页。
+  const access = await communitySources.gate.guardOperation('community.publishPost')
+  if (access.status !== 'ready') {
+    if (access.status === 'failed') {
+      feedback.value = access.message
+    }
+    return
+  }
+  await navigate('community/pages/compose')
 }
 
 function postRemoved() {

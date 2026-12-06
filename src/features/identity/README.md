@@ -11,10 +11,10 @@
 
 「哪些动作需要登录」写在 [`gate.ts`](./gate.ts) 的动作目录里，页面不自己判断会话：
 
-| 动作 | 需要登录 |
-| --- | --- |
-| `community.browse`（浏览列表、切筛选）、`community.viewPost`（看详情与回复） | 否 |
-| `community.publishPost`、`community.reply`、`community.delete`、`community.report` | 是 |
+| 动作                                                                               | 需要登录 |
+| ---------------------------------------------------------------------------------- | -------- |
+| `community.browse`（浏览列表、切筛选）、`community.viewPost`（看详情与回复）       | 否       |
+| `community.publishPost`、`community.reply`、`community.delete`、`community.report` | 是       |
 
 `createIdentityGate(identity)` 给出两个入口：
 

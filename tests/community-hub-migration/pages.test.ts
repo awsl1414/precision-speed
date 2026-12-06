@@ -158,7 +158,8 @@ test('迁移后的写入经 R7 发送页面字段：话题透传，图片与附�
   const confirmation = sources.confirmations(() => {})
   const first = confirmation.confirm({ op: 'community.createReply' as const, input: { postId: 'p1', body: '回复' } })
   await settle()
-  const call = fake.calls.at(-1)!
+  // 身份投影的 `me/context` 读取与本行写入并发，不能再拿「最后一条请求」当写入回包。
+  const call = fake.calls.find(entry => entry.method === 'POST' && entry.url === `${ROOT}/posts/p1/replies`)!
   assert.equal(call.method, 'POST')
   assert.equal(call.url, `${ROOT}/posts/p1/replies`)
   assert.equal(call.header['Content-Type'], 'application/json')

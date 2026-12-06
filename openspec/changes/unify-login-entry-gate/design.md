@@ -9,10 +9,10 @@
 `src/features/identity/gate.ts` 维护动作目录：
 
 ```ts
-type GateOperation =
-  | 'community.browse' | 'community.viewPost'          // 读，无需登录
-  | 'community.publishPost' | 'community.reply'
-  | 'community.delete' | 'community.report'            // 写，需要登录
+type GateOperation
+  = | 'community.browse' | 'community.viewPost' // 读，无需登录
+    | 'community.publishPost' | 'community.reply'
+    | 'community.delete' | 'community.report' // 写，需要登录
 ```
 
 每个动作声明 `requiresAuth` 与提示用的身份动作键（`IdentityAction`）。读动作没有身份动作键：它们没有登录提示，也不需要身份投影。
@@ -23,10 +23,9 @@ type GateOperation =
 
 `createIdentityGate(identity)`：
 
-```ts
-execute<T>(action, run: (credential?) => Promise<T>): Promise<GateOutcome<T>>
-guard(action): Promise<GateOutcome<undefined>>
-```
+- `execute(动作, run)`：判定顺序见下，通过后执行 `run`。
+- `guard(动作)`：入口用，只判断能不能继续。
+- `executeOperation(动作名, run)`、`guardOperation(动作名)`：按名字申明再执行，页面入口用这两个。
 
 判定顺序：
 
@@ -47,12 +46,12 @@ guard(action): Promise<GateOutcome<undefined>>
 
 ## 入口拦截
 
-| 入口 | 文件 | 校验的位置 |
-| --- | --- | --- |
-| 发帖 | `src/pages/community/index.vue`、`src/community/pages/topic.vue`、`src/community/pages/mine.vue` | `compose()` 打开页面前 |
-| 写回复 | `src/community/pages/detail.vue` | `openReply()` 打开输入框前 |
-| 删除 | `src/community/pages/detail.vue` | `offerDeletePost`/`offerDeleteReply` 打开删除确认前 |
-| 举报 | `src/community/pages/detail.vue` | `openReport()` 打开举报前 |
+| 入口   | 文件                                                                                             | 校验的位置                                          |
+| ------ | ------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| 发帖   | `src/pages/community/index.vue`、`src/community/pages/topic.vue`、`src/community/pages/mine.vue` | `compose()` 打开页面前                              |
+| 写回复 | `src/community/pages/detail.vue`                                                                 | `openReply()` 打开输入框前                          |
+| 删除   | `src/community/pages/detail.vue`                                                                 | `offerDeletePost`/`offerDeleteReply` 打开删除确认前 |
+| 举报   | `src/community/pages/detail.vue`                                                                 | `openReport()` 打开举报前                           |
 
 入口用 `guard`，写请求仍由 `hub-write.ts` 的 `confirm` 经 `execute` 执行。两层共用同一份动作目录：入口是「动作开始的地方」，执行入口是「动作真正发出去的地方」，都不是各自的判断。
 
@@ -60,9 +59,8 @@ guard(action): Promise<GateOutcome<undefined>>
 
 `hub-write.ts` 的 `confirm` 原来自己做 `ensureSession` + 句柄比对，现在改为：
 
-```ts
-const outcome = await gate.execute(actionFor(op), async (credential) => { ...原 prepare + confirm... })
-```
+写入器把原来的「校验会话 + prepare + confirm」整段作为 `run` 交给 `gate.execute`：
+`run` 收到的凭据就是这一轮要用的凭据，不需要在写入器里再读一次会话。
 
 `authorize`（归属校验）仍在 `execute` 内部执行：它依赖动作真正要发生时的一致状态，不能提前到入口。准备分支（`WritePreparation`）不动。
 
