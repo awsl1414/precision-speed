@@ -21,7 +21,8 @@ const SOCKET_PATH = '/ws'
 const UPLOAD_PATH = '/upload'
 // 下行两种来源协议不同，请求形状不共用：
 // - 直链（`direct`）认 `Range` 不认 `size`，按 Range 读取、每段只接受 `206`，段间累计字节；
-// - 节点 `/download` 认 `size` 不认 `Range`，用一次请求按剩余预算精确下发。
+// - 节点 `/download` 认 `size` 不认 `Range`（实测 `Range: bytes=0-1048575` 配 `size=100 MiB`
+//   仍回 `200` 加完整 100 MB），只能靠响应自然结束，因此按段串行推进、逐段累计字节。
 // 两种来源都是单连接：实测单连接已达 335–354 Mbps、打满线路，四连接聚合速率不变，
 // 只会把流量放大四倍。
 //
@@ -34,6 +35,7 @@ const UPLOAD_PATH = '/upload'
 //   段长直接取上限，一个 10 秒窗口通常只发两段。
 // - 宿主只在 `success` 交付正文：到点时未完成的段会被整段丢弃，段长必须给完成留余量，
 //   只按剩余窗口的一部分估，宁可多换几次连接也不能让最后一段白跑。
+//   节点路径实测只可能是这一种（见 `DOWNLOAD_MARKER` 下方注释），所以它一律留余量。
 const DOWNLOAD_PROBE_SEGMENT_BYTES = 1024 * 1024
 const DOWNLOAD_MIN_SEGMENT_BYTES = 1024 * 1024
 // 上限取 64 MiB：段长再大，宿主要为一整段准备连续正文，低内存设备上崩溃风险高于省下的重连次数。
@@ -41,9 +43,14 @@ const DOWNLOAD_MIN_SEGMENT_BYTES = 1024 * 1024
 const DOWNLOAD_MAX_SEGMENT_BYTES = 64 * 1024 * 1024
 // 只在 `success` 交付时段长只占剩余窗口的这份：留出完成余量，否则到点整段作废。
 const DOWNLOAD_BUFFERED_SEGMENT_SHARE = 1 / 3
-// 节点 `/download` 的最小下发粒度（实测 10 MiB）。剩余预算低于它时节点只回八字节存活标记，
-// 这一轮下行因此没有读数——默认预算（10 GB）远高于该粒度，只有测试或极小预算会触及。
+// 节点 `/download` 的八字节存活标记，只在 `size` 缺失或为 `0` 时出现。实测 `size=1` 仍回 10 MiB，
+// 所以「预算低于粒度就回标记」不成立；它证明节点活着但不携带吞吐样本，按失败处理。
 const DOWNLOAD_MARKER = 'download'
+// 节点一次能下发的最小正文（实测）：`size` 落在 `(0, 10 MiB]` 区间时节点一律回 10 MiB。
+// 它是节点下行的段长下限，也是唯一能在常见线路上 200 ms–2 s 内跑完的段长。
+const DOWNLOAD_NODE_MIN_SEGMENT_BYTES = 10 * 1024 * 1024
+// 与直链同口径的上限：段长就是宿主为一整段准备正文的内存峰值，低内存设备上再大风险高于收益。
+const DOWNLOAD_NODE_MAX_SEGMENT_BYTES = 64 * 1024 * 1024
 // 上传按段发送的定长字节数（段长上限）。wx.request 没有上传进度回调，只能逐段拿回执累加；
 // 段大小独立成常量并可由调用方注入，便于测试用小段验证内存与回执语义。
 //
@@ -383,13 +390,21 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     // 首段是否收到过流式分块。它决定到点结算能否依赖已收字节：
     // 不回调分块的宿主只在 `success` 交付正文，段必须整段完成才拿得到。
     let streamed = false
-    // 节点是单次请求：分块即样本，直到到点或用完预算。
+    // 节点按段串行：`nodeBytes` 是已完整返回的段之和，`nodeSegmentBytes` 是当前在途段的已收分块。
+    // 宿主对非 chunked 响应不回调分块时后者恒为 0，结算只能靠已完成的段。
     let nodeBytes = 0
+    let nodeSegmentBytes = 0
     let nodeLastAt: number | undefined
+    // 下一段的目标长度，以及当前段的发出时刻：每完成一段就按该段实测速率重估一次。
+    let nodeNextSegmentBytes = DOWNLOAD_NODE_MIN_SEGMENT_BYTES
+    let nodeSegmentSentAt = startedAt
 
     const windowStart = (): number => firstAt ?? startedAt
     // 结算字节按方向预算封顶：多到的尾字节不计入样本。
-    const received = (): number => Math.min(direct ? completedBytes + segmentBytes : nodeBytes, maxBytes)
+    const received = (): number => Math.min(
+      direct ? completedBytes + segmentBytes : nodeBytes + nodeSegmentBytes,
+      maxBytes,
+    )
 
     const stop = (abort: boolean) => {
       const cancel = cancelWatchdog
@@ -447,6 +462,19 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       }
       if (completedBytes > 0 && lastCompletedAt !== undefined && lastCompletedAt > windowStart()) {
         succeed(Math.min(completedBytes, maxBytes), lastCompletedAt)
+        return
+      }
+      fail()
+    }
+
+    // 节点某段被明确拒绝（非 200）或回了存活标记：该段正文不是载荷，只用已完整返回的段结算，
+    // 首段就命中则无读数。直链的同类判断是 `settleCompletedSegments`。
+    const settleNodeCompleted = () => {
+      if (settled) {
+        return
+      }
+      if (nodeBytes > 0 && nodeLastAt !== undefined && nodeLastAt > windowStart()) {
+        succeed(Math.min(nodeBytes, maxBytes), nodeLastAt)
         return
       }
       fail()
@@ -573,13 +601,41 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       }
     }
 
-    // 节点：一次请求按剩余预算精确下发。节点认 `size` 不认 `Range`，且最小粒度 10 MiB，
-    // 分段读无法表达小于 10 MiB 的余量，所以单请求 `size=剩余预算` 是它唯一的精确口径。
+    // 节点：按 `?size=` 分段串行下发。节点认 `size` 不认 `Range`，只能靠响应自然结束，
+    // 所以「一次请求按剩余预算精确下发」会让 10 秒窗口永远等不到结束——节点按 `size` 精确生成
+    // 正文，10 GB 预算的正文在窗口内跑不完，`success` 不来、`onChunkReceived` 不来，方向只能判无读数。
+    // 改为逐段发：每段在窗口内跑得完，`success` 回来就累加并重估下一段。
+    //
+    // 这段路径不能假设 `onChunkReceived` 会回调：实测微信宿主对带 `Content-Length`、无
+    // `Transfer-Encoding: chunked` 的响应不回调分块（tasks.md 5.1 的实测结论），字节只在 `success`
+    // 到达。于是到点只能结算已完整返回的段，段长必须给「整段跑完」留余量。
+    // 由此留下一处协议固有限制：下行低于约 8.4 Mbps（10 MiB / 10 秒）时首段跑不完，该方向没有读数。
+    // `Range` 被节点忽略、无法部分读取，这是节点协议本身的边界，不在这里绕过。
     const requestNode = () => {
+      if (settled) {
+        return
+      }
       const now = clock.now()
+      if (now >= deadlineMs) {
+        settle()
+        return
+      }
+      const room = maxBytes - nodeBytes
+      if (room <= 0) {
+        succeed(Math.min(nodeBytes, maxBytes), nodeLastAt ?? now)
+        return
+      }
+      // 段长钳到节点粒度：先按速率估计与剩余预算取小，再把下限抬到节点真正会下发的最小正文。
+      // 剩余预算低于粒度时请求仍取粒度值：节点对更小的 `size` 也回 10 MiB，多到的字节由结算封顶。
+      const size = Math.max(
+        DOWNLOAD_NODE_MIN_SEGMENT_BYTES,
+        Math.min(nodeNextSegmentBytes, room, DOWNLOAD_NODE_MAX_SEGMENT_BYTES),
+      )
+      nodeSegmentBytes = 0
+      nodeSegmentSentAt = now
       try {
         task = request({
-          url: `${downloadUrl}?size=${maxBytes}&r=${random()}`,
+          url: `${downloadUrl}?size=${size}&r=${random()}`,
           method: 'GET',
           header: {
             'accept': 'application/octet-stream',
@@ -605,24 +661,38 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
               return
             }
             if (response.statusCode !== 200) {
-              fail()
+              settleNodeCompleted()
               return
             }
             const body = response.data instanceof ArrayBuffer ? response.data : undefined
-            // 八字节 `download` 正文是存活标记（预算低于节点最小粒度时出现），不是吞吐样本。
+            // 八字节 `download` 正文是存活标记（`size` 缺失或为 0 时出现），不是吞吐样本。
             if (body && body.byteLength === 8 && ascii(body) === DOWNLOAD_MARKER) {
-              fail()
+              settleNodeCompleted()
               return
             }
             // 宿主可能不回调分块而只在结束时给整段正文，两者取大。
-            if (body && body.byteLength > nodeBytes) {
-              nodeBytes = body.byteLength
-            }
-            if (nodeBytes <= 0) {
+            const delivered = Math.max(nodeSegmentBytes, body?.byteLength ?? 0)
+            if (delivered <= 0) {
               fail()
               return
             }
-            succeed(Math.min(nodeBytes, maxBytes), nodeLastAt ?? at)
+            nodeBytes += delivered
+            nodeSegmentBytes = 0
+            nodeLastAt = at
+            if (nodeBytes >= maxBytes) {
+              succeed(Math.min(nodeBytes, maxBytes), at)
+              return
+            }
+            // 按本段实测速率重估下一段。只取剩余窗口的 1/3：宿主不回调分块时，
+            // 到点那一刻未跑完的段会被整段丢弃，段长必须给完成留余量。
+            const spentMs = Math.max(1, at - nodeSegmentSentAt)
+            const remainingMs = Math.max(1, deadlineMs - at)
+            const share = delivered / spentMs * remainingMs * DOWNLOAD_BUFFERED_SEGMENT_SHARE
+            nodeNextSegmentBytes = Math.round(Math.max(
+              DOWNLOAD_NODE_MIN_SEGMENT_BYTES,
+              Math.min(DOWNLOAD_NODE_MAX_SEGMENT_BYTES, share),
+            ))
+            requestNode()
           },
           fail: settle,
           complete() {},
@@ -641,12 +711,12 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
           }
           firstAt ??= at
           nodeLastAt = at
-          nodeBytes += size
+          nodeSegmentBytes += size
           const from = windowStart()
           if (at > from) {
             limits.onProgress?.(received(), at - from)
           }
-          if (nodeBytes >= maxBytes) {
+          if (nodeBytes + nodeSegmentBytes >= maxBytes) {
             // 到达预算即停，多到的尾字节不计入样本。
             succeed(maxBytes, at)
           }
