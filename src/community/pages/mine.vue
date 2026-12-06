@@ -199,7 +199,8 @@ async function compose() {
   const access = await communitySources.gate.guardOperation('community.publishPost')
   if (access.status !== 'ready') {
     if (access.status === 'failed') {
-      feedback.value = access.message
+      // 列表视图不渲染 `feedback`，这里必须用能被看到的提示，不能设了不显示。
+      wx.showToast({ title: access.message, icon: 'none' })
     }
     return
   }
