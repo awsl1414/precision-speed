@@ -148,16 +148,36 @@ function validAppId(value: unknown): value is string {
   return typeof value === 'string' && UUID_V4.test(value)
 }
 
+/**
+ * 未配置 `VITE_PRECISION_SPEED_HUB_CLOCK_SKEW_MS` 时的时钟容差。
+ *
+ * 这个值的语义是「容忍服务端时间戳早于客户端时钟多少毫秒」。榜单校验的下界是
+ * 「请求发出时刻减本容差」，而 Hub 的 `asOfMs` 在收到请求之后才生成，再经微信网络回程
+ * 才到达客户端；设备时钟又常有毫秒级前漂。默认 0 等于要求服务端时间戳不早于客户端
+ * 发出请求的那一刻，分布式时钟下不成立：合法的 200 空榜会被判 `protocol`，排行永久失败。
+ * 折叠为 0 的另一个方向同样脆弱——服务端提交时间到收包之间的抖动也落在同一条判据上。
+ *
+ * 取 4000 ms：典型往返加 Hub 处理在数百毫秒量级，真机抖动实测可达数秒，4 秒覆盖这一量级；
+ * 同时远小于榜单 168 小时窗口与 60 秒上限，设备时钟严重偏差时几条判据仍会拒绝回执。
+ * 改这里会同时影响 `anonymous-board-wire.ts` 与 `anonymous-board.ts` 的判据松紧。
+ */
+export const DEFAULT_HUB_CLOCK_SKEW_MS = 4000
+
 function readSkew(value: unknown): number | undefined {
-  // 环境变量缺省时编译产物是空串而不是 undefined；空串按未设置处理。
+  // 环境变量缺省时编译产物是空串而不是 undefined；空串按未设置处理，回落非零默认。
   if (value === undefined || value === '') {
-    return 0
+    return DEFAULT_HUB_CLOCK_SKEW_MS
   }
   const skew = typeof value === 'string' && /^\d{1,5}$/.test(value) ? Number(value) : value
   return typeof skew === 'number' && Number.isInteger(skew) && skew >= 0 && skew <= 60_000 ? skew : undefined
 }
 
-function decodeBody(bytes: ArrayBuffer): unknown {
+/**
+ * 宿主回执正文的承载类型：解码与校验是两件事。这里只把字节解成 JSON 值，
+ * 具体形状（对象/数组/标量）由各接口的响应契约在消费侧校验，因此不另设业务类型，
+ * 也不把不符预期的正文压成空值。
+ */
+function decodeBody(bytes: ArrayBuffer): HubHttpResponse['body'] {
   if (bytes.byteLength === 0) {
     return
   }
