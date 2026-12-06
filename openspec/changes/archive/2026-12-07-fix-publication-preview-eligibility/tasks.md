@@ -23,5 +23,5 @@
 - [x] 4.1 Hub：`precision_speed_results_http`（28）、`precision_speed_publication_facts`（39）、`precision_speed_publication_snapshot`（38）、`precision_speed_candidate_chain`（39）全绿；`cargo clippy -D warnings`、`cargo fmt --check` 通过。
 - [x] 4.2 小程序：`node --test tests/` 647 项 0 失败，`pnpm typecheck`、`pnpm lint`（0 error）、`pnpm spec` 通过。
 - [x] 4.3 真实开发库端到端：预览 `eligible:true` → 确认 → `precision_speed_public_results` 从 0 行变 1 行 → 榜单返回该记录 → 公开后预览带 `publicItem`。
-- [ ] 4.4 真机复验「预览 → 确认 → 榜单出现该记录」（需用含修复的构建在微信开发者工具/真机走一次）。
+- [x] 4.4 真机复验（2026-12-07 00:39:37–00:39:41）。`GET` 回执 `eligible: true`（修复点）；`PUT .../publication` 返回 `state: published`，`publicationId: c45b365e-...`；随后 `GET /leaderboard` 首条即该成绩，`downloadBps: 238276752`。数据库 `precision_speed_public_results` 对应行存在。
 - [ ] 4.5 归档本变更时把规格增量同步进 `openspec/specs/`。

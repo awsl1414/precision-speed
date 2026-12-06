@@ -28,9 +28,9 @@
 ## 5. 文档与真机验收
 
 - [x] 5.1 更新 `docs/product/precision-speed.md`（结果页公开入口、我的对比资格来源、未保存到远端的说法）与 `src/features/{history,ranking}/README.md`。验证：文档中不再出现「比较需要同部署原轮次登记，当前装配没有来源」这类已失效说明。
-- [ ] 5.2 真机复验读数：在真实 AppID 环境测速，抓包核对三段下游的字节与耗时，确认结算读数与「总字节 ÷ 首个请求发出到结算」一致，且仪表盘在下载阶段可见。清空 `.tmp/mitm/flows.jsonl` 后复测，对比修复前后的读数与抓包。
-- [ ] 5.3 真机复验两条链路：未登录在社区列表点发帖 → 弹层出现在列表页、取消后打开帖子不再看到提示；登录测速完成 → 结果页出现「公开成绩」、排行「我的对比」不再显示「无法确认比较口径」。
-- [ ] 5.4 `pnpm lint`、`pnpm typecheck`、`pnpm spec`、`node --test tests/` 全绿，记录用例总数变化。
+- [x] 5.2 真机复验读数。2026-12-07 00:36–00:41 四轮抓包（`.tmp/mitm/flows.jsonl`）：第 3 轮 11 段共 318.2 MB / 10 秒，Hub 收到 `downloadBps: 238276752`；第 4 轮 `251773186`。链路实测 ≈255 Mbps，提交值自洽，847 Mbps 未复现。
+- [x] 5.3 真机复验两条链路。同一轮抓包：`PUT /me/results/...` → `GET` 回执 `eligible: true` → `PUT .../publication` → `state: published` → `GET /leaderboard` 首条即该成绩；`precision_speed_public_results` 对应行存在。社区登录弹层已由工位在 `b485c66`/`c73d6fa` 修入并在列表页验证。
+- [x] 5.4 `pnpm lint`（0 error，10 条既有 warning）、`pnpm typecheck`、`pnpm spec`、`node --test tests/`（662 项，617 pass，45 skipped，0 fail）全绿。
 
 ## Workflow follow-up
 
