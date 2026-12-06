@@ -20,19 +20,24 @@ type Session = ReturnType<typeof createV1RoundSession>
 export type ReadLocalProvenance = (id: string) => Pick<ResultProvenance, 'resultId'> | undefined
 
 // 结果区反馈只描述当前显示的那一轮，避免新测速开始时把旧提示带到新结果上。
-// 公开入口只由持久持有保存回执这件事驱动：没有绑定的轮次（保存失败、部署关停、仍在途）不给入口。
+// 公开入口在成功态常驻：用户看不到这个功能，也就不知道需要登录才能公开（需求裁定）。
+// 保存回执只决定能不能直接进公开预览：没有 `resultId` 时点击先登录，再由结果区说明缺口。
 function resultFeedback(state: V1State, readProvenance?: ReadLocalProvenance): { resultFeedback?: SpeedTestResultFeedback } {
-  if (state.status !== 'succeeded' || !state.localHistory) {
+  if (state.status !== 'succeeded') {
     return {}
   }
-  const retained = state.localHistory.kind === 'retained' ? readProvenance?.(state.localHistory.id) : undefined
-  return {
-    resultFeedback: {
-      roundId: state.roundId,
-      history: state.localHistory.kind === 'retained' ? 'saved' : 'failed',
-      ...(retained ? { canOpenPublicPreview: true, resultId: retained.resultId } : {}),
-    },
+  const retained = state.localHistory?.kind === 'retained' ? readProvenance?.(state.localHistory.id) : undefined
+  const feedback: { -readonly [K in keyof SpeedTestResultFeedback]: SpeedTestResultFeedback[K] } = {
+    roundId: state.roundId,
+    canOpenPublicPreview: true,
   }
+  if (state.localHistory) {
+    feedback.history = state.localHistory.kind === 'retained' ? 'saved' : 'failed'
+  }
+  if (retained) {
+    feedback.resultId = retained.resultId
+  }
+  return { resultFeedback: feedback }
 }
 
 export function createV1HomeView(

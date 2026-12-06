@@ -26,7 +26,7 @@ const emit = defineEmits<{
   'cancel': []
   'open-unit-picker': []
   'retest': []
-  'open-public-preview': [resultId: string]
+  'open-public-preview': [resultId: string | undefined]
   'retry-comparison': [roundId: string]
 }>()
 
@@ -141,8 +141,9 @@ const resultMetadata = computed(() => {
     return ''
   }
 
+  // 不拼节点名称：节点仍随成绩提交并参与比较口径，但不向用户呈现。
   const date = new Date(result.value.completedAt)
-  return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${formatClock(date)} · ${networkLabels[result.value.networkType]} · ${result.value.nodeLabel}`
+  return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${formatClock(date)} · ${networkLabels[result.value.networkType]}`
 })
 
 const comparisonDetails = computed(() => {
@@ -270,8 +271,9 @@ function startOrRetest() {
         <button class="speed-card__button speed-card__result-button speed-card__result-button--primary" :disabled="startDisabled" @tap="startOrRetest">
           再测一次
         </button>
+        <!-- 公开入口常驻：没有保存回执时仍然可点，由首页先走登录再说明缺口。 -->
         <button
-          v-if="feedback?.canOpenPublicPreview && feedback.resultId"
+          v-if="feedback?.canOpenPublicPreview"
           class="speed-card__button speed-card__result-button"
           @tap="emit('open-public-preview', feedback.resultId)"
         >

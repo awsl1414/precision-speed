@@ -1505,7 +1505,6 @@ async function back() {
 
 .compose-topics__manage {
   width: 100%;
-  text-align: center;
 }
 
 .compose-topics__retry {
@@ -1620,7 +1619,6 @@ async function back() {
   width: 100%;
   margin-top: 8px;
   color: var(--ps-color-alert);
-  text-align: center;
 }
 
 .compose-image-sources,
@@ -1653,7 +1651,6 @@ async function back() {
   font-weight: 700;
   line-height: 24px;
   color: var(--ps-color-accent);
-  text-align: center;
   background: var(--ps-color-surface);
   border: 1px solid var(--ps-color-line);
   border-radius: 10px;

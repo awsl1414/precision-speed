@@ -212,6 +212,10 @@ test('P01: 保存按精确作用域出站一次，正文是 {summary, intent:"au
   assert.deepEqual(request.headers, { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' })
   assert.deepEqual(request.body, { summary: SUMMARY, intent: 'auto' })
   assert.deepEqual(Object.keys(request.body ?? {}), ['summary', 'intent'])
+  // 页面不再展示节点，但节点标识仍随成绩提交并参与比较口径（界面规格「不展示测速节点」）。
+  const submitted = request.body as { summary: { nodeId: string, methodId: string } }
+  assert.equal(submitted.summary.nodeId, SUMMARY.nodeId)
+  assert.equal(submitted.summary.methodId, SUMMARY.methodId)
   // 该出口不接受动作键：幂等键就是路径上的 roundId。
   assert.equal(request.headers?.['Idempotency-Key'], undefined)
 

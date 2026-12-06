@@ -1,5 +1,5 @@
 import type { IdentityAction, IdentityPrompt, IdentitySnapshot, IdentitySurface } from './contracts.ts'
-import { ref } from 'wevu'
+import { promptOf, useIdentityPrompt } from './use-identity-prompt.ts'
 
 /**
  * 社区写入口能触发的身份动作键。
@@ -17,7 +17,7 @@ const communityPromptActions: ReadonlySet<IdentityAction> = new Set([
 
 /** 身份面里属于社区入口的提示；其它动作的提示返回 `null`，由各自的页面负责。 */
 export function communityPromptOf(snapshot: IdentitySnapshot): IdentityPrompt | null {
-  return snapshot.prompt && communityPromptActions.has(snapshot.prompt.action) ? snapshot.prompt : null
+  return promptOf(snapshot, communityPromptActions)
 }
 
 /**
@@ -27,29 +27,9 @@ export function communityPromptOf(snapshot: IdentitySnapshot): IdentityPrompt | 
  * 它调 `ensureSession` 弹提示，提示落在身份面。页面必须订阅身份面才看得见——写入器的
  * `confirm` 只在提交时被调用，`guardOperation` 不经过它，提示不能从那里转出来。
  *
- * `login`/`cancelLogin` 交回身份面，页面只转发用户点击；`dispose` 解自身的订阅并收回本页触发的提示。
+ * 订阅与收回的细节在 `useIdentityPrompt`：社区页只是把动作集合换成社区那四个。
  * 登录完成时 `settlePending()` 先清 `prompt` 再广播，页面快照里已是 `null`，因此正常续跑不受影响。
  */
 export function useCommunityLoginPrompt(identity: IdentitySurface) {
-  const prompt = ref<IdentityPrompt | null>(null)
-
-  const unsubscribe = identity.subscribe((snapshot) => {
-    prompt.value = communityPromptOf(snapshot)
-  })
-
-  return {
-    prompt,
-    login: () => {
-      void identity.login()
-    },
-    cancelLogin: () => identity.cancelLogin(),
-    dispose: () => {
-      const pending = prompt.value
-      unsubscribe()
-      // 提示属于本页触发的动作；离开页面时不清会滞留到下一个订阅者。
-      if (pending) {
-        identity.cancelLogin()
-      }
-    },
-  }
+  return useIdentityPrompt(identity, communityPromptActions)
 }

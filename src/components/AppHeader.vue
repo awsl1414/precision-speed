@@ -57,14 +57,20 @@ const emit = defineEmits<{
   padding-left: var(--ps-page-gutter);
 }
 
+/*
+ * 标题吃掉剩余宽度后必须单行省略。含 `overflow-wrap: anywhere` 时标题会被压成
+ * 一字一行的竖排（发帖页「发布帖子」即如此）：允许逐字断行等于放弃单行省略。
+ */
 .app-header__title {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 28px;
   font-weight: 700;
   line-height: 36px;
   color: var(--ps-color-text);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
 .app-header__title--secondary {
@@ -72,8 +78,13 @@ const emit = defineEmits<{
   line-height: 30px;
 }
 
+/*
+ * 动作区按自身内容占宽，不被标题压缩：`nowrap` 同时让按钮内的文字
+ * （发帖页「我的发帖」）不逐字换行成方块。标题过长时由标题省略，而不是挤动作。
+ */
 .app-header__actions {
   flex: none;
+  white-space: nowrap;
 }
 
 .app-header__subtitle {

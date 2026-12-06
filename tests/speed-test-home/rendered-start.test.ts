@@ -57,6 +57,7 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
   const host = harness()
   const connections: ((connection: Connection) => void)[] = []
   const navigation: string[] = []
+  const toasts: Data[] = []
   let holdNetworkType = false
   let requestAttempts = 0
   let loginAttempts = 0
@@ -136,6 +137,7 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
         assert.fail('匿名测速及详情不可登录')
       },
       navigateTo: ({ url }: { url: string }) => navigation.push(url),
+      showToast: (options: Data) => toasts.push(options),
     },
   })
   t.after(() => {
@@ -239,6 +241,9 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
     get loginAttempts() { return loginAttempts },
     get localIpReads() { return localIpReads },
     summary: () => structuredClone(page.data.summary),
+    // 本轮读数：公开入口的任何分支（登录、取消、引导）都不允许改动它。
+    cardState: () => getCardState(),
+    toasts,
     // 闭锁产物没有真实公网自查入口，按装配层同一个公开接口接一个替身：只验证首页与详情读同一份地址，
     // 不发宿主请求。返回读取次数，用来断言测速与切页都不重发查询。
     wirePublicEgress(address: string) {
@@ -280,11 +285,11 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
       assert.ok(handler)
       card.__weapp_vite_inline({ type: 'tap', currentTarget: { dataset: { wiTap: handler } } })
     },
-    // 结果页公开入口：按钮的 wx:if 与卡片反馈是本轮真实事实，按编译出的条件直接求值，
-    // 避免在测试里重抄一遍条件。没有回执时必须整块不渲染。
+    // 结果页公开入口：按钮的 wx:if 由卡片反馈驱动，按编译出的条件直接求值，
+    // 避免在测试里重抄一遍条件。入口在成功态必须渲染，不再依赖保存回执。
     publicPreviewRendered() {
       const condition = cardWxml.match(/<block wx:if="\{\{([^}]*)\}\}"><button class="[^"]*speed-card__result-button(?=[" ])/)?.[1]
-      assert.ok(condition, '公开成绩按钮必须由条件控制，不能常驻渲染')
+      assert.ok(condition, '公开成绩按钮必须由条件控制，不能无条件渲染')
       // 在独立 vm 上下文里只求这一条条件，避免测试重抄条件或引入 eval。
       return runInContext(`Boolean(${condition})`, createContext({ feedback: card.data.feedback })) as boolean
     },
@@ -491,7 +496,7 @@ test('已配置也保持真实入口闭锁；不禁用待测、单位或详情�
   assert.deepEqual(home.storageWrites, [])
 })
 
-test('保存回执绑定后结果页出现公开入口，点击跳转历史详情并带上私存 resultId', async (t) => {
+test('公开入口在成功态常驻：有回执直接进预览，没有回执时先走登录再说明缺口', async (t) => {
   const directory = await buildHome(t)
   const resultId = '11111111-1111-4111-8111-111111111111'
   const state = {
@@ -503,22 +508,38 @@ test('保存回执绑定后结果页出现公开入口，点击跳转历史详�
     result: { latencyMs: 23, downloadMbps: 433.93, uploadMbps: 42.05, completedAt: 1_796_083_199_000, networkType: 'wifi', nodeLabel: '上海测速节点' },
   }
 
+  // 入口本身不认识回执：两轮都渲染，只有点击后的去向不同。
   const bound = await renderHome(t, directory, 'wifi', true, {}, {
     state,
     resultFeedback: { roundId: 'round-1', history: 'saved', canOpenPublicPreview: true, resultId },
   })
   assert.equal(bound.publicPreviewRendered(), true)
+  const boundReadings = bound.cardState()
   bound.tapPublicPreview()
   await setImmediate()
-  assert.deepEqual(bound.navigation, [`/history/pages/detail?resultId=${resultId}`])
+  // 闭锁产物没有身份面：连有回执的轮次也卡在“先登录”上，不拿本机轮次键跳预览。
+  assert.deepEqual(bound.navigation, [])
+  assert.equal(bound.toasts.at(-1)?.title, '暂时无法核验登录状态，请稍后重试。')
+  assert.deepEqual(bound.cardState(), boundReadings)
 
-  // 未取得回执的轮次：结果页不给公开入口，也不会跳转。
   const unbound = await renderHome(t, directory, 'wifi', true, {}, {
     state,
-    resultFeedback: { roundId: 'round-1', history: 'saved' },
+    resultFeedback: { roundId: 'round-1', history: 'saved', canOpenPublicPreview: true },
   })
-  assert.equal(unbound.publicPreviewRendered(), false)
+  assert.equal(unbound.publicPreviewRendered(), true)
+  const readings = unbound.cardState()
+  unbound.tapPublicPreview()
+  await setImmediate()
   assert.deepEqual(unbound.navigation, [])
+  assert.equal(unbound.requestAttempts, 0)
+  assert.equal(unbound.loginAttempts, 0)
+  assert.equal(unbound.toasts.at(-1)?.title, '暂时无法核验登录状态，请稍后重试。')
+  assert.deepEqual(unbound.cardState(), readings)
+
+  // 登录成功后进公开预览的接线仍在产物里：目标页与私存 resultId 查询、成绩登录动作键。
+  const pageJs = readFileSync(join(directory, `${pagePath}.js`), 'utf8')
+  assert.match(pageJs, /history\/pages\/detail`?,?query:\{resultId/)
+  assert.match(pageJs, /publish-score/)
 })
 
 function addressText(page: Data, key: string): string | undefined {
