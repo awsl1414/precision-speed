@@ -33,5 +33,5 @@
 - 页面收到用户对原操作的确认后才调用 `ensureSession(action)`。并发调用返回 `busy`。只有 `ready` 提供本次确认可用的凭据。维护动作在确认时会查询最新角色。
 - 用 `subscribe()` 将 `snapshot.prompt` 交给 `IdentityLogin`。组件发出 `login` 和 `cancel`，分别调用客户端的 `login()` 与 `cancelLogin()`。页面卸载时取消自己打开的提示并解除订阅。
 - 有原确认层时，页面继续保留该层，并在登录提示打开时为它设置 `covered`。页面按当前叠层状态调用 `syncTabBar`，并管理草稿、附件、原确认层与业务提交状态。
-- 登录成功时先发布有效会话和关闭提示的快照，再返回 `confirm-again`。经 `execute` 执行的写动作会接着重读凭据并继续，入口拦截也已经由 `guard` 放行；直接调 `ensureSession` 的老路径仍保留「用户再次确认」的语义，不要依赖它做自动重放。可重试的登录失败保留提示和触发动作，取消会返回 `cancelled`。`failed` 返回云端错误或维护权限不足，供当前页面展示对应反馈。
+- 登录成功时先发布有效会话和关闭提示的快照，再返回 `confirm-again`。经 `execute` 执行的写动作会接着重读凭据并继续，入口拦截也已经由 `guard` 放行；直接调 `ensureSession` 的老路径仍保留「用户再次确认」的语义，不要依赖它做自动重放。可重试的登录失败保留提示和触发动作，供用户在弹层里重试；失败态的在途确认已结算，用户点「返回」时 `cancelLogin()` 会清掉这条提示，否则弹层关不掉、`ensureSession` 又因提示已存在只回 `busy`。有在途确认时取消会返回 `cancelled`。`failed` 返回云端错误或维护权限不足，供当前页面展示对应反馈。
 - 业务调用返回 `AUTH_REQUIRED` 时，将该请求使用的凭据传给 `invalidateSession(sessionToken)`，保留当前操作供用户再次确认。该方法按凭据匹配，避免旧请求的响应清除新会话。

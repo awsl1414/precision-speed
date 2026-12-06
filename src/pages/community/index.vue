@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { CommunityCategory, PostSummary } from '../../features/community/index'
 import type { CommunityPageState } from '../../features/community/pager'
-import { computed, onLoad, onResize, onShow, onUnload, ref } from 'wevu'
+import { computed, onLoad, onResize, onShow, onUnload, ref, watch } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
 import { getAdvertisingPlacement } from '../../features/advertising/index'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
@@ -14,6 +14,8 @@ import { categoryLabels } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
 import { createCommunityPager } from '../../features/community/pager'
 import { useRemovedPublicPosts } from '../../features/community/remove-public-post'
+import IdentityLogin from '../../features/identity/IdentityLogin.vue'
+import { useCommunityLoginPrompt } from '../../features/identity/use-community-login-prompt.ts'
 import { openPage, syncTabBar } from '../../platform/wechat/navigation'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
 
@@ -36,6 +38,9 @@ const openingMine = ref(false)
 const viewer = bindCommunityOwnership(communitySources.identity, (token) => {
   canOpenMine.value = token !== undefined
 })
+// 「发帖」经 `gate.guardOperation` 弹登录提示，提示落在身份面。列表页不订阅就收不到任何信号，
+// 用户看到的是「点了没反应」，而那条提示会滞留到下一个订阅身份面的页面才画出来。
+const { prompt, login, cancelLogin, dispose: disposeLoginPrompt } = useCommunityLoginPrompt(communitySources.identity)
 const scrollAnchor = computed(() => `community-filter-${selected.value}`)
 const {
   enabled: adEnabled,
@@ -81,7 +86,7 @@ onLoad(() => {
 })
 onShow(() => {
   layout.value = readWindowLayout()
-  syncTabBar()
+  syncTabBar(!!prompt.value)
   viewer.refresh()
 })
 onResize(() => {
@@ -89,6 +94,12 @@ onResize(() => {
 })
 onUnload(pager.dispose)
 onUnload(viewer.dispose)
+onUnload(disposeLoginPrompt)
+// 登录提示是一层覆盖，原生底栏不随它显隐：提示出现/消失由 `syncTabBar` 的 `covered` 控制，
+// 与详情页同一手法。卸载后订阅已解除，页面不再写底栏数据。
+watch(prompt, () => {
+  syncTabBar(!!prompt.value)
+})
 
 function selectFilter(filter: Filter) {
   if (filter !== selected.value) {
@@ -272,6 +283,7 @@ async function openMine() {
         </button>
       </view>
     </scroll-view>
+    <IdentityLogin :prompt="prompt" @login="login" @cancel="cancelLogin" />
   </view>
 </template>
 

@@ -21,13 +21,14 @@ export function communityPromptOf(snapshot: IdentitySnapshot): IdentityPrompt | 
 }
 
 /**
- * 社区页面（详情、话题、我的发帖、发帖页）共用的登录提示订阅。
+ * 社区页面（列表、详情、话题、我的发帖、发帖页）共用的登录提示订阅。
  *
  * 发帖、回复、删除、举报四个入口都先经 `gate.guardOperation`/`gate.execute`：没有会话时
  * 它调 `ensureSession` 弹提示，提示落在身份面。页面必须订阅身份面才看得见——写入器的
  * `confirm` 只在提交时被调用，`guardOperation` 不经过它，提示不能从那里转出来。
  *
- * `login`/`cancelLogin` 交回身份面，页面只转发用户点击；`dispose` 解自身的订阅。
+ * `login`/`cancelLogin` 交回身份面，页面只转发用户点击；`dispose` 解自身的订阅并收回本页触发的提示。
+ * 登录完成时 `settlePending()` 先清 `prompt` 再广播，页面快照里已是 `null`，因此正常续跑不受影响。
  */
 export function useCommunityLoginPrompt(identity: IdentitySurface) {
   const prompt = ref<IdentityPrompt | null>(null)
@@ -42,6 +43,13 @@ export function useCommunityLoginPrompt(identity: IdentitySurface) {
       void identity.login()
     },
     cancelLogin: () => identity.cancelLogin(),
-    dispose: unsubscribe,
+    dispose: () => {
+      const pending = prompt.value
+      unsubscribe()
+      // 提示属于本页触发的动作；离开页面时不清会滞留到下一个订阅者。
+      if (pending) {
+        identity.cancelLogin()
+      }
+    },
   }
 }

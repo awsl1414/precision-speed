@@ -50,8 +50,8 @@ const replies: ReplyItem[] = [{ replyId: 'reply-1', nickname: '成员', body: '�
 /** 合成身份面：与 Hub 身份同形，`ensureSession` 把提示写进快照并广播。 */
 function identityFixture() {
   let prompt: IdentityPrompt | null = null
-  const session: IdentityState = { status: 'guest' }
-  const access: IdentityCredential | null = null
+  let session: IdentityState = { status: 'guest' }
+  let access: IdentityCredential | null = null
   let pending: ((result: { status: 'cancelled' }) => void) | undefined
   const listeners = new Set<(snapshot: IdentitySnapshot) => void>()
   const calls = { ensureSession: [] as IdentityAction[], login: 0, cancelLogin: 0 }
@@ -104,6 +104,12 @@ function identityFixture() {
   return {
     surface,
     calls,
+    /** 模拟已登录：举报弹层需要在有会话时才能打开，页面级提示的收窄才有机会被看到。 */
+    signIn() {
+      access = { sessionToken: 'hub:1:member', expiresAtMs: Number.MAX_SAFE_INTEGER }
+      session = { status: 'valid', identity: { nickname: '成员', canModerate: false } }
+      publish()
+    },
     /** 页面之外仍持有身份面时（例如其它入口）也能改变提示，用于验证卸载后不再同步底栏。 */
     publishPrompt(next: IdentityPrompt | null) {
       prompt = next
@@ -325,4 +331,29 @@ test('真实路由表里详情页不是 tab 页：同一条底栏同步解析不
   assert.deepEqual(snapshot(f.tabBarPatches), [], '没有 getTabBar 的页面不会被写底栏数据')
   view.live.cancelLogin()
   await tick()
+})
+
+test('详情页：举报弹层自己渲染登录提示时，页面级提示让位，不把同一个提示叠两层', async (t) => {
+  const f = host(await artifact(t), { withTabBar: true })
+  f.identity.signIn()
+  const view = f.mount(detailPath, { postId: post.postId })
+  t.after(view.close)
+  await until(() => view.state('postStatus') === 'ready')
+
+  // 已登录打开举报弹层：`ReportPrompt` 负责它自己的登录提示。
+  await view.live.openReport('post', post.postId)
+  await tick()
+  assert.deepEqual(snapshot(view.state('reportTarget')), { targetType: 'post', targetId: post.postId })
+  assert.equal(view.state('pagePrompt'), null, '没有提示时页面级提示为空')
+
+  // 弹层内部的举报登录提示出现：页面级提示必须让位，否则同一提示会被画两层。
+  f.identity.publishPrompt({ status: 'prompt', action: 'report', description: '登录后继续' })
+  await tick()
+  assert.equal(view.state('prompt')?.action, 'report', '身份面仍有这条提示')
+  assert.equal(view.state('pagePrompt'), null, '举报提示交给 ReportPrompt，页面级不再画')
+
+  // 收窄只针对举报：其它社区动作的提示仍由页面级弹层呈现。
+  f.identity.publishPrompt({ status: 'prompt', action: 'reply', description: '登录后继续' })
+  await tick()
+  assert.equal(view.state('pagePrompt')?.action, 'reply', '非举报动作的提示不受收窄影响')
 })

@@ -190,6 +190,42 @@ test('登录失败：页面拿到失败提示，gate 报出同一失败且不执
   page.dispose()
 })
 
+test('卸载：本页触发的提示随页面一起收回，不滞留到下一个订阅者', async () => {
+  const identity = supervisedIdentity()
+  const gate = createIdentityGate(identity.surface)
+  const page = useCommunityLoginPrompt(identity.surface)
+
+  const opening = gate.guardOperation('community.publishPost')
+  assert.equal(shown(page)?.action, 'publish-post')
+
+  // 卸载：提示属于本页触发的动作，不收回就会留在身份面，被下一个订阅者画出来。
+  page.dispose()
+  assert.equal(identity.calls.cancelLogin, 1, '卸载时取消本页的登录提示')
+  assert.equal(identity.surface.getSnapshot().prompt, null, '身份面不残留本页的提示')
+  assert.deepEqual(await opening, { status: 'cancelled' }, '取消后原动作不再执行')
+
+  // 随后打开的页面（例如详情页）订阅到的是干净快照，看不到上一条提示。
+  const next = useCommunityLoginPrompt(identity.surface)
+  assert.equal(shown(next), null, '下个订阅者拿不到别人触发的提示')
+  next.dispose()
+})
+
+test('卸载：登录完成后提示已清，不得把已续跑的原动作记成取消', async () => {
+  const identity = supervisedIdentity()
+  const gate = createIdentityGate(identity.surface)
+  const page = useCommunityLoginPrompt(identity.surface)
+
+  const running = gate.executeOperation('community.reply', async () => 'reply-opened')
+  page.login()
+  const outcome = await running
+  assert.equal(outcome.status, 'ready', '登录完成后 gate 继续原动作')
+  assert.equal(outcome.status === 'ready' && outcome.value, 'reply-opened')
+  assert.equal(shown(page), null, '`settlePending()` 先清提示再广播，页面快照里已是 null')
+
+  page.dispose()
+  assert.equal(identity.calls.cancelLogin, 0, '登录完成的卸载不得再取消登录')
+})
+
 test('其它动作的提示不画在社区页上', () => {
   const moderate: IdentityPrompt = { status: 'prompt', action: 'moderate', description: '维护' }
   assert.equal(communityPromptOf({ session: { status: 'guest' }, prompt: moderate }), null)
