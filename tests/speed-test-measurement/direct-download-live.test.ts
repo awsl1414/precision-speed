@@ -11,22 +11,31 @@ import { candidate, downloadSource, HOST, PORT } from './fixture.ts'
  * 真实直链上的 Range 分段取证（不是日常用例）。
  *
  * 背景：直链（`download.source = "direct"`）认 `Range` 不认 `?size=`，客户端按响应级来源标签走
- * 固定段长的 Range 分段读，每段要求 206，段间累计字节，到点或达预算即停。这组用例把
+ * 自适应段长的 Range 分段读，每段要求 206，段间累计字节，到点或达预算即停。这组用例把
  * 真实适配器接到真实直链上，用 node:https 的流式正文模拟宿主的 onChunkReceived，验证：
  * 1. 请求带的是 `Range: bytes=<start>-<end>`，URL 上没有节点的 `?size=`；
  * 2. 每段回 206，读数只含窗口内实际读到的字节，不是整个文件；
  * 3. 结算时在途段停止，没有链路继续拉文件。
  *
- * 默认跳过：`node --test tests/` 在断网环境执行，网络取证必须显式开启：
- *   PS_DIRECT_LIVE=1 node --test tests/speed-test-measurement/direct-download-live.test.ts
+ * 直链地址从环境注入，代码里不留任何具体主机名：`download.source = "direct"` 是「外部文件直链」
+ * 这一种协议族，地址由部署方配置，任何一个认 Range 的公开大文件都是合法实例。真实文件地址
+ * 会随 CDN 版本下线而失效，写进断言只会让用例过期。
+ *
+ * 默认跳过：`node --test tests/` 在断网环境执行，网络取证必须显式开启
+ * （文件须大于 64 MiB 段长上限，否则第二条用例到不了字节预算）：
+ *   PS_DIRECT_LIVE=1 PS_DIRECT_LIVE_URL=<直链文件地址> \
+ *     node --test tests/speed-test-measurement/direct-download-live.test.ts
  * 本用例只证明适配器的 Range 分段与截止语义在真实响应上成立；微信宿主是否透传 `Range`
  * 头、是否按 `enableChunked` 回调分块仍需在真实 IDE/真机探测（见任务回执的未验证项）。
  */
 const LIVE = process.env.PS_DIRECT_LIVE === '1'
-// 一个公开发布站上的固定文件，作为部署方配置的直链实例：这里的主机名只是地址事实，不是来源取值。
-const DOWNLOAD_URL = 'https://mirrors.tuna.tsinghua.edu.cn/ubuntu-releases/26.04/ubuntu-26.04-live-server-amd64.iso'
-const WHOLE_FILE_BYTES = 2_918_598_656
+const LIVE_URL = process.env.PS_DIRECT_LIVE_URL
+const SKIP = !LIVE
+  ? '需要网络取证：设置 PS_DIRECT_LIVE=1 与 PS_DIRECT_LIVE_URL=<直链文件地址>'
+  : LIVE_URL ? undefined : '需要直链地址：设置 PS_DIRECT_LIVE_URL=<直链文件地址>'
 const WINDOW_MS = 2_500
+// 与适配器的 DOWNLOAD_USER_AGENT 同值：直链分支显式带 UA，宿主替身只模拟真实请求形状。
+const DOWNLOAD_UA = 'precision-speed/1.0'
 const WHOLE_BUDGET_BYTES = 10_000_000_000
 const SMALL_BUDGET_BYTES = 64 * 1024 * 1024
 const SEGMENT_BYTES = 64 * 1024 * 1024
@@ -110,17 +119,62 @@ function httpsRequester(lanes: Lane[]): MeasurementRequest {
   }
 }
 
-const identity: RoundIdentity = Object.freeze({
-  snapshotVersion: 'direct-live',
-  endpointFingerprint: 'direct-live-fingerprint',
-  measurementRound: 'direct-live-round',
-  download: Object.freeze(downloadSource({
-    url: DOWNLOAD_URL,
-    hostname: 'mirrors.tuna.tsinghua.edu.cn',
-    explicitPort: null,
-    effectivePort: 443,
-  })),
-})
+// 直链文件的总字节数由服务端给出（`Content-Range: bytes 0-0/<total>`），不在用例里写死：
+// 地址与文件都由环境注入，用例只依赖「公开可读、认 Range、大于段长上限」这几项性质。
+function totalBytesOf(url: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url)
+    const req = httpsRequest({
+      hostname: target.hostname,
+      port: target.port || 443,
+      path: `${target.pathname}${target.search}`,
+      method: 'GET',
+      headers: { 'range': 'bytes=0-0', 'user-agent': DOWNLOAD_UA },
+      agent: false,
+      timeout: 20_000,
+    }, (res) => {
+      const header = String(res.headers['content-range'] ?? '')
+      const total = Number(header.slice(header.lastIndexOf('/') + 1))
+      res.destroy()
+      if (res.statusCode !== 206) {
+        reject(new Error(`直链应认 Range 并回 206，实际 ${res.statusCode}：${url}`))
+        return
+      }
+      if (!Number.isSafeInteger(total) || total <= 0) {
+        reject(new Error(`直链应回 Content-Range 总量，实际 ${header || '(缺失)'}：${url}`))
+        return
+      }
+      resolve(total)
+    })
+    req.on('error', reject)
+    req.on('timeout', () => req.destroy(new Error('直链探量超时')))
+    req.end()
+  })
+}
+
+function liveUrl(): string {
+  if (!LIVE_URL) {
+    throw new Error('缺少 PS_DIRECT_LIVE_URL')
+  }
+  return LIVE_URL
+}
+
+// 本轮身份从注入的地址现算：主机名与端口是地址事实，不是来源取值。
+function identityFor(url: string): RoundIdentity {
+  const target = new URL(url)
+  const explicitPort = target.port ? Number(target.port) : null
+  return Object.freeze({
+    snapshotVersion: 'direct-live',
+    endpointFingerprint: 'direct-live-fingerprint',
+    measurementRound: 'direct-live-round',
+    download: Object.freeze(downloadSource({
+      url,
+      hostname: target.hostname,
+      explicitPort,
+      effectivePort: explicitPort ?? 443,
+    })),
+  })
+}
 
 interface Fact {
   readonly effectiveBytes: number
@@ -149,15 +203,20 @@ function rig() {
 }
 
 test('真实直链按 Range 分段读取，到点用已读字节结算并停止在途段', {
-  skip: LIVE ? undefined : '需要网络取证：设置 PS_DIRECT_LIVE=1',
+  skip: SKIP,
   timeout: 60_000,
 }, async () => {
+  const url = liveUrl()
+  // 探量同时是用例的前置条件检查：地址必须真认 Range，文件必须大于段长上限，
+  // 否则第二条用例永远到不了 64 MiB 预算，失败会表现为时延而不是环境问题。
+  const totalBytes = await totalBytesOf(url)
+  assert.ok(totalBytes > SEGMENT_BYTES, `直链文件应大于段长上限 ${SEGMENT_BYTES}B，实际 ${totalBytes}B：${url}`)
   const { lanes, clock, adapter } = rig()
   const startedAt = performance.now()
   // 预算远大于窗口内能读到的量：这一段只能由截止时间结束。
   const limits = { deadlineMs: clock.now() + WINDOW_MS, maxBytes: WHOLE_BUDGET_BYTES }
   const fact = await adapter
-    .open(candidate(), identity, limits)
+    .open(candidate(), identityFor(url), limits)
     .download(limits)
     .result as Fact
   const settledAt = performance.now() - startedAt
@@ -190,7 +249,7 @@ test('真实直链按 Range 分段读取，到点用已读字节结算并停止�
   assert.equal(fact.validEnd, true)
   assert.ok(fact.effectiveBytes > 0, '窗口内应读到字节')
   assert.ok(fact.effectiveBytes <= WHOLE_BUDGET_BYTES)
-  assert.ok(fact.effectiveBytes < WHOLE_FILE_BYTES, `不应读完整个文件，实际 ${fact.effectiveBytes}`)
+  assert.ok(fact.effectiveBytes < totalBytes, `不应读完整个文件，实际 ${fact.effectiveBytes}/${totalBytes}B`)
   assert.ok(fact.elapsedMs > 0 && fact.elapsedMs <= WINDOW_MS, `读数耗时应落在窗口内，实际 ${fact.elapsedMs}`)
 
   // 4. 结算即停：最后一段被中止，没有链路继续拉文件。
@@ -206,15 +265,18 @@ test('真实直链按 Range 分段读取，到点用已读字节结算并停止�
 })
 
 test('同一真实直链上先达到字节预算就停，不等窗口', {
-  skip: LIVE ? undefined : '需要网络取证：设置 PS_DIRECT_LIVE=1',
+  skip: SKIP,
   timeout: 60_000,
 }, async () => {
+  const url = liveUrl()
+  const totalBytes = await totalBytesOf(url)
+  assert.ok(totalBytes > SMALL_BUDGET_BYTES, `直链文件应大于预算 ${SMALL_BUDGET_BYTES}B，实际 ${totalBytes}B：${url}`)
   const { lanes, clock, adapter } = rig()
   const startedAt = performance.now()
   // 窗口给足 10 秒，预算只给 64 MiB：结束只能来自字节上限。
   const limits = { deadlineMs: clock.now() + 10_000, maxBytes: SMALL_BUDGET_BYTES }
   const fact = await adapter
-    .open(candidate(), identity, limits)
+    .open(candidate(), identityFor(url), limits)
     .download(limits)
     .result as Fact
   const settledAt = performance.now() - startedAt

@@ -11,10 +11,10 @@
 
 - [x] 2.1 `measurement-adapter.ts`：`hasSameAuthority()` 只检查 socket 与 upload 同主机同端口、路径 `/ws` 与 `/upload`；删除 `DOWNLOAD_PATH`。指纹改为只覆盖 socket 与 upload，下载源随 `identity.download` 绑定（换直链不改指纹）。
 - [x] 2.2 `open()` 的整条失败条件改为「缺上传端点或 upload 不同源」；`download()` 改为从 `identity.download` 取 URL。
-- [x] 2.3 下行按 `download.source` 分派、单连接：直链（`direct`）按固定段长的 `Range` 逐段读取、每段只接受 `206`、段间累计字节，`416` 按源已读完结算；节点（`node`）用一次请求按剩余预算的 `?size=` 精确下发、接受 `200`。结束判据只由 `deadlineMs` 与 `maxBytes` 给出，不等 `success`/`complete`、不依赖 `content-length`。
-- [x] 2.4 下载请求显式带 `User-Agent`：实测 TUNA 对没有 UA 的请求回 403（`curl`、node:https 带任意 UA → 200；不带 → 403）。
+- [x] 2.3 下行按 `download.source` 分派、单连接：直链（`direct`）按自适应段长的 `Range` 逐段读取、每段只接受 `206`、段间累计字节，`416` 按源已读完结算；节点（`node`）用一次请求按剩余预算的 `?size=` 精确下发、接受 `200`。结束判据只由 `deadlineMs` 与 `maxBytes` 给出，不等 `success`/`complete`、不依赖 `content-length`。
+- [x] 2.4 下载请求显式带 `User-Agent`：实测部分公开直链主机对没有 UA 的请求回 403（`curl`、node:https 带任意 UA → 200；不带 → 403）。
 - [x] 2.5 单测：直链按 `Range` 分段、只接受 `206`、段间累计、达预算即停；非 `206`（首段即 200）判无读数；`416` 用已完成段结算；节点带 `?size=` 接受 `200`，八字节标记与非 `200` 失败；到点用已收字节结算并中止在途请求；取消后迟到回调不改写结果。 [用例](../../../tests/speed-test-measurement/adapter.test.ts)
-- [x] 2.6 真实直链取证（`PS_DIRECT_LIVE=1`）：请求带 `Range`、URL 无 `?size=`，每段回 `206`，到点结算并中止在途段；另一条用例在 10 秒窗口下先到 64 MiB 预算即停。 [用例](../../../tests/speed-test-measurement/direct-download-live.test.ts)
+- [x] 2.6 真实直链取证（`PS_DIRECT_LIVE=1` + `PS_DIRECT_LIVE_URL=<直链文件地址>`）：请求带 `Range`、URL 无 `?size=`，每段回 `206`，到点结算并中止在途段；另一条用例在 10 秒窗口下先到 64 MiB 预算即停。地址从环境注入，用例不写死任何主机名，探量从 `Content-Range` 取总字节数。 [用例](../../../tests/speed-test-measurement/direct-download-live.test.ts)
 
 ## 3. 回归与实测记录
 
@@ -40,8 +40,9 @@
 
 ## 5. 未验证
 
-- [ ] 5.1 微信宿主对 `arraybuffer + enableChunked` 的非 chunked 响应是否回 `onChunkReceived`（TUNA 用 `content-length`，没有 `Transfer-Encoding: chunked`）。需要真实 IDE + 目标基础库 + renderer 探测；若不回分块，下载方向会在真机上无读数。
+- [ ] 5.1 微信宿主对 `arraybuffer + enableChunked` 的非 chunked 响应是否回 `onChunkReceived`（实测的直链主机用 `content-length`，没有 `Transfer-Encoding: chunked`）。需要真实 IDE + 目标基础库 + renderer 探测；若不回分块，下载方向会在真机上无读数。
 - [ ] 5.2 `wx.request` 是否透传自定义 `user-agent` 头。
 - [ ] 5.3 直链 origin 必须登记进 `requestdomain`（本变更未核对 AppID 配置）。
 - [x] 5.4 方法口径令牌：协调者依 T114 回执裁决继续使用 `speedtest-cn-v3`，不升 v4——令牌描述测量方法（WSS 三次取最小、HTTP 分片合计、定长分段上传）而非下载主机，换令牌会按 `(node, method)` 切断历史样本分组；下载源是部署级配置，不进入令牌。本变更不改 `SPEEDTEST_CN_V3_ADAPTER_ID` / `SPEEDTEST_CN_V3_METHOD_ID`。
 - [ ] 5.5 冻结候选夹具（sha256 `056e45b9…`）不含批次级 `download`，带夹具运行 `tests/speed-test/candidate-core.test.ts` 会被新契约整批拒绝，需要 Hub 侧重出对账夹具。
+- [x] 5.6 真实直链实例不再写死在用例里：先前用的校园镜像已实测不可用（按 Referer 封小程序域名、对反复请求大文件回 403），代码与文档不再把它当作可选项；实测与验收改用环境注入的任意公开大文件（认 `Range`、单文件大于 64 MiB 段长上限），换源只改配置。

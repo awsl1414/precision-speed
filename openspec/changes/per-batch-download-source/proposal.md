@@ -38,6 +38,6 @@ Hub 侧 T114 已把候选上的 `downloadUrl` 删除，改在响应顶层下发 
 ## 未验证
 
 - 微信宿主是否透传自定义 `Range` 与 `user-agent` 请求头。
-- 直链 origin（`https://mirrors.tuna.tsinghua.edu.cn`）必须登记进小程序 `requestdomain`；本变更没有核对 AppID 配置。
+- 直链 origin（部署方配置的那一个具体主机）必须登记进小程序 `requestdomain`；本变更没有核对 AppID 配置，也不知道部署方实际选的是哪台主机。
 - （已裁决，不再待确认）`speedtest-cn-v3` 是否仍适用于「下载源可切换」：协调者依 T114 回执确认继续使用该令牌，理由是读数口径未变、换令牌会切断历史样本分组；下载源属于部署级配置。因此本变更不动这两个常量。
 - 冻结候选夹具（`fixture-v1.json`，sha256 `056e45b9…`）是 T2 时期的对账产物，不含批次级 `download`；带该夹具运行 `tests/speed-test/candidate-core.test.ts` 会按新契约整批拒绝，需要 Hub 侧重出对账夹具。
