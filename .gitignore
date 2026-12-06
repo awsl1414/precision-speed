@@ -64,3 +64,4 @@ dist/web
 /.claude/skills/
 /.agents/skills/
 /.rulesync/skills/.curated/
+REPORT.md
