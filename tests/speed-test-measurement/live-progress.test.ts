@@ -6,7 +6,7 @@ import { setImmediate } from 'node:timers/promises'
 import { measureCandidate } from '../../src/features/speed-test/candidate-measurement.ts'
 import { createV1RoundSession } from '../../src/features/speed-test/home/v1-round.ts'
 import { createWechatMeasurementAdapter } from '../../src/platform/wechat/measurement-adapter.ts'
-import { ascii, candidate, downloadSource, fakeClock, fakeConnectSocket, fakeRequester } from './fixture.ts'
+import { ascii, candidate, candidateDownload, downloadSource, fakeClock, fakeConnectSocket, fakeRequester, identity, nodeBatchSource, zeros } from './fixture.ts'
 
 // 实时读数的上报链路：适配器按累计字节回调，候选层补齐方向，轮次层换算成仪表盘读数。
 // 最终读数仍只由方向结束时的结算产出，所以每条用例都同时钉住上报序列与结算事实。
@@ -43,7 +43,7 @@ function settleDownload(requester: ReturnType<typeof fakeRequester>, clock: Retu
   }
 }
 
-test('下载按分块累计上报字节，首个分块耗时为 0 时不产出读数', { timeout: TIMEOUT }, async () => {
+test('下载按分块累计上报字节，窗口起点是本方向开始传输的时刻', { timeout: TIMEOUT }, async () => {
   const clock = fakeClock(1_000)
   const requester = fakeRequester()
   const sockets = fakeConnectSocket()
@@ -65,10 +65,11 @@ test('下载按分块累计上报字节，首个分块耗时为 0 时不产出�
   clock.advance(100)
   requester.chunk(0, new ArrayBuffer(1_024))
   await flush()
-  // 首块到达时「距首块」还是 0，换算不出速率，从第二块起累计上报。
+  // 窗口从该方向开始传输算起：首块到达时已过 100 ms，所以首块就有可换算的读数。
   assert.deepEqual(progress, [
-    { direction: 'download', bytes: 2_048, elapsedMs: 100 },
-    { direction: 'download', bytes: 3_072, elapsedMs: 200 },
+    { direction: 'download', bytes: 1_024, elapsedMs: 100 },
+    { direction: 'download', bytes: 2_048, elapsedMs: 200 },
+    { direction: 'download', bytes: 3_072, elapsedMs: 300 },
   ])
   job.cancel()
   await job.result
@@ -139,7 +140,10 @@ test('实时上报不改变方向结算事实', { timeout: TIMEOUT }, async () =
   const without = await run(false)
   const with_ = await run(true)
   assert.deepEqual(without.progress, [])
-  assert.deepEqual(with_.progress, [{ direction: 'download', bytes: 65_536, elapsedMs: 100 }])
+  assert.deepEqual(with_.progress, [
+    { direction: 'download', bytes: 32_768, elapsedMs: 100 },
+    { direction: 'download', bytes: 65_536, elapsedMs: 200 },
+  ])
   assert.deepEqual(with_.outcome, without.outcome)
 })
 
@@ -209,8 +213,8 @@ test('全链路：下载读数在满一秒窗口后出现，且不把首块前�
   assert.equal(downloading.status === 'running' ? downloading.reading : undefined, null)
   assert.deepEqual(seen, [23, 23, 23])
 
-  // 下载：每 100 ms 一块。首块到达时窗口为 0，适配器不发上报；首个上报只记窗口锚点，
-  // 其后满一秒的样本才发布，所以最多发布一次。
+  // 下载：每 100 ms 一块。窗口从该方向开始传输算起，首块就有可换算的读数；
+  // 轮次层首个上报只记窗口锚点，其后满一秒的样本才发布，所以最多发布一次。
   const download = r.requester.calls[0]!
   assert.equal(download.options.method, 'GET')
   for (let index = 0; index < 14; index++) {
@@ -226,4 +230,134 @@ test('全链路：下载读数在满一秒窗口后出现，且不把首块前�
   assert.ok(published <= 11 * 4_096 * 8 / 1_000_000 + 1e-9, `读数 ${published} 超出该窗口的真实增量`)
   handle.cancel()
   await handle.result
+})
+
+// 同一组字节与耗时，两条事件源（分块回调 / 段完成回调）必须产出同一读数：
+// 窗口起点是本方向开始传输的时刻，所以字节覆盖区间与耗时覆盖区间完全相同。
+test('分块回调与段完成回调在同一字节与耗时下产出同一读数', async () => {
+  async function settleWith(chunked: boolean) {
+    const clock = fakeClock(1_000)
+    const requester = fakeRequester({ chunked })
+    const instance = createWechatMeasurementAdapter({ clock, request: requester.request, random: () => 0.5 })
+    const progress: { bytes: number, elapsedMs: number }[] = []
+    const limits = {
+      deadlineMs: 6_000,
+      maxBytes: 4_096,
+      onProgress: (bytes: number, elapsedMs: number) => progress.push({ bytes, elapsedMs }),
+    }
+    const operation = instance.open(candidate(), identity, limits).download(limits)
+    if (chunked) {
+      // 每 100 ms 到达 1 KiB，最后一笔在 400 ms；第 4 笔即到预算。
+      for (let step = 0; step < 4; step++) {
+        clock.advance(100)
+        requester.chunk(0, zeros(1_024))
+      }
+    }
+    else {
+      // 同一时刻同一批字节，只走段完成回调。
+      clock.advance(400)
+      requester.calls[0]!.options.success({ statusCode: 206, data: zeros(4_096), header: {} })
+    }
+    return { fact: await operation.result, progress, listeners: requester.calls[0]!.listeners.length }
+  }
+
+  const streamed = await settleWith(true)
+  const buffered = await settleWith(false)
+  // 前提：一条路径真的注册了分块回调，另一条完全没有。
+  assert.equal(streamed.listeners, 1)
+  assert.equal(buffered.listeners, 0)
+  // 结算事实完全一致：字节与耗时同源，不因宿主行为不同而变。
+  assert.deepEqual(streamed.fact, buffered.fact)
+  assert.deepEqual(streamed.fact, {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    effectiveBytes: 4_096,
+    elapsedMs: 400,
+  })
+  // 两条路径的末次上报也是同一读数（段完成上报与整段同刻同字节）。
+  assert.deepEqual(streamed.progress.at(-1), buffered.progress.at(-1))
+  assert.deepEqual(buffered.progress, [{ bytes: 4_096, elapsedMs: 400 }])
+})
+
+// 宿主对带 `Content-Length` 的响应不回调分块时，段完成是唯一的字节到达信号，
+// 实时读数必须由它推进，而不是整段显示零直到方向结束。
+test('宿主不注册分块回调时，段完成仍推进实时读数且字节单调不减', async () => {
+  const clock = fakeClock(1_000)
+  const requester = fakeRequester({ chunked: false })
+  const instance = createWechatMeasurementAdapter({ clock, request: requester.request, random: () => 0.5 })
+  const segment = 10 * 1024 * 1024
+  const progress: { bytes: number, elapsedMs: number }[] = []
+  const limits = {
+    deadlineMs: 41_000,
+    maxBytes: 2 * segment,
+    onProgress: (bytes: number, elapsedMs: number) => progress.push({ bytes, elapsedMs }),
+  }
+  const operation = instance.open(
+    candidate(),
+    { ...identity, download: nodeBatchSource(), candidateDownload: candidateDownload() },
+    limits,
+  ).download(limits)
+  // 宿主根本没有注册分块回调。
+  assert.equal(requester.calls[0]!.listeners.length, 0)
+
+  clock.advance(800)
+  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(segment), header: {} })
+  assert.equal(progress.length, 1, '第一段完成就应该有读数')
+  clock.advance(1_000)
+  requester.calls[1]!.options.success({ statusCode: 200, data: zeros(segment), header: {} })
+
+  for (let index = 1; index < progress.length; index++) {
+    assert.ok(progress[index]!.bytes >= progress[index - 1]!.bytes, '字节必须单调不减')
+    assert.ok(progress[index]!.elapsedMs > progress[index - 1]!.elapsedMs, '耗时必须递增')
+  }
+  // 两段各 10 MiB 到达预算，上报与结算同口径。
+  assert.deepEqual(progress, [
+    { bytes: segment, elapsedMs: 800 },
+    { bytes: 2 * segment, elapsedMs: 1_800 },
+  ])
+  assert.deepEqual(await operation.result, {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    effectiveBytes: 2 * segment,
+    elapsedMs: 1_800,
+  })
+})
+
+// 回归真机缺陷：三段 10 MiB 之间夹着 7.8 秒等待。分母必须覆盖该方向开始传输到结算的
+// 全部真实耗时，否则分子含三段字节、分母只含末段，读数会虚高一个数量级。
+test('段间长等待计入分母：三段 421.9 / 7820.2 / 840.7 ms 的结算读数约 27.7 Mbps', async () => {
+  const clock = fakeClock(1_000)
+  const requester = fakeRequester({ chunked: false })
+  const instance = createWechatMeasurementAdapter({ clock, request: requester.request, random: () => 0.5 })
+  const segment = 10 * 1024 * 1024
+  const limits = { deadlineMs: 41_000, maxBytes: 3 * segment }
+  const operation = instance.open(
+    candidate(),
+    { ...identity, download: nodeBatchSource(), candidateDownload: candidateDownload() },
+    limits,
+  ).download(limits)
+
+  // 抓包实测：10 MiB / 421.9 ms，10 MiB / 7820.2 ms，10 MiB / 840.7 ms。
+  const spends = [421.9, 7_820.2, 840.7]
+  for (let index = 0; index < spends.length; index++) {
+    clock.advance(spends[index]!)
+    requester.calls[index]!.options.success({ statusCode: 200, data: zeros(segment), header: {} })
+  }
+
+  const fact = await operation.result
+  assert.ok(!(fact instanceof Error))
+  const reading = fact as { effectiveBytes: number, elapsedMs: number }
+  assert.equal(reading.effectiveBytes, 3 * segment)
+  // 分母是首段发出到末段完成的真实耗时，包含段间 7.8 秒等待。
+  assert.ok(Math.abs(reading.elapsedMs - 9_082.8) < 1e-6, `耗时 ${reading.elapsedMs}`)
+  const mbps = reading.effectiveBytes * 8 / (reading.elapsedMs * 1_000)
+  assert.ok(Math.abs(mbps - 27.7) <= 27.7 * 0.05, `读数 ${mbps} Mbps 应约 27.7 Mbps`)
+  // 显式排除事故读数：847 Mbps 等于 30 MiB ÷ 297 ms，即分母只取末个事件。
+  assert.ok(Math.abs(mbps - 847.334141) > 100, `读数 ${mbps} Mbps 不得接近事故值 847 Mbps`)
 })

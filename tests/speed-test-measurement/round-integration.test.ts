@@ -48,7 +48,7 @@ test('候选层收到真实适配器事实：下载达上限、上传回执一�
   const outcome = await job.result
   assert.deepEqual(outcome, {
     kind: 'complete',
-    download: { bytes: 65536, elapsedMs: 100, limited: true },
+    download: { bytes: 65536, elapsedMs: 200, limited: true },
     upload: { bytes: 65536, elapsedMs: 300, limited: true },
   })
 })
@@ -115,6 +115,6 @@ test('下载到点未达上限时用窗口内已收字节结算，轮次不再�
   if (result.kind !== 'partial') {
     throw new Error('missing partial')
   }
-  assert.deepEqual(result.download, { bytes: 2048, elapsedMs: 200, limited: false })
+  assert.deepEqual(result.download, { bytes: 2048, elapsedMs: 300, limited: false })
   assert.equal(result.reason, 'timeout')
 })

@@ -239,8 +239,9 @@ export function createV1RoundSession(deps: Dependencies) {
   }
 
   // 实时读数用相邻样本的增量窗口换算，并至少累积一个 READING_INTERVAL_MS 才发布。
-  // 首个样本只记锚点不发布：它没有前一个点，且适配器给的耗时只覆盖「首块到当前」，
-  // 窗口不完整；从这里起算，之后每次发布都是「本窗口收到的字节 / 本窗口实际耗时」。
+  // 首个样本只记锚点不发布：它没有前一个点，窗口不完整；从这个锚点起算，之后每次发布
+  // 都是「本窗口收到的字节 / 本窗口实际耗时」。适配器给的累计字节与耗时同源，起点是该
+  // 方向开始传输的时刻，这里只用它们做有效性判断，速率仍按墙钟增量换算。
   function report(run: Run, direction: Direction, bytes: number, elapsedMs: number) {
     // 方向对不上说明上报来自已结束的方向，不能写进当前阶段的读数。
     if (active !== run || run.phase !== direction) {
@@ -254,7 +255,7 @@ export function createV1RoundSession(deps: Dependencies) {
     catch {
       return
     }
-    // 适配器给的耗时只用于判断样本是否有效（首块前后为 0 或负值不采信），不参与速率换算。
+    // 适配器给的耗时只用于判断样本是否有效（非正耗时或非正字节不采信），不参与速率换算。
     if (!Number.isFinite(elapsedMs) || elapsedMs <= 0 || !Number.isFinite(bytes) || bytes <= 0) {
       return
     }
