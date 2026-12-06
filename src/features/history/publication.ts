@@ -5,7 +5,6 @@ import type {
   OwnPrivateResult,
   OwnPublicationChange,
   OwnPublicationPreview,
-  OwnPublicItem,
   OwnReceiptAction,
   OwnResultReceipt,
   OwnResultsFailure,
@@ -30,13 +29,13 @@ export interface HistoryOwnResultView {
 
 // 预览与确认是两种独立事实。确认函数只接受本模块签发、尚未使用且仍在窗口内的原审阅对象，
 // 页面不得自行构造这些对象，也不能把一次预览复用到另一个版本上。
+// 审阅对象不带公开项：`publicItem` 只是「当前已公开项」，首次上榜前本来就不存在。
 export interface PublishReview {
   readonly kind: 'publish-review'
   readonly reviewId: string
   readonly resultId: string
   readonly expectedPublicationRevision: string
   readonly state: 'notPublished' | 'withdrawn'
-  readonly publicItem: OwnPublicItem
   readonly expiresAtMs: number
   readonly reviewedAtMs: number
 }
@@ -177,7 +176,7 @@ export function createHistoryPublicationFlows(deps: {
             return result
           }
           const preview: OwnPublicationPreview = result.value
-          if (!preview.eligible || !preview.publicItem || preview.state === 'published'
+          if (!preview.eligible || preview.state === 'published'
             || !(now() < preview.expiresAtMs) || pending.has(resultId)) {
             return failure('INVALID')
           }
@@ -186,7 +185,6 @@ export function createHistoryPublicationFlows(deps: {
             resultId,
             expectedPublicationRevision: preview.publicationRevision,
             state: preview.state === 'withdrawn' ? 'withdrawn' as const : 'notPublished' as const,
-            publicItem: preview.publicItem,
             expiresAtMs: preview.expiresAtMs,
             reviewedAtMs: now(),
           }))

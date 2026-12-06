@@ -360,17 +360,15 @@ export function readPublicationPreview(value: unknown, resultId: string, now: nu
   }
   const state = value.state as OwnPublicationStateName
   if (value.publicItem === null) {
-    // 不可发布时公开字段为 null；仍靠独立 publicationRevision 识别可撤回的已公开版。
-    return value.eligible
-      ? undefined
-      : {
-          resultId,
-          publicationRevision: value.publicationRevision,
-          state,
-          publicItem: null,
-          eligible: false,
-          expiresAtMs: value.expiresAtMs,
-        }
+    // 未公开时没有当前公开项，`eligible` 仍独立说明这次能否公开：首次上榜就是这种响应。
+    return {
+      resultId,
+      publicationRevision: value.publicationRevision,
+      state,
+      publicItem: null,
+      eligible: value.eligible,
+      expiresAtMs: value.expiresAtMs,
+    }
   }
   const publicItem = readPublicItem(value.publicItem, now)
   if (!publicItem || publicItem.expiresAtMs !== value.expiresAtMs) {

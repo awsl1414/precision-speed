@@ -138,17 +138,9 @@ const sheetPreview = computed<HistorySheetPreview | null>(() => {
     return null
   }
   switch (reviewed.kind) {
-    case 'publish-review': {
-      const item = reviewed.publicItem
-      return {
-        completedAtMs: item.completedAtMs,
-        downloadBps: item.downloadBps,
-        uploadBps: item.uploadBps,
-        latencyMs: item.latencyMs,
-        publicationExpiresAtMs: item.expiresAtMs,
-        retainedUntilMs: 0,
-      }
-    }
+    // 上榜与撤回预览的读数都来自当前远端成绩：会公开的内容就是这条记录的摘要，
+    // 首次上榜前远端还没有公开项。
+    case 'publish-review':
     case 'withdraw-review':
       return current
         ? {

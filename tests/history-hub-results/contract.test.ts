@@ -119,14 +119,20 @@ test('429 需要正秒 Retry-After，响应状态与错误码必须成对', () =
   assert.equal(failureOf(decodeOwnResultsResponse(response(404, errorBody('not_found'), {}), [200])).code, 'NOT_FOUND')
 })
 
-test('上榜预览：不可发布时公开字段为 null，可发布时必须给齐并保持固定截止', () => {
-  const preview = readPublicationPreview(publicationPreview(), RESULT_ID, NOW)
-  assert.equal(preview?.publicItem?.publicationId, PUBLICATION_ID)
-  assert.equal(readPublicationPreview(publicationPreview({ eligible: false, publicItem: null }), RESULT_ID, NOW)?.eligible, false)
-  assert.equal(readPublicationPreview(publicationPreview({ eligible: true, publicItem: null }), RESULT_ID, NOW), undefined)
+test('上榜预览：可发布不要求已有公开项，已公开时给齐当前公开项并保持固定截止', () => {
+  // 首次上榜：公开投影还没有这条，`publicItem` 为空，`eligible` 独立说明这次能否公开。
+  const first = readPublicationPreview(publicationPreview(), RESULT_ID, NOW)
+  assert.equal(first?.eligible, true)
+  assert.equal(first?.publicItem, null)
+  assert.equal(first?.expiresAtMs, COMPLETED_AT + PUBLICATION_WINDOW_MS)
+  assert.equal(readPublicationPreview(publicationPreview({ eligible: false }), RESULT_ID, NOW)?.eligible, false)
+  // 已公开：预览带当前公开项，其截止必须与预览截止一致。
+  const live = readPublicationPreview(publicationPreview({ state: 'published', publicItem: publicItem() }), RESULT_ID, NOW)
+  assert.equal(live?.publicItem?.publicationId, PUBLICATION_ID)
   assert.equal(readPublicationPreview(publicationPreview({ resultId: 'd0000000-0000-4000-8000-000000000007' }), RESULT_ID, NOW), undefined)
   // 预览截止与公开字段的固定截止必须一致，不同就是新版本，不能沿用旧确认。
-  assert.equal(readPublicationPreview(publicationPreview({ expiresAtMs: NOW + 1 }), RESULT_ID, NOW), undefined)
+  const shifted = publicationPreview({ state: 'published', publicItem: publicItem(), expiresAtMs: NOW + 1 })
+  assert.equal(readPublicationPreview(shifted, RESULT_ID, NOW), undefined)
   const mismatched = publicationPreview({ publicItem: publicItem({ expiresAtMs: COMPLETED_AT + PUBLICATION_WINDOW_MS + 1 }) })
   assert.equal(readPublicationPreview(mismatched, RESULT_ID, NOW), undefined)
   const leaked = publicationPreview({ publicItem: publicItem({ source: 'userShared' }) })
