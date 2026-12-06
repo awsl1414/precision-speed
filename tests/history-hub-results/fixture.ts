@@ -96,7 +96,8 @@ export function publicationPreview(overrides: Record<string, unknown> = {}) {
     resultId: RESULT_ID,
     publicationRevision: PUBLICATION_REVISION,
     state: 'notPublished',
-    publicItem: publicItem(),
+    // 未公开时没有当前公开项；首次上榜预览就是这个形状。
+    publicItem: null,
     eligible: true,
     expiresAtMs: COMPLETED_AT + PUBLICATION_WINDOW_MS,
     ...overrides,

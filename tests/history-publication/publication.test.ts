@@ -92,9 +92,33 @@ test('预览上榜只发一次只读预览，不自动上榜', async (t) => {
   assert.equal(host.calls.length, 1)
 })
 
+test('预览返回可发布但还没有公开项时照常签发审阅：首次上榜不能因此被挡', async (t) => {
+  const { host, flows } = rig(t)
+  const prepared = flows.preparePublish(RESULT_ID)
+  // 真实 Hub 对从未公开过的合格成绩只给 eligible，publicItem 为空。
+  host.calls[0].reply(publicationPreview({ state: 'notPublished', publicItem: null, eligible: true }))
+  const review = await prepared.result
+  assert.equal(review.ok, true)
+  const task = flows.publish((review as { value: PublishReview }).value)
+  assert.equal(host.calls[1].request.method, 'PUT')
+  host.calls[1].reply(publicationReceipt('publish'))
+  const applied = await task.result
+  assert.equal(applied.ok && applied.value.state, 'published')
+})
+
+test('不可发布的预览不签发审阅对象：零写请求', async (t) => {
+  const { host, flows } = rig(t)
+  const prepared = flows.preparePublish(RESULT_ID)
+  host.calls[0].reply(publicationPreview({ eligible: false, publicItem: null }))
+  const review = await prepared.result
+  assert.equal(review.ok, false)
+  assert.equal((review as { error: { code: string } }).error.code, 'INVALID')
+  assert.equal(host.calls.length, 1)
+})
+
 test('没有签发过的审阅对象不能确认：零请求、零公开', async (t) => {
   const { host, flows } = rig(t)
-  const fabricated = { kind: 'publish-review', resultId: RESULT_ID, expectedPublicationRevision: 'fixture-publication-rev-9', state: 'notPublished', publicItem: { }, expiresAtMs: COMPLETED_AT + 1000, reviewedAtMs: NOW } as unknown as PublishReview
+  const fabricated = { kind: 'publish-review', resultId: RESULT_ID, expectedPublicationRevision: 'fixture-publication-rev-9', state: 'notPublished', expiresAtMs: COMPLETED_AT + 1000, reviewedAtMs: NOW } as unknown as PublishReview
   const result = await flows.publish(fabricated).result
   assert.equal(result.ok, false)
   assert.equal((result as { error: { code: string } }).error.code, 'INVALID')
