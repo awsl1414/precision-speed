@@ -1,10 +1,14 @@
-import type { NetworkDetails, NetworkSummary, PublicIpSource, SignalStrength } from '../../src/features/network-info/index.ts'
+import type { LocalIpReading, NetworkDetails, NetworkSummary, PublicIpSource, SignalStrength } from '../../src/features/network-info/index.ts'
 import type { ConnectionType } from '../../src/features/speed-test/index.ts'
 import assert from 'node:assert/strict'
 
 import { test } from 'node:test'
-import { createNetworkInformation, formatNetworkSummary, initialNetworkDetails } from '../../src/features/network-info/index.ts'
+import { createNetworkInformation, formatNetworkSummary, formatPublicIpField, initialNetworkDetails } from '../../src/features/network-info/index.ts'
 import { readIpAddress } from '../../src/features/network-info/ip-address.ts'
+
+function localAddress(address: string): LocalIpReading {
+  return { status: 'available', address }
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -28,7 +32,7 @@ function fixture(overrides: Partial<Parameters<typeof createNetworkInformation>[
       }
     },
     readSignal: async () => ({ value: 82, unit: '%' }),
-    readLocalIp: async () => '192.168.1.23',
+    readLocalIp: async () => localAddress('192.168.1.23'),
     copyText: async () => {},
     ...overrides,
   })
@@ -53,7 +57,7 @@ function settled() {
 test('类型读取未返回时不发公网查询，连接确定后自动查询，失败不影响局域网地址', async () => {
   const connection = deferred<ConnectionType>()
   const publicIp = deferred<string>()
-  const localIp = deferred<string>()
+  const localIp = deferred<LocalIpReading>()
   let publicReads = 0
   const session = fixture({
     readConnection: () => connection.promise,
@@ -68,7 +72,7 @@ test('类型读取未返回时不发公网查询，连接确定后自动查询�
 
   session.openDetails()
   await settled()
-  localIp.resolve('192.168.1.23')
+  localIp.resolve(localAddress('192.168.1.23'))
   await settled()
   assert.deepEqual(session.details().localIp, { status: 'available', value: '192.168.1.23' })
   assert.deepEqual(formatNetworkSummary(session.details().summary), { connection: '读取中', signal: '读取中', publicIp: '暂不可用' })
@@ -91,7 +95,7 @@ test('主页只读取摘要，进入详情才读取局域网地址，关掉最�
   const session = fixture({
     readLocalIp: async () => {
       localReads++
-      return null
+      return { status: 'failed', errMsg: 'getLocalIPAddress:fail 模块未就绪' }
     },
   })
   let summary: NetworkSummary | undefined
@@ -121,7 +125,7 @@ test('主页只读取摘要，进入详情才读取局域网地址，关掉最�
 test('同为 Wi-Fi 的连接事件和连续刷新废弃旧信号及旧地址', async () => {
   const signals = Array.from({ length: 3 }, () => deferred<SignalStrength>())
   const publicIps = Array.from({ length: 3 }, () => deferred<string>())
-  const localIps = Array.from({ length: 3 }, () => deferred<string>())
+  const localIps = Array.from({ length: 3 }, () => deferred<LocalIpReading>())
   let signalReads = 0
   let publicReads = 0
   let aborts = 0
@@ -148,7 +152,7 @@ test('同为 Wi-Fi 的连接事件和连续刷新废弃旧信号及旧地址', a
   assert.equal(publicReads, 3)
   signals[2]!.resolve({ value: 53, unit: '%' })
   publicIps[2]!.resolve('2606:4700:0020::71')
-  localIps[2]!.resolve('fd12:3456:789a:1:1234:5678:9abc:def0')
+  localIps[2]!.resolve(localAddress('fd12:3456:789a:1:1234:5678:9abc:def0'))
   await settled()
   const latest = session.details()
 
@@ -156,8 +160,8 @@ test('同为 Wi-Fi 的连接事件和连续刷新废弃旧信号及旧地址', a
   signals[1]!.resolve({ value: 21, unit: '%' })
   publicIps[0]!.resolve('192.0.2.24')
   publicIps[1]!.reject(new Error('旧的请求失败'))
-  localIps[0]!.resolve('192.168.10.2')
-  localIps[1]!.resolve('192.168.10.3')
+  localIps[0]!.resolve(localAddress('192.168.10.2'))
+  localIps[1]!.resolve(localAddress('192.168.10.3'))
   await settled()
   assert.strictEqual(session.details(), latest)
   assert.deepEqual(formatNetworkSummary(latest.summary), { connection: 'Wi-Fi', signal: '53%', publicIp: '暂不可用' })
@@ -213,11 +217,31 @@ test('订阅时同步报告离线，初始刷新不发起字段查询', () => {
   assert.equal(session.details().localIp.status, 'unavailable')
 })
 
+test('测速暂停与读取失败用不同文案，暂停不算失败也不可复制', async () => {
+  const publicIp = deferred<string>()
+  const session = fixture({}, () => ({ promise: publicIp.promise, abort() {} }))
+  const close = session.openDetails()
+  await settled()
+  assert.equal(formatPublicIpField(session.details().publicIp), '获取中…')
+
+  session.setSpeedTestActive(true)
+  assert.equal(session.details().publicIp.status, 'paused')
+  assert.equal(formatPublicIpField(session.details().publicIp), '测速中暂停')
+  assert.notEqual(formatPublicIpField(session.details().publicIp), formatPublicIpField({ status: 'unavailable' }))
+  assert.equal(await session.copyAddress('publicIp'), 'unavailable', '暂停期间没有地址可复制')
+
+  publicIp.resolve('192.0.2.24')
+  await settled()
+  assert.equal(session.details().publicIp.status, 'paused', '测速期间的迟到回执不覆盖暂停态')
+  assert.equal(formatPublicIpField(session.details().publicIp), '测速中暂停')
+  close()
+})
+
 test('可分别复制完整 IPv4 与 IPv6，复制失败可重试且不影响其他字段', async () => {
   const longIp = 'FD12:3456:789a:1:1234:5678:9abc:def0'
   const copied: string[] = []
   const session = fixture({
-    readLocalIp: async () => longIp,
+    readLocalIp: async () => localAddress(longIp),
     copyText: async (address) => {
       copied.push(address)
       if (copied.length === 1) {

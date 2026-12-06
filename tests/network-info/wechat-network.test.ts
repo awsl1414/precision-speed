@@ -255,13 +255,63 @@ test('缺失原生接口时字段降级，局域网读取和完整地址剪贴�
   const missing = createWechatNetwork(() => ({}))
   assert.equal(await missing.readConnection(), 'unknown')
   assert.equal(await missing.readWifiSignal(), null)
-  assert.equal(await missing.readLocalIp(), null)
+  assert.deepEqual(await missing.readLocalIp(), { status: 'unsupported' })
   await assert.rejects(missing.copyText('192.0.2.24'), /剪贴板暂不可用/)
   missing.subscribeConnection(() => assert.fail())()
 
   const { network, clipboard } = fixture()
   const address = 'fd12:3456:789a:1:1234:5678:9abc:def0'
-  assert.equal(await network.readLocalIp(), address)
+  assert.deepEqual(await network.readLocalIp(), { status: 'available', address })
   await network.copyText(address)
   assert.deepEqual(clipboard, [address])
+})
+
+test('局域网回执区分接口缺失、调用 fail 与空串，失败重试一次后仍如实上报', async () => {
+  const failures: unknown[] = []
+  const { host } = fixture()
+  const network = createWechatNetwork(() => host as unknown as NetworkHost, undefined, failure => failures.push(failure))
+
+  host.getLocalIPAddress = ({ success }: WechatMiniprogram.GetLocalIPAddressOption) => success?.({
+    localip: ' 192.168.1.4 ',
+    netmask: '',
+    errMsg: 'getLocalIPAddress:ok',
+  })
+  assert.deepEqual(await network.readLocalIp(), { status: 'available', address: '192.168.1.4' })
+  assert.deepEqual(failures, [])
+
+  let calls = 0
+  host.getLocalIPAddress = ({ success }: WechatMiniprogram.GetLocalIPAddressOption) => {
+    calls++
+    success?.({ localip: '', netmask: '', errMsg: 'getLocalIPAddress:ok' })
+  }
+  assert.deepEqual(await network.readLocalIp(), { status: 'empty' })
+  assert.equal(calls, 2, '空串按偶发失败处理，重试一次')
+  assert.deepEqual(failures, [{ status: 'empty' }])
+
+  calls = 0
+  host.getLocalIPAddress = ({ fail }: WechatMiniprogram.GetLocalIPAddressOption) => {
+    calls++
+    fail?.({ errMsg: 'getLocalIPAddress:fail 系统错误' })
+  }
+  assert.deepEqual(await network.readLocalIp(), { status: 'failed', errMsg: 'getLocalIPAddress:fail 系统错误' })
+  assert.equal(calls, 2, 'fail 后重试一次，仍失败就如实上报原始 errMsg')
+  assert.deepEqual(failures.at(-1), { status: 'failed', errMsg: 'getLocalIPAddress:fail 系统错误' })
+})
+
+test('首次读取失败、重试成功时直接采用地址且不报失败', async () => {
+  const failures: unknown[] = []
+  const { host } = fixture()
+  const network = createWechatNetwork(() => host as unknown as NetworkHost, undefined, failure => failures.push(failure))
+  let calls = 0
+  host.getLocalIPAddress = ({ success, fail }: WechatMiniprogram.GetLocalIPAddressOption) => {
+    calls++
+    if (calls === 1) {
+      fail?.({ errMsg: 'getLocalIPAddress:fail 模块未就绪' })
+      return
+    }
+    success?.({ localip: '192.168.31.7', netmask: '', errMsg: 'getLocalIPAddress:ok' })
+  }
+  assert.deepEqual(await network.readLocalIp(), { status: 'available', address: '192.168.31.7' })
+  assert.equal(calls, 2)
+  assert.deepEqual(failures, [], '重试成功不是失败，不输出失败回执')
 })

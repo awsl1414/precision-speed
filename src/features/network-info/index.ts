@@ -12,6 +12,20 @@ export interface SignalStrength {
   readonly unit: '%' | 'dBm'
 }
 
+/**
+ * 局域网地址的宿主回执。把「宿主没有该接口」「调用失败」「返回空串」分开报告：
+ * 三种原因在页面上都按「暂不可用」呈现，但排障时必须能分辨，否则真机失败无从定位。
+ * 地址是否可用（含占位值与非法形态）仍由 `readIpAddress` 判定，不在此处放行。
+ */
+export type LocalIpReading
+  = | { readonly status: 'available', readonly address: string }
+    | { readonly status: 'unsupported' }
+    | { readonly status: 'empty' }
+    | { readonly status: 'failed', readonly errMsg: string }
+
+/** 局域网地址读不到时的宿主回执原因；页面一律按「暂不可用」呈现。 */
+export type LocalIpFailure = Exclude<LocalIpReading, { status: 'available' }>
+
 export interface NetworkSummary {
   readonly connection: NetworkField<ConnectionType>
   readonly signal: NetworkField<SignalStrength>
@@ -41,7 +55,7 @@ export interface PublicIpSource {
 
 interface NetworkInformationDependencies extends Pick<SpeedTestDependencies, 'readConnection' | 'subscribeConnection'> {
   readonly readSignal: (connection: ConnectionType) => Promise<SignalStrength | null>
-  readonly readLocalIp: () => Promise<string | null>
+  readonly readLocalIp: () => Promise<LocalIpReading>
   readonly copyText: (text: string) => Promise<void>
 }
 
@@ -161,7 +175,10 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
   }
 
   async function loadLocalIp(fieldRevision: number) {
-    const address = readIpAddress(await read(deps.readLocalIp))
+    const reading = await read(deps.readLocalIp)
+    // 宿主回执说明了「取到了什么」，地址能否展示仍由本层校验：`0.0.0.0`、全零和
+    // 非法形态一律按未读到处理，不把占位值或错误值当成实测地址。
+    const address = reading?.status === 'available' ? readIpAddress(reading.address) : null
     if (canApply(fieldRevision) && detailListeners.size) {
       publish({ ...details, localIp: fieldFrom(address) })
     }
@@ -325,6 +342,25 @@ export function formatNetworkField<T>(field: NetworkField<T>, format: (value: T)
 
 export function formatConnectionType(type: ConnectionType): string {
   return connectionLabels[type]
+}
+
+const publicIpLabels: Record<Exclude<PublicIpField['status'], 'available'>, string> = {
+  disabled: '暂不可用',
+  checking: '获取中…',
+  pending: '获取中…',
+  offline: '离线时不可用',
+  paused: '测速中暂停',
+  loading: '获取中…',
+  unavailable: '暂不可用',
+}
+
+/**
+ * 公网出口字段的展示文案。`paused` 必须与读取失败的「暂不可用」分开：
+ * 测速期间暂停不是读取失败，共用一句文案会让用户以为查询坏了，也不能表达测速结束后
+ * 会自动恢复。新增状态时先补这张表，文案集中在这里，页面不再各自维护一份。
+ */
+export function formatPublicIpField(field: PublicIpField): string {
+  return field.status === 'available' ? field.value : publicIpLabels[field.status]
 }
 
 export function formatSignalStrength(signal: SignalStrength): string {
