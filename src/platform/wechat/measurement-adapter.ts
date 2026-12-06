@@ -380,15 +380,14 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     let segmentBytes = 0
     let segmentLastAt: number | undefined
     let offset = 0
-    let firstAt: number | undefined
     let lastCompletedAt: number | undefined
     // 下一段的长度。首段取探测值；此后每完成一段就按该段实测速率与剩余窗口重估一次。
     let nextSegmentBytes = DOWNLOAD_PROBE_SEGMENT_BYTES
     // 当前段发出时刻与请求时的段长，只用于在段完成时算出这一段的实测速率。
     let segmentSentAt = startedAt
     let segmentSize = DOWNLOAD_PROBE_SEGMENT_BYTES
-    // 首段是否收到过流式分块。它决定到点结算能否依赖已收字节：
-    // 不回调分块的宿主只在 `success` 交付正文，段必须整段完成才拿得到。
+    // 首段是否收到过流式分块。只在段长估计里用到：不回调分块的宿主只在 `success`
+    // 交付正文，段必须整段跑完才拿得到，段长必须给完成留余量。
     let streamed = false
     // 节点按段串行：`nodeBytes` 是已完整返回的段之和，`nodeSegmentBytes` 是当前在途段的已收分块。
     // 宿主对非 chunked 响应不回调分块时后者恒为 0，结算只能靠已完成的段。
@@ -399,12 +398,23 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
     let nodeNextSegmentBytes = DOWNLOAD_NODE_MIN_SEGMENT_BYTES
     let nodeSegmentSentAt = startedAt
 
-    const windowStart = (): number => firstAt ?? startedAt
+    // 窗口起点就是本方向开始传输的时刻：分块回调与段完成回调都在它之后，
+    // 两条路径的字节与耗时因此覆盖同一段真实传输。不另设「首块时刻」这条时间轴——
+    // 宿主的两种行为下它要么缺失，要么只与其中一种字节来源同源。
+    const windowStart = (): number => startedAt
     // 结算字节按方向预算封顶：多到的尾字节不计入样本。
     const received = (): number => Math.min(
       direct ? completedBytes + segmentBytes : nodeBytes + nodeSegmentBytes,
       maxBytes,
     )
+    // 分块回调与段完成回调共用这一个上报口径：同一份累计字节、同一个窗口起点。
+    // 重复上报无害，轮次层已按间隔节流并检查增量单调。
+    const reportProgress = (at: number) => {
+      const from = windowStart()
+      if (at > from) {
+        limits.onProgress?.(received(), at - from)
+      }
+    }
 
     const stop = (abort: boolean) => {
       const cancel = cancelWatchdog
@@ -427,7 +437,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       stop(true)
       reject(new Error('download failed'))
     }
-    // 字节从首块到达算起，与本轮候选层的 elapsedMs 口径一致（外层还会再核一次截止）。
+    // 字节从本方向开始传输算起，与本轮候选层的 elapsedMs 口径一致（外层还会再核一次截止）。
     const succeed = (bytes: number, finishedAt: number) => {
       if (settled) {
         return
@@ -544,6 +554,9 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
             segmentBytes = 0
             offset += delivered
             lastCompletedAt = segmentLastAt ?? at
+            // 段完成也是字节到达的实信号：宿主不回调分块时它是唯一的一个。
+            // 必须清掉在途段计数后再上报：`delivered` 已包含那些分块，否则会重复计入。
+            reportProgress(at)
             if (completedBytes >= maxBytes) {
               succeed(Math.min(completedBytes, maxBytes), lastCompletedAt)
               return
@@ -582,14 +595,10 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
           if (at > deadlineMs) {
             return
           }
-          firstAt ??= at
           segmentLastAt = at
           segmentBytes += size
           streamed = true
-          const from = windowStart()
-          if (at > from) {
-            limits.onProgress?.(received(), at - from)
-          }
+          reportProgress(at)
           if (completedBytes + segmentBytes >= maxBytes) {
             // 到达预算即停，多到的尾字节不计入样本，也不继续消耗流量。
             succeed(maxBytes, at)
@@ -679,6 +688,9 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
             nodeBytes += delivered
             nodeSegmentBytes = 0
             nodeLastAt = at
+            // 这一步是节点路径唯一的字节到达信号：该宿主对带 `Content-Length` 的响应
+            // 不回调分块。同样先清在途段再上报，避免重复计入 `delivered` 已含的分块。
+            reportProgress(at)
             if (nodeBytes >= maxBytes) {
               succeed(Math.min(nodeBytes, maxBytes), at)
               return
@@ -709,13 +721,9 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
           if (at > deadlineMs) {
             return
           }
-          firstAt ??= at
           nodeLastAt = at
           nodeSegmentBytes += size
-          const from = windowStart()
-          if (at > from) {
-            limits.onProgress?.(received(), at - from)
-          }
+          reportProgress(at)
           if (nodeBytes + nodeSegmentBytes >= maxBytes) {
             // 到达预算即停，多到的尾字节不计入样本。
             succeed(maxBytes, at)

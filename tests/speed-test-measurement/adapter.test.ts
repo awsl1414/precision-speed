@@ -157,7 +157,7 @@ test('download 直链首段用探测段长，只接受 206，段间累计字节�
   // 第二段完成即累计到 3 MiB，达到预算即停。
   requester.calls[1]!.options.success({ statusCode: 206, data: zeros(1024 * 1024), header: {} })
 
-  // 计时从首块到达算起，末块取最后完成段的最后一个分块。
+  // 计时从该方向开始传输算起，末块取最后完成段的最后一个分块。
   assert.deepEqual(await outcome(operation), {
     snapshotVersion: identity.snapshotVersion,
     endpointFingerprint: identity.endpointFingerprint,
@@ -165,7 +165,7 @@ test('download 直链首段用探测段长，只接受 206，段间累计字节�
     direction: 'download',
     validEnd: true,
     effectiveBytes: 3 * 1024 * 1024,
-    elapsedMs: 300,
+    elapsedMs: 400,
   })
   // 结算即在途请求中止，已经是完整段的连接不再触发中止。
   assert.equal(requester.calls[0]!.aborted, 0)
@@ -188,7 +188,7 @@ test('download 直链在段内到达预算就结算并中止，不等 success �
     direction: 'download',
     validEnd: true,
     effectiveBytes: 4096,
-    elapsedMs: 50,
+    elapsedMs: 150,
   })
   assert.equal(requester.calls[0]!.aborted, 1)
 })
@@ -268,7 +268,7 @@ test('download 直链到点用已完成段加在途段结算', async () => {
     direction: 'download',
     validEnd: true,
     effectiveBytes: 2000,
-    elapsedMs: 1000,
+    elapsedMs: 1200,
   })
   assert.equal(requester.calls[0]!.aborted, 1)
 })
@@ -307,7 +307,7 @@ test('download 直链 416 表示源已读完，用已完成段结算', async () 
     direction: 'download',
     validEnd: true,
     effectiveBytes: 1024,
-    elapsedMs: 100,
+    elapsedMs: 200,
   })
 })
 
@@ -420,7 +420,7 @@ test('download 节点正文优先于分块累计，八字节标记与非 200 均
     validEnd: true,
     // 正文 4096 大于分块累计 2048：按正文结算，预算 4096 随即用满。
     effectiveBytes: 4096,
-    elapsedMs: 150,
+    elapsedMs: 250,
   })
 
   for (const response of [
@@ -474,7 +474,7 @@ test('download 节点到点用已收分块结算，并 abort 剩余流量', asyn
     direction: 'download',
     validEnd: true,
     effectiveBytes: 1024,
-    elapsedMs: 1000,
+    elapsedMs: 1100,
   })
   assert.equal(requester.calls[0]!.aborted, 1)
 })
@@ -495,14 +495,23 @@ test('download 到点仍零字节才判无读数，取消也 abort', async () =>
   assert.equal(cancelRequester.calls[0]!.aborted, 1)
 })
 
-test('download 在首块之后到点才算 elapsed，单块到达不改截止', async () => {
+test('download 单块之后到点结算，耗时从该方向开始传输算起', async () => {
   const { clock, requester, instance } = adapter()
   const operation = instance.open(candidate(), identity, LIMITS).download({ deadlineMs: 3000, maxBytes: 4096 })
   clock.advance(200)
   requester.chunk(0, zeros(1024))
   clock.advance(2800)
-  // 到截止时首末块同一时刻，算不出正耗时：这类样本不能伪造 elapsed，判无读数。
-  assert.ok((await outcome(operation)) instanceof Error)
+  // 窗口起点是本方向开始传输的时刻，而不是首块到达的时刻：首块后不再有字节也不会
+  // 让分母归零，到点仍按已收字节与真实耗时结算。
+  assert.deepEqual(await outcome(operation), {
+    snapshotVersion: identity.snapshotVersion,
+    endpointFingerprint: identity.endpointFingerprint,
+    measurementRound: identity.measurementRound,
+    direction: 'download',
+    validEnd: true,
+    effectiveBytes: 1024,
+    elapsedMs: 200,
+  })
 })
 
 test('upload 发送定长正文并校验 upload size:<N> 等于发送字节', async () => {
