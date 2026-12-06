@@ -8,6 +8,47 @@ interface HistoryMeasurementMetadata {
   readonly methodId?: string
 }
 
+/** 远端私存事实里的原始读数，整数 bit/s；与本机展示精度的 Mbps 是两种值。 */
+export interface ResultProvenanceSummary {
+  readonly nodeId: string
+  readonly methodId: string
+  readonly completedAtMs: number
+  readonly downloadBps: number
+  readonly uploadBps: number
+  readonly latencyMs: number
+}
+
+/**
+ * 一轮成绩成功保存到 Hub 私存后与本机记录持久绑定的回执事实。
+ * `scope` 是取得它的身份作用域标识（见 `provenanceScopeKey`）；跨作用域的旧绑定不再提供资格。
+ */
+export interface ResultProvenance {
+  readonly resultId: string
+  readonly resultRevision: string
+  readonly comparisonKey: string
+  readonly retainedUntilMs: number
+  readonly summary: ResultProvenanceSummary
+  readonly scope: string
+}
+
+/** 取得溯源的身份作用域；缺一个维度都算另一份作用域。 */
+export interface ProvenanceScope {
+  readonly deployment: string
+  readonly apiTarget: string
+  readonly appId: string
+  readonly subjectKind: 'guest' | 'member'
+  readonly subjectId: string
+}
+
+// 作用域标识要能跨冷启动稳定复现：用不可见的单元分隔符拼接，避免各段取值本身含分隔符时串味。
+const SCOPE_SEPARATOR = '\u001F'
+
+export function provenanceScopeKey(scope: ProvenanceScope): string {
+  return [scope.deployment, scope.apiTarget, scope.appId, scope.subjectKind, scope.subjectId].join(SCOPE_SEPARATOR)
+}
+
+export type ProvenanceAttachStatus = 'attached' | 'not-found' | 'read-failed' | 'write-failed'
+
 type LegacyHistoryRecord = Omit<SpeedTestResult, keyof HistoryMeasurementMetadata> & HistoryMeasurementMetadata & { readonly source?: undefined }
 export type V1LocalRecord = Omit<SpeedTestResult, 'id' | 'channelId' | keyof HistoryMeasurementMetadata> & {
   readonly source: 'v1-local'
@@ -15,6 +56,8 @@ export type V1LocalRecord = Omit<SpeedTestResult, 'id' | 'channelId' | keyof His
   readonly nodeLabel: string
   readonly channelId?: never
   readonly methodId?: never
+  /** 保存回执的持久绑定；未保存到远端、或保存仍在途的成绩没有该字段。 */
+  readonly remote?: ResultProvenance
 }
 export type SpeedHistoryRecord = LegacyHistoryRecord | (V1LocalRecord & { readonly id: string })
 
@@ -64,8 +107,59 @@ export type HistoryDeleteStatus
 
 const networkTypes = new Set<SpeedTestNetworkType>(['wifi', '2g', '3g', '4g', '5g', 'unknown'])
 
+const provenanceKeys = new Set(['resultId', 'resultRevision', 'comparisonKey', 'retainedUntilMs', 'summary', 'scope'])
+const provenanceSummaryKeys = new Set(['nodeId', 'methodId', 'completedAtMs', 'downloadBps', 'uploadBps', 'latencyMs'])
+const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
 function isMetric(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+function isInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isWireId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[^\w.-]/.test(value)
+}
+
+function isOpaqueToken(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 512 && value.trim() === value
+}
+
+function hasExactKeys(value: Record<string, unknown>, keys: Set<string>): boolean {
+  const actual = Object.keys(value)
+  return actual.length === keys.size && actual.every(key => keys.has(key))
+}
+
+function parseProvenanceSummary(value: unknown, completedAt: number): ResultProvenanceSummary | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || !hasExactKeys(value as Record<string, unknown>, provenanceSummaryKeys)) {
+    return
+  }
+  const { nodeId, methodId, completedAtMs, downloadBps, uploadBps, latencyMs } = value as Record<string, unknown>
+  // 原始读数必须是整数 bps：展示精度换算回来的值会因舍入而失真，不能当作远端事实。
+  if (!isWireId(nodeId) || !isWireId(methodId) || !isInteger(completedAtMs) || completedAtMs !== completedAt
+    || !isInteger(downloadBps) || downloadBps <= 0 || !isInteger(uploadBps) || uploadBps <= 0 || !isInteger(latencyMs)) {
+    return
+  }
+  return { nodeId, methodId, completedAtMs, downloadBps, uploadBps, latencyMs }
+}
+
+/**
+ * 严格校验并保留溯源绑定。`summary.completedAtMs` 必须等于记录完成时刻：绑定与成绩对不上时
+ * 视为损坏条目，整条记录也不读入，避免拿别人的凭证或旧凭证去比较。
+ */
+function parseProvenance(value: unknown, completedAt: number): ResultProvenance | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || !hasExactKeys(value as Record<string, unknown>, provenanceKeys)) {
+    return
+  }
+  const { resultId, resultRevision, comparisonKey, retainedUntilMs, summary, scope } = value as Record<string, unknown>
+  if (typeof resultId !== 'string' || !uuidV4.test(resultId) || !isOpaqueToken(resultRevision)
+    || !isOpaqueToken(comparisonKey) || !isInteger(retainedUntilMs) || typeof scope !== 'string' || !scope.trim()) {
+    return
+  }
+  const parsedSummary = parseProvenanceSummary(summary, completedAt)
+  return parsedSummary ? { resultId, resultRevision, comparisonKey, retainedUntilMs, summary: parsedSummary, scope } : undefined
 }
 
 function parseResult(input: unknown): SpeedHistoryRecord | null {
@@ -73,8 +167,8 @@ function parseResult(input: unknown): SpeedHistoryRecord | null {
     return null
   }
 
-  const { id, channelId, completedAt, networkType, latencyMs, downloadMbps, uploadMbps, nodeId, nodeLabel, methodId, source }
-    = input as Partial<SpeedHistoryRecord>
+  const { id, channelId, completedAt, networkType, latencyMs, downloadMbps, uploadMbps, nodeId, nodeLabel, methodId, source, remote }
+    = input as Partial<SpeedHistoryRecord> & { readonly remote?: unknown }
   if (typeof id !== 'string' || !id.trim()
     || !isMetric(completedAt) || completedAt > 8.64e15
     || !networkType || !networkTypes.has(networkType)
@@ -83,9 +177,15 @@ function parseResult(input: unknown): SpeedHistoryRecord | null {
   }
   const readings = { id, completedAt, networkType, latencyMs, downloadMbps, uploadMbps }
   if (source === 'v1-local') {
-    return id.startsWith('local-v1-') && typeof nodeId === 'string' && nodeId.length > 0 && typeof nodeLabel === 'string'
-      ? { ...readings, source, nodeId, nodeLabel }
-      : null
+    if (!id.startsWith('local-v1-') || typeof nodeId !== 'string' || nodeId.length === 0 || typeof nodeLabel !== 'string') {
+      return null
+    }
+    // 存量记录没有该字段，解析为无溯源：不迁移、不推断，旧成绩就是不提供比较与公开。
+    const provenance = remote === undefined ? undefined : parseProvenance(remote, completedAt)
+    if (remote !== undefined && !provenance) {
+      return null
+    }
+    return { ...readings, source, nodeId, nodeLabel, ...(provenance ? { remote: provenance } : {}) }
   }
   if (source !== undefined || typeof channelId !== 'string' || !channelId.trim()) {
     return null
@@ -194,6 +294,32 @@ export function createLocalSpeedHistory(storage: SpeedHistoryStorage) {
     }
   }
 
+  /**
+   * 把保存回执绑定到已写入的本机记录：一次替换整份快照，写入失败时原快照不变。
+   * 非法绑定按写入失败处理，绝不落盘——否则下次读取会因校验失败丢掉整条成绩。
+   */
+  function attachProvenance(id: string, provenance: ResultProvenance): ProvenanceAttachStatus {
+    const history = list()
+    if (history.status === 'read-failed') {
+      return 'read-failed'
+    }
+    const existing = history.value.find(record => record.id === id)
+    if (!existing || existing.source !== 'v1-local') {
+      return 'not-found'
+    }
+    const next = parseResult({ ...existing, remote: provenance })
+    if (!next) {
+      return 'write-failed'
+    }
+    try {
+      storage.write(history.value.map(record => record.id === id ? next : record))
+    }
+    catch {
+      return 'write-failed'
+    }
+    return 'attached'
+  }
+
   function deleteLocalRecord(id: string): HistoryDeleteStatus {
     const history = list()
     if (history.status === 'read-failed') {
@@ -228,7 +354,12 @@ export function createLocalSpeedHistory(storage: SpeedHistoryStorage) {
     }
   }
 
-  return { list, getRecord, saveSuccessfulResult, saveV1Completion, deleteLocalRecord, onDeleted }
+  return { list, getRecord, saveSuccessfulResult, saveV1Completion, attachProvenance, deleteLocalRecord, onDeleted }
+}
+
+/** 读出记录上的持久溯源；旧格式记录与本机未保存的轮次都没有。 */
+export function readResultProvenance(record: SpeedHistoryRecord): ResultProvenance | undefined {
+  return record.source === 'v1-local' ? record.remote : undefined
 }
 
 export function createSpeedHistory(storage: SpeedHistoryStorage, publication?: HistoryPublicationPort, local = createLocalSpeedHistory(storage)) {

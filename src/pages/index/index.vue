@@ -128,6 +128,23 @@ async function openTool(path: 'pages/network-info/index' | 'history/pages/index'
     navigating = false
   }
 }
+
+// 公开预览的目标是 Hub 私存成绩，只能用记录上保存回执里的 `resultId`，不能用本机轮次键。
+async function openPublicPreview(resultId: string) {
+  if (!resultId || unitPickerOpen.value || navigating) {
+    return
+  }
+  navigating = true
+  try {
+    await runOperation(() => openPage({ path: 'history/pages/detail', query: { resultId } }))
+  }
+  catch {
+    wx.showToast({ title: '暂无法打开页面，请重试', icon: 'none' })
+  }
+  finally {
+    navigating = false
+  }
+}
 </script>
 
 <template>
@@ -153,6 +170,7 @@ async function openTool(path: 'pages/network-info/index' | 'history/pages/index'
             @cancel="cancel"
             @retest="start()"
             @open-unit-picker="setUnitPicker(true)"
+            @open-public-preview="openPublicPreview"
           />
 
           <view v-if="homeState.status === 'succeeded' && homeState.localHistory?.kind === 'not-retained'" aria-role="status">

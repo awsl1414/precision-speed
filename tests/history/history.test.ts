@@ -1,4 +1,4 @@
-import type { HistoryPublication, SpeedHistoryRecord, SpeedHistoryStorage } from '../../src/features/history/index.ts'
+import type { HistoryPublication, ResultProvenance, SpeedHistoryRecord, SpeedHistoryStorage, V1LocalRecord } from '../../src/features/history/index.ts'
 import assert from 'node:assert/strict'
 
 import { test } from 'node:test'
@@ -235,4 +235,114 @@ test('等待撤回时拒绝同 ID 重复删除并保留并发保存，撤回后�
   assert.equal(await history.deleteRecord(score.id, 'withdraw'), 'deleted')
   assert.equal(calls, 1)
   assert.deepEqual(memory.disk(), [later])
+})
+
+const COMPLETED_AT = Date.UTC(2026, 5, 15, 13)
+const RESULT_ID = '11111111-1111-4111-8111-111111111111'
+const SCOPE_KEY = ['fixture-deploy', 'https://hub.example.invalid', '00000000-0000-4000-8000-000000000001', 'member', 'subject-a'].join('\u001F')
+
+function provenance(overrides: Partial<ResultProvenance> = {}): ResultProvenance {
+  return {
+    resultId: RESULT_ID,
+    resultRevision: 'fixture-result-1',
+    comparisonKey: 'fixture-comparison-key',
+    retainedUntilMs: COMPLETED_AT + 30 * 24 * 60 * 60 * 1000,
+    summary: {
+      nodeId: 'site-a',
+      methodId: 'speedtest-cn-v3',
+      completedAtMs: COMPLETED_AT,
+      downloadBps: 512_000,
+      uploadBps: 1_024_000,
+      latencyMs: 19,
+    },
+    scope: SCOPE_KEY,
+    ...overrides,
+  }
+}
+
+function v1Record(id: string, remote?: ResultProvenance): V1LocalRecord & { readonly id: string } {
+  return {
+    id,
+    source: 'v1-local',
+    nodeId: 'site-a',
+    nodeLabel: '上海测速节点',
+    completedAt: COMPLETED_AT,
+    networkType: 'wifi',
+    latencyMs: 19,
+    downloadMbps: 0.512,
+    uploadMbps: 1.024,
+    ...(remote ? { remote } : {}),
+  }
+}
+
+test('带溯源与不带溯源的记录都能往返读出，旧格式记录不受影响', () => {
+  const withRemote = v1Record('local-v1-a', provenance())
+  const withoutRemote = v1Record('local-v1-b')
+  const legacy = result('legacy', 1)
+  const memory = fixture([withRemote, withoutRemote, legacy])
+
+  assert.deepEqual(createSpeedHistory(memory.storage).list(), {
+    status: 'ready',
+    value: [withRemote, withoutRemote, legacy],
+  })
+  assert.deepEqual(createSpeedHistory(memory.storage).getRecord('local-v1-a'), { status: 'ready', value: withRemote })
+  assert.deepEqual(createSpeedHistory(memory.storage).getRecord('local-v1-b'), { status: 'ready', value: withoutRemote })
+})
+
+test('附加溯源后重新读出可见，写入失败时原快照不变', () => {
+  const record = v1Record('local-v1-c')
+  const memory = fixture([record])
+  const history = createSpeedHistory(memory.storage)
+  const provenanceValue = provenance()
+
+  assert.equal(history.attachProvenance(record.id, provenanceValue), 'attached')
+  assert.deepEqual(memory.disk(), [{ ...record, remote: provenanceValue }])
+  assert.deepEqual(createSpeedHistory(memory.storage).getRecord(record.id), {
+    status: 'ready',
+    value: { ...record, remote: provenanceValue },
+  })
+
+  const other = v1Record('local-v1-d')
+  assert.equal(history.saveSuccessfulResult(other), 'saved')
+  const before = structuredClone(memory.disk())
+  const writes = memory.writes()
+  memory.setWriteFailure(true)
+  assert.equal(history.attachProvenance(other.id, provenance({ comparisonKey: 'second-key' })), 'write-failed')
+  assert.equal(memory.writes(), writes + 1)
+  assert.deepEqual(memory.disk(), before)
+  const reread = createSpeedHistory(memory.storage).getRecord(other.id)
+  assert.equal(reread.status === 'ready' ? reread.value?.remote : 'read-failed', undefined)
+})
+
+test('附加溯源对未知 ID、非 V1 记录与读取失败各有明确结果', () => {
+  const record = v1Record('local-v1-e')
+  const legacy = result('legacy', 1)
+  const memory = fixture([record, legacy])
+  const history = createSpeedHistory(memory.storage)
+  const writes = memory.writes()
+
+  assert.equal(history.attachProvenance('local-v1-missing', provenance()), 'not-found')
+  assert.equal(history.attachProvenance(legacy.id, provenance()), 'not-found')
+  assert.equal(memory.writes(), writes)
+
+  memory.setReadFailure(true)
+  assert.equal(history.attachProvenance(record.id, provenance()), 'read-failed')
+  assert.equal(memory.writes(), writes)
+})
+
+test('非法溯源不落盘：完成时刻不符或标识不是 UUID v4 时按写入失败处理', () => {
+  const record = v1Record('local-v1-f')
+  const memory = fixture([record])
+  const history = createSpeedHistory(memory.storage)
+  const writes = memory.writes()
+
+  assert.equal(history.attachProvenance(record.id, provenance({ resultId: 'not-a-uuid' })), 'write-failed')
+  assert.equal(history.attachProvenance(record.id, provenance({
+    summary: { ...provenance().summary, completedAtMs: COMPLETED_AT + 1 },
+  })), 'write-failed')
+  assert.equal(memory.writes(), writes)
+
+  // 落盘里的坏绑定同样不读入：绑定与成绩对不上时整条记录视为损坏。
+  const corrupted = fixture([{ ...record, remote: provenance({ summary: { ...provenance().summary, completedAtMs: COMPLETED_AT - 1 } }) }])
+  assert.deepEqual(createSpeedHistory(corrupted.storage).list(), { status: 'ready', value: [] })
 })

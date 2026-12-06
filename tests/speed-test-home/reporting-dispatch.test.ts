@@ -6,6 +6,7 @@ import type { TrustedReporting } from '../../src/platform/speed-test/reporting.t
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
+import { createSpeedHistory, provenanceScopeKey } from '../../src/features/history/index.ts'
 import { STABILIZE_MAX_BYTES } from '../../src/features/speed-test/candidate-round-contract.ts'
 import { composeV1SpeedTest } from '../../src/platform/speed-test/home-v1.ts'
 import { REPORTING_READING_LIMITS } from '../../src/platform/speed-test/reporting.ts'
@@ -222,10 +223,19 @@ function rig(report: Report) {
       }
     },
   }
+  // 本机历史用真实实现加内存快照：验证「测量先写、回执后附加溯源」这条真实时序。
+  let disk: unknown
+  const localHistory = createSpeedHistory({
+    read: () => disk,
+    write(records) {
+      disk = structuredClone(records)
+    },
+  })
   const composed = composeV1SpeedTest({
     origin: `${ORIGIN}/`,
     appKey: APP_KEY,
     idleClock: clock,
+    localHistory,
     reporting: report.port(clock.calendarNow),
     readIpHintConsent: () => false,
     connection: {
@@ -248,7 +258,7 @@ function rig(report: Report) {
       },
     },
   })
-  return { ...composed, requests, connections, calls, advance }
+  return { ...composed, requests, connections, calls, advance, localHistory }
 }
 
 type Rig = ReturnType<typeof rig>
@@ -368,4 +378,97 @@ test('R04: 游客主体同样上报，不因主体类型在本端被拦', async 
   report.reply.done({ scope: report.original.scope, status: 201, body: appliedReceipt })
   await setImmediate()
   assert.equal(r.reporting.status(), 'confirmed')
+})
+
+const expectedScope = provenanceScopeKey({
+  deployment: DEPLOYMENT,
+  apiTarget: ORIGIN,
+  appId: APP_ID,
+  subjectKind: 'member',
+  subjectId: 'subject-a',
+})
+
+/** 本轮唯一一条本机记录：测量成功即写，随后只有确认回执才会附加溯源。 */
+function localRecord(r: Rig) {
+  const history = r.localHistory.list()
+  assert.equal(history.status, 'ready')
+  const records = history.status === 'ready' ? history.value : []
+  assert.equal(records.length, 1)
+  const [record] = records
+  assert.ok(record)
+  assert.equal(record.source, 'v1-local')
+  return record
+}
+
+test('R05: 保存回执确认后，本机记录持久带上私存事实与原始读数', async () => {
+  const report = reportRig()
+  const r = rig(report)
+  await runRound(r)
+  await setImmediate()
+  // 回执到达前本机记录已写入，但不带任何远端标识。
+  assert.equal(localRecord(r).remote, undefined)
+
+  report.reply.done({ scope: report.original.scope, status: 201, body: appliedReceipt })
+  await setImmediate()
+  assert.equal(r.reporting.status(), 'confirmed')
+
+  const record = localRecord(r)
+  assert.deepEqual(record.remote, {
+    resultId: appliedReceipt.result.resultId,
+    resultRevision: appliedReceipt.result.resultRevision,
+    comparisonKey: appliedReceipt.result.comparisonKey,
+    retainedUntilMs: appliedReceipt.result.retainedUntilMs,
+    summary: {
+      nodeId: NODE_ID,
+      methodId: METHOD_ID,
+      completedAtMs: CLOCK_BASE + 2_092,
+      downloadBps: 512_000,
+      uploadBps: 1_024_000,
+      latencyMs: REPORTED_LATENCY_MS,
+    },
+    scope: expectedScope,
+  })
+  // 溯源与记录同一次快照落盘：重新构造实例仍能读出同一份绑定。
+  assert.deepEqual(createSpeedHistory({ read: () => structuredClone([record]), write() {} }).list(), {
+    status: 'ready',
+    value: [record],
+  })
+})
+
+test('R06: 部署关停上报时只保留本机读数，不写溯源', async () => {
+  const report = reportRig()
+  const r = rig(report)
+  await runRound(r)
+  await setImmediate()
+  report.reply.done({ scope: report.original.scope, status: 200, body: { outcome: 'disabled' } })
+  await setImmediate()
+  assert.equal(r.reporting.status(), 'disabled')
+  assert.equal(localRecord(r).remote, undefined)
+})
+
+test('R07: 保存失败回到待确认时不写溯源，本机读数仍在', async () => {
+  const report = reportRig()
+  const r = rig(report)
+  await runRound(r)
+  await setImmediate()
+  report.reply.done({ scope: report.original.scope, status: 503, body: { error: 'unavailable' } })
+  await setImmediate()
+  assert.equal(r.reporting.status(), 'pending')
+  assert.equal(localRecord(r).remote, undefined)
+  assert.equal(r.home.getSnapshot().state.status, 'succeeded')
+})
+
+test('R08: 上报超时（无回执且授权到期）不绑定溯源，也不补写占位值', async () => {
+  const report = reportRig()
+  const r = rig(report)
+  await runRound(r)
+  await setImmediate()
+  assert.equal(r.reporting.status(), 'sending')
+  // 回执始终没回来，越过凭据到期后本轮放弃上报。
+  r.advance(2 * 24 * 60 * 60 * 1_000)
+  assert.equal(r.reporting.status(), 'local-only')
+  report.reply.done({ scope: report.original.scope, status: 201, body: appliedReceipt })
+  await setImmediate()
+  assert.equal(r.reporting.status(), 'local-only')
+  assert.equal(localRecord(r).remote, undefined)
 })

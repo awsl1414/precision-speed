@@ -63,7 +63,7 @@ test('没有留存配置时不下发历史字段：不把未知当失败', () =>
   assert.equal(home.getSnapshot().resultFeedback, undefined)
 })
 
-test('当前构建没有排行对比与公开结果：反馈里不出现 comparison 或公开字段', () => {
+test('没有保存回执时反馈里不出现 comparison 或公开字段', () => {
   const s = session({ status: 'idle' })
   const home = createV1HomeView(s)
   s.emit(succeeded({ localHistory: { kind: 'retained', id: 'local-v1-1' } }))
@@ -99,4 +99,40 @@ test('测速中断没有成功结果时不下发任何结果反馈', () => {
   const home = createV1HomeView(s)
   s.emit({ status: 'stopped', roundId: 'round-3', reason: 'timeout', probeMs: 0, controlKind: 'socket', completed: {} })
   assert.equal(home.getSnapshot().resultFeedback, undefined)
+})
+
+test('本机记录带上保存回执时，结果反馈给出公开入口与私存 resultId', () => {
+  const s = session({ status: 'idle' })
+  const resultId = '11111111-1111-4111-8111-111111111111'
+  const home = createV1HomeView(s, { readProvenance: id => id === 'local-v1-1' ? { resultId } : undefined })
+  s.emit(succeeded({ localHistory: { kind: 'retained', id: 'local-v1-1' } }))
+  assert.deepEqual(home.getSnapshot().resultFeedback, {
+    roundId: 'round-1',
+    history: 'saved',
+    canOpenPublicPreview: true,
+    resultId,
+  })
+})
+
+test('本机留存失败或有回执但已过保留期时不给公开入口', () => {
+  const s = session({ status: 'idle' })
+  const home = createV1HomeView(s, { readProvenance: () => undefined })
+  s.emit(succeeded({ localHistory: { kind: 'retained', id: 'local-v1-1' } }))
+  assert.deepEqual(home.getSnapshot().resultFeedback, { roundId: 'round-1', history: 'saved' })
+
+  s.emit(succeeded({ localHistory: { kind: 'not-retained' } }))
+  assert.deepEqual(home.getSnapshot().resultFeedback, { roundId: 'round-1', history: 'failed' })
+})
+
+test('回执晚于结果发布到达时，重算反馈后公开入口才出现', () => {
+  const s = session({ status: 'idle' })
+  let bound: { readonly resultId: string } | undefined
+  const home = createV1HomeView(s, { readProvenance: () => bound })
+  s.emit(succeeded({ localHistory: { kind: 'retained', id: 'local-v1-1' } }))
+  assert.equal(home.getSnapshot().resultFeedback?.canOpenPublicPreview, undefined)
+
+  bound = { resultId: '11111111-1111-4111-8111-111111111111' }
+  home.refreshResultFeedback()
+  assert.equal(home.getSnapshot().resultFeedback?.canOpenPublicPreview, true)
+  assert.equal(home.getSnapshot().resultFeedback?.resultId, bound.resultId)
 })

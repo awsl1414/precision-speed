@@ -144,6 +144,9 @@ export function comparisonCopy(state: ComparisonSnapshot, input: { readonly load
       return input.noPublic
         ? { ...base, prompt: ['测一次，看看你的网速', '超过多少公开成绩'], action: 'measure' }
         : { ...base, message: '近 7 天暂无可对比的本机成绩', action: 'measure' }
+    // 三种都是「没有可用的比较凭证」，都不发请求、都引导重新测速，但原因与文案各自独立：
+    // registration 是成绩未保存到远端（没有溯源）；attribution 是溯源还在但凭证待确认或失效；
+    // clock 是设备时间无法判断期限。它们不能互相冒充，也不能显示为「服务暂不可用」。
     case 'registration':
       return { ...base, message: '无法确认这条成绩的比较口径，请重新测速。', action: 'measure' }
     case 'attribution':
@@ -151,7 +154,7 @@ export function comparisonCopy(state: ComparisonSnapshot, input: { readonly load
     case 'transport':
       return { ...base, message: '比较服务暂不可用，本机读数仍可查看。' }
     case 'clock':
-      return { ...base, message: '无法确认比较时限，请检查设备时间。' }
+      return { ...base, message: '无法确认比较时限，请检查设备时间。', action: 'measure' }
     case 'history':
       // 历史读取失败没有可比较目标，因此单独给「重试对比」重新读一次本机历史。
       // 文案与测速历史页、发帖附件选择一致（T29 H1）：失败多可重试，故用「暂未」；

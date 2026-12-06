@@ -1,14 +1,16 @@
 # 本机测速历史与 Hub 本人成绩
 
-测速首页和排行从 `speed-unit-preference.ts` 使用同一单位实例，从 `local-runtime.ts` 使用纯本机历史，两者均不加载云运行时。排行只调用 `localSpeedHistory.list()` 读取本机记录，不从记录推断比较资格。历史和社区仍通过 `runtime.ts` 取得单位与历史服务；历史服务包装同一本机历史实例，并按需调用 `list()` 或 `getRecord(id)`。测速入口用 `openPage({ path: 'pages/history/index' })`，本机记录详情用 `openPage({ path: 'pages/history/detail', query: { id } })`，Hub 本人成绩用 `query: { resultId }`。历史列表返回时重新读取本机记录。
+测速首页和排行从 `speed-unit-preference.ts` 使用同一单位实例，从 `local-runtime.ts` 使用纯本机历史，两者均不加载云运行时。排行只调用 `localSpeedHistory.list()` 读取本机记录，比较资格取自记录上持久保存的保存回执（`remote`），不从本机展示读数、候选节点或榜单内容推断。历史和社区仍通过 `runtime.ts` 取得单位与历史服务；历史服务包装同一本机历史实例，并按需调用 `list()` 或 `getRecord(id)`。测速入口用 `openPage({ path: 'pages/history/index' })`，本机记录详情用 `openPage({ path: 'pages/history/detail', query: { id } })`，Hub 本人成绩用 `query: { resultId }`。历史列表返回时重新读取本机记录。
 
 [微信测速装配](../../platform/wechat/speed-test-runtime.ts)注入 `localSpeedHistory`。V1 只有可信同站同轮时延和双向完成才尝试写入，不从展示值构建记录，也不等待私存。失败时首页保留当次读数并显示「本次成绩未保留在本机测速历史中」；不会补写或重测。明确删除且写入成功后，`onDeleted` 只清除首页正在显示的同一条本机结果；容量淘汰不发通知、不碰远端。行为边界见[历史规格](../../../openspec/changes/add-mini-program-experience/specs/speed-test-history/spec.md)。
 
-微信适配层以一个键保存整份成绩列表，新增和淘汰在同一次同步写入完成。存储端口的 `read()` 用 `undefined` 表示缺少快照。读取错误和不识别的快照形状保留原数据并向调用方报告失败。有效快照中的损坏条目会被跳过。现有 `precision-speed:speed-history:v1` 数组继续读取旧本机记录（旧记录可缺少 `nodeId`、`nodeLabel`、`methodId`）。同一数组里的 `source: 'v1-local'` 记录保存原精度读数、节点、完成时刻和网络类型，不含通道、方法、Hub roundId 或回执。`local-v1-*` 键由本机存储生成并核对现有键；与测量序列和远端安全随机源独立。同一 ID 的重复保存保留已存成绩，同一时间的新成绩优先。容量淘汰只影响本机历史。
+保存回执晚于本机记录到达，所以 `attachProvenance(id, provenance)` 是后续更新：测量成功先写本机记录，`composeV1SpeedTest` 读到 `confirmed` 回执后按记录 id 附加溯源。它沿用「一次替换整份快照」，非法绑定与写入失败都返回明确结果且不改原快照；校验口径与 `parseResult` 同一份（`resultId` 为 UUID v4、`summary.completedAtMs` 等于记录完成时刻），避免落盘一条下次读取就会被丢掉的记录。`readResultProvenance(record)` 与 `provenanceScopeKey(scope)` 供排行与首页读取同一份事实。
+
+微信适配层以一个键保存整份成绩列表，新增和淘汰在同一次同步写入完成。存储端口的 `read()` 用 `undefined` 表示缺少快照。读取错误和不识别的快照形状保留原数据并向调用方报告失败。有效快照中的损坏条目会被跳过。现有 `precision-speed:speed-history:v1` 数组继续读取旧本机记录（旧记录可缺少 `nodeId`、`nodeLabel`、`methodId`）。同一数组里的 `source: 'v1-local'` 记录保存原精度读数、节点、完成时刻和网络类型，不含通道、方法或 Hub roundId；保存回执另放在可选的 `remote` 里（私存 `resultId`、`resultRevision`、`comparisonKey`、`retainedUntilMs`、原始 `summary` 与取得它的作用域标识），存量记录没有该字段即视为无溯源。`local-v1-*` 键由本机存储生成并核对现有键；与测量序列和远端安全随机源独立。同一 ID 的重复保存保留已存成绩，同一时间的新成绩优先。容量淘汰只影响本机历史。
 
 ## 本机记录与远端本人成绩分开
 
-本机记录没有远端版本，也没有可发布、可撤回的远端事实：`createSpeedHistory(storage, undefined, localSpeedHistory)` 不接远端端口，`getPublication` 对 V1 记录返回 `unassociated`。本机清除只写本机存储，不发远端请求、不声称撤榜（`speedHistory.deleteRecord(id, 'local')`）。Hub 私存成绩另走 `hubHistoryResults`，列表与详情只显示服务端读数、完成时间和上榜状态；不得把本机记录当作本人状态，也不得用本机时间或读数推定远端版本。旧云排行发布、旧发布日志与微信会话不再参与这些页面；社区附件选择器也改读本模块的 `hubHistoryResults.list()`（`GET /me/results`），不再经过已删除的排行登记查询。
+本机记录没有远端版本，也没有可发布、可撤回的远端事实：`createSpeedHistory(storage, undefined, localSpeedHistory)` 不接远端端口，`getPublication` 对 V1 记录返回 `unassociated`。回执里的 `resultId` 只用于比较资格与公开入口的跳转，公开预览、上榜和撤回仍走 Hub 本人成绩端口。本机清除只写本机存储，不发远端请求、不声称撤榜（`speedHistory.deleteRecord(id, 'local')`）。Hub 私存成绩另走 `hubHistoryResults`，列表与详情只显示服务端读数、完成时间和上榜状态；不得把本机记录当作本人状态，也不得用本机时间或读数推定远端版本。旧云排行发布、旧发布日志与微信会话不再参与这些页面；社区附件选择器也改读本模块的 `hubHistoryResults.list()`（`GET /me/results`），不再经过已删除的排行登记查询。
 
 ## 绑定与请求边界
 

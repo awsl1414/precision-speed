@@ -26,7 +26,7 @@ const emit = defineEmits<{
   'cancel': []
   'open-unit-picker': []
   'retest': []
-  'open-public-preview': [roundId: string]
+  'open-public-preview': [resultId: string]
   'retry-comparison': [roundId: string]
 }>()
 
@@ -271,9 +271,9 @@ function startOrRetest() {
           再测一次
         </button>
         <button
-          v-if="feedback?.canOpenPublicPreview"
+          v-if="feedback?.canOpenPublicPreview && feedback.resultId"
           class="speed-card__button speed-card__result-button"
-          @tap="emit('open-public-preview', feedback.roundId)"
+          @tap="emit('open-public-preview', feedback.resultId)"
         >
           {{ feedback.publicationAction === 'withdraw' ? '撤回公开' : retryPublication ? '重试公开' : '公开成绩' }}
         </button>

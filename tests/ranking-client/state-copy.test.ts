@@ -118,7 +118,7 @@ test('对比各状态给出 Figma 的强调行、说明与动作', () => {
 
   assert.equal(comparison({ status: 'history' }).action, 'retry', '历史读取失败可重试对比')
   assert.equal(comparison({ status: 'history' }).message, '暂未读取本机测速历史')
-  assert.equal(comparison({ status: 'clock' }).action, 'none')
+  assert.equal(comparison({ status: 'clock' }).action, 'measure')
   assert.equal(comparison({ status: 'transport' }).message, '比较服务暂不可用，本机读数仍可查看。')
   assert.equal(comparison({ status: 'loading' }).message, '正在查询对比…')
 })
@@ -156,4 +156,24 @@ test('行内撤回四阶段文案与 Figma 一致，页面与状态机共用同�
     close: '取消',
   })
   assert.equal(withdrawalNotices.failed, '撤回失败。该成绩仍在公开列表，可重新尝试。')
+})
+
+test('无溯源与凭证失效各自成句：文案不同、都引导重新测速、都不发请求', () => {
+  const registration = comparison({ status: 'registration' })
+  assert.equal(registration.message, '无法确认这条成绩的比较口径，请重新测速。')
+  assert.equal(registration.action, 'measure')
+
+  const attribution = comparison({ status: 'attribution' })
+  assert.equal(attribution.message, '无法核实这条成绩是否已私存，或缺少有效的比较凭证。暂不能比较。')
+  assert.equal(attribution.action, 'measure')
+
+  const clock = comparison({ status: 'clock' })
+  assert.equal(clock.message, '无法确认比较时限，请检查设备时间。')
+  assert.equal(clock.action, 'measure')
+
+  // 三者都不能显示成服务不可用，也不提供发送动作。
+  for (const copy of [registration, attribution, clock]) {
+    assert.notEqual(copy.message, '比较服务暂不可用，本机读数仍可查看。')
+    assert.notEqual(copy.action, 'request')
+  }
 })
