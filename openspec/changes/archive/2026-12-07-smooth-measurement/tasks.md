@@ -27,8 +27,8 @@
 
 ## 5. 文档
 
-- [ ] 5.1 更新 `docs/product/precision-speed.md`「一次测速怎么进行」：预热时长可配置，默认 1.5 秒；实时读数改为尽快出现并保持连续。
-- [ ] 5.2 整轮墙钟示例（当前写 40.7 秒）按默认预热 1.5 秒重算，若数值变化则同步。
+- [x] 5.1 已由协调方更新 `docs/product/precision-speed.md`：预热默认 1.5 秒、可由 `VITE_PRECISION_SPEED_WARMUP_MS` 调整（400–5000）、由时间结束；实时读数首条样本即发布、空档保留、超过 2 秒回占位。
+- [x] 5.2 整轮墙钟示例重算：11 700 + 2×1 500 + 10 000 + 10 000 + 6 000 = 40 700 ms，与文档现值一致；另补「预热调大时整轮上限同步变大」。
 - [x] 5.3 记录 `VITE_PRECISION_SPEED_WARMUP_MS` 与现有 `VITE_PRECISION_SPEED_*` 诊断开关并列。
 
 > 5.1 / 5.2 落在 `docs/product/precision-speed.md`，该文件不在本工位可写路径内（协调方统一改）。
