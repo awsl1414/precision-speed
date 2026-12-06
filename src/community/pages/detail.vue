@@ -112,6 +112,8 @@ let unloaded = false
 let previouslyVisible = false
 let readVersion = 0
 let pager: ReturnType<typeof createCommunityPager<ReplyItem>> | undefined
+/** 当前 pager 是用哪个会话建立的；会话换了就必须重建，不能沿用旧读取。 */
+let pagerToken: string | undefined
 let replyCommand: ReturnType<typeof communityCommand<'community.createReply'>> | undefined
 let deletion: Deletion | undefined
 const pendingDeletions = new Map<string, Deletion>()
@@ -155,7 +157,15 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
   }
 
   const version = ++readVersion
-  pager?.dispose()
+  // 写回之后的重取（回复成功、删除成功）用 `keepContent`：此时正文还在屏幕上。
+  // 重建 pager 会先发一帧空列表（`reset` 的 `loading`），回复列表先消失再出现，
+  // 用户看到的就是内容闪一下。同一份会话下沿用原 pager 刷新，列表保持可见。
+  const reusePager = keepContent && pager !== undefined && pagerToken === sessionToken
+  if (!reusePager) {
+    pager?.dispose()
+    pager = undefined
+    pagerToken = undefined
+  }
   refreshingPost.value = keepContent
   if (!keepContent) {
     images.leave()
@@ -182,6 +192,10 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
     postStatus.value = 'ready'
     ownershipAvailable.value = ownScope
 
+    if (reusePager && pager) {
+      void pager.refresh()
+      return
+    }
     pager = createCommunityPager(
       cursor => communitySources.reads.replies({ postId, cursor }, sessionToken),
       item => item.replyId,
@@ -194,6 +208,7 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
         replyError.value = '请稍后重试。'
       },
     )
+    pagerToken = sessionToken
     void pager.reset()
   }
   catch (error) {
@@ -610,7 +625,7 @@ async function openTopic(topicId: string) {
 
           <text class="community-detail__reply-count">{{ post.replyCount ? `回复 · ${post.replyCount}` : '回复' }}</text>
           <CommunityStatus
-            v-if="replies.status === 'loading' || replies.status === 'refreshing'"
+            v-if="(replies.status === 'loading' || replies.status === 'refreshing') && replies.items.length === 0"
             title="正在加载回复…"
           />
           <text
