@@ -238,6 +238,12 @@ export function readBoardResponse(response: BoardResponse, request: { readonly u
   }
   const { body } = parsed
   const { items, nextCursor, asOfMs } = body
+  // 三条与 `now` 相关的判据各管一件事，缺一不可，skew 的松紧同时作用于前两条：
+  // `asOfMs < earliest` 挡重放与回退——earliest 是最近一次已验水位，首屏退化为请求发出时刻
+  // 减 clock skew（`anonymous-board.ts` 的 start）；`asOfMs > now + skew` 挡服务端时间离谱
+  // 超前，即设备时钟明显滞后；条目级 `expiresAtMs <= asOfMs` 挡已过期行。默认容差只在
+  // `readSkew`（`platform/wechat/hub-trusted.ts`）里定义，不要在这里另设默认，否则两处判据
+  // 会对同一份回执给出不同结论。
   if (!compatible(body, ENVELOPE_KEYS) || !epoch(asOfMs) || asOfMs < earliest || asOfMs > now + skew
     || !Array.isArray(items) || items.length > limit
     || !(nextCursor === null || exact(/^[\x21-\x7E]{1,1024}$/, nextCursor))) {
