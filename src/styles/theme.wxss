@@ -28,3 +28,18 @@ page {
   color: var(--ps-color-text);
   background: var(--ps-color-canvas);
 }
+
+/*
+ * 原生 `button` 默认 `text-align: left`，文案贴在左沿；每处按钮单独补 `text-align: center`
+ * 既容易漏（发帖页头部、测速卡都漏过），也让人误以为左对齐是设计意图。这里给全站按钮一条居中基线。
+ *
+ * 只写元素级规则：类选择器优先级更高，列表行与卡片入口这类「按钮内承载整块内容」的按钮
+ * 在各自类里声明的 `text-align: left` 仍然生效，不需要例外清单。
+ * 垂直居中没有放进基线：原生 button 的内容框不随 min-height 居中，改成全局 flex 会打乱
+ * 上述内容行的块级流。文字按钮继续用「上下 padding 之和 + 行高 = min-height」的写法；
+ * 需要更强保证的按钮由组件自己写 flex（`.ranking-control`、`.speed-card__button` 已如此）。
+ */
+button {
+  box-sizing: border-box;
+  text-align: center;
+}

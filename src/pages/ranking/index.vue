@@ -230,20 +230,25 @@ async function navigate(destination: 'speed' | 'history') {
           <template v-for="{ key, item: row } in entries" :key="key">
             <view v-if="row" class="ranking-row">
               <view class="ranking-row__head">
-                <text class="ranking-row__time">{{ row.time }}</text>
-                <view class="ranking-row__byline">
-                  <text class="ranking-row__source">用户分享</text>
-                  <text v-if="row.own" class="ranking-row__badge">本人</text>
+                <view class="ranking-row__meta">
+                  <text class="ranking-row__time">{{ row.time }}</text>
+                  <view class="ranking-row__byline">
+                    <text class="ranking-row__source">用户分享</text>
+                    <text v-if="row.own" class="ranking-row__badge">本人</text>
+                  </view>
+                  <text class="ranking-row__deadline">截止 {{ row.expires }}</text>
                 </view>
-                <text class="ranking-row__deadline">截止 {{ row.expires }}</text>
-                <button
-                  v-if="row.own"
-                  class="ranking-control ranking-row__withdraw"
-                  :disabled="withdrawalStage !== 'idle'"
-                  @tap="openWithdraw(row)"
-                >
-                  撤回公开
-                </button>
+                <!-- 右侧组常驻：他人行不渲染按钮但保留占位，左侧内容因此不会横向错位。 -->
+                <view class="ranking-row__actions">
+                  <button
+                    v-if="row.own"
+                    class="ranking-control ranking-row__withdraw"
+                    :disabled="withdrawalStage !== 'idle'"
+                    @tap="openWithdraw(row)"
+                  >
+                    撤回公开
+                  </button>
+                </view>
               </view>
               <SpeedMetrics compact :download="row.metrics.download" :upload="row.metrics.upload" :latency="row.metrics.latency" :separated="false" />
             </view>
@@ -407,11 +412,30 @@ async function navigate(destination: 'speed' | 'history') {
   border-bottom: 1px solid var(--ps-color-line);
 }
 
+/*
+ * 行头分成左侧信息组与右侧动作组，两端对齐：撤回是行级动作，不再跟在截止时间后面
+ * 流式排列。右侧组在他人行仍然存在（空内容），因此本人与他人行的左组基线一致。
+ */
 .ranking-row__head {
   display: flex;
-  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
   padding: 0 12px;
+}
+
+.ranking-row__meta {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.ranking-row__actions {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
 }
 
 .ranking-row__time {
@@ -444,9 +468,7 @@ async function navigate(destination: 'speed' | 'history') {
 }
 
 .ranking-row__withdraw {
-  align-self: flex-start;
   min-height: 36px;
-  margin-top: 4px;
   font-size: 12px;
 }
 

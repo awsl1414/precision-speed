@@ -6,6 +6,10 @@ import AppHeader from '../../components/AppHeader.vue'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
 import { speedUnitPreference } from '../../features/history/speed-unit-preference'
+import IdentityLogin from '../../features/identity/IdentityLogin.vue'
+import { openPublicScoreEntry } from '../../features/identity/public-score-entry.ts'
+import { identitySurface } from '../../features/identity/sources.ts'
+import { publishScoreActions, useIdentityPrompt } from '../../features/identity/use-identity-prompt.ts'
 import { formatNetworkSummary, initialNetworkDetails } from '../../features/network-info'
 import SpeedTestCard from '../../features/speed-test/ui/SpeedTestCard.vue'
 import { openPage, syncTabBar } from '../../platform/wechat/navigation'
@@ -15,6 +19,9 @@ import { readWindowLayout } from '../../platform/wechat/window-layout'
 
 definePageJson({ navigationBarTitleText: '精准测速', disableScroll: true })
 
+// 登录后仍无保存回执时的引导文案。放在这里是因为它是页面的话（结果区说明），不是身份动作描述。
+const PUBLIC_SCORE_NEEDS_SAVE = '这轮成绩还没有远端保存回执，暂时无法公开。读数仍在本机测速历史里，可以到「测速历史」公开已保存的成绩。'
+
 const units: readonly SpeedUnit[] = ['Mbps', 'MB/s']
 const unitDescriptions: Record<SpeedUnit, string> = { 'Mbps': '兆比特每秒', 'MB/s': '兆字节每秒' }
 const layout = ref(readWindowLayout())
@@ -23,6 +30,10 @@ const pageVisible = ref(false)
 const network = shallowRef(initialNetworkDetails.summary)
 const unit = ref(speedUnitPreference.getUnit())
 const unitPickerOpen = ref(false)
+// 结果区的「公开成绩」登录入口：复用社区那份身份面，不另建登录流程。
+const { prompt: loginPrompt, login: confirmLogin, cancelLogin, dispose: disposeLoginPrompt } = useIdentityPrompt(identitySurface, publishScoreActions)
+// 没有保存回执时点击的结果说明：入口常驻后必须告诉用户差什么，而不是只剩一个按不动的按钮。
+const publicScoreNote = ref('')
 const displayedHome = computed(() => home.value.display ?? home.value)
 const homeState = computed(() => displayedHome.value.state)
 // 结果区反馈只来自本轮真实事实：本机是否留存。没有排行对比或公开结果时卡片不显示对应状态。
@@ -69,6 +80,8 @@ onShow(() => {
   disconnectPage()
   layout.value = readWindowLayout()
   syncTabBar()
+  // 回到页面时不沿用上一次的说明：它描述的是一轮已经过去的点击。
+  publicScoreNote.value = ''
   home.value = speedTestHome.getSnapshot()
   unit.value = speedUnitPreference.getUnit()
   const stopHome = speedTestHome.subscribe(snapshot => home.value = snapshot)
@@ -85,12 +98,14 @@ onShow(() => {
 onHide(disconnectPage)
 onUnload(() => {
   disconnectPage()
+  disposeLoginPrompt()
   speedTestHome.onPageUnload()
 })
 onResize(() => layout.value = readWindowLayout())
 
 function start() {
   if (pageVisible.value && !unitPickerOpen.value) {
+    publicScoreNote.value = ''
     void speedTestHome.start()
   }
 }
@@ -130,13 +145,29 @@ async function openTool(path: 'pages/network-info/index' | 'history/pages/index'
 }
 
 // 公开预览的目标是 Hub 私存成绩，只能用记录上保存回执里的 `resultId`，不能用本机轮次键。
-async function openPublicPreview(resultId: string) {
-  if (!resultId || unitPickerOpen.value || navigating) {
+// 入口在成功态常驻，因此未登录点击先走登录：用户不知道这项能力需要账号，藏入口只会让功能消失；
+// 登录后仍无回执时给出“先保存”的说明（`publicScoreNote`），不拿本机轮次键凑预览目标。
+async function openPublicPreview(resultId?: string) {
+  if (unitPickerOpen.value || navigating) {
     return
   }
   navigating = true
   try {
-    await runOperation(() => openPage({ path: 'history/pages/detail', query: { resultId } }))
+    const entry = await openPublicScoreEntry(identitySurface, resultId)
+    if (entry.status === 'failed') {
+      wx.showToast({ title: entry.message, icon: 'none' })
+      return
+    }
+    // 取消与占用都停在原地：结果区保持原状，本轮读数不丢。
+    if (entry.status === 'cancelled' || entry.status === 'busy') {
+      return
+    }
+    if (entry.status === 'needs-save') {
+      publicScoreNote.value = PUBLIC_SCORE_NEEDS_SAVE
+      return
+    }
+    publicScoreNote.value = ''
+    await runOperation(() => openPage({ path: 'history/pages/detail', query: { resultId: entry.resultId } }))
   }
   catch {
     wx.showToast({ title: '暂无法打开页面，请重试', icon: 'none' })
@@ -179,6 +210,11 @@ async function openPublicPreview(resultId: string) {
 
           <view v-if="reportingDisabled" class="speed-home__reporting" aria-role="status">
             <text>本轮成绩未保存到远端：远端当前未开启成绩保存，本次读数只保留在本机历史。</text>
+          </view>
+
+          <!-- 登录后仍无保存回执时的引导：说明差什么和去哪里公开，不放任按钮空点。 -->
+          <view v-if="publicScoreNote" class="speed-home__public-note" aria-role="status">
+            <text>{{ publicScoreNote }}</text>
           </view>
 
           <view class="speed-home__network" :class="{ 'speed-home__network--result': hasResult }">
@@ -278,6 +314,8 @@ async function openPublicPreview(resultId: string) {
       </view>
       <text class="speed-home__unit-note">1 MB/s = 8 Mbps</text>
     </ActionOverlay>
+
+    <IdentityLogin :prompt="loginPrompt" @login="confirmLogin" @cancel="cancelLogin" />
   </view>
 </template>
 
@@ -320,6 +358,14 @@ async function openPublicPreview(resultId: string) {
   font-size: 12px;
   line-height: 18px;
   color: var(--ps-color-muted);
+}
+
+.speed-home__public-note {
+  display: block;
+  padding: 8px 2px 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ps-color-warning);
 }
 
 .speed-home__network {
