@@ -12,6 +12,7 @@ import { validateTopicName } from '../../../shared/community/topic-name.ts'
 import { toTopicSubmissions } from '../community-hashtags/draft-topics.ts'
 import { validatePostDraft } from '../community/text-draft.ts'
 import { communityCommand, describePostScoreError, newCommunityId } from '../community/write.ts'
+import { authFailureMessage } from '../identity/copy.ts'
 import { describeAuthorReadError } from './client.ts'
 import { authorStateLabels, isReviewFailure } from './contracts.ts'
 
@@ -462,7 +463,7 @@ export function createAuthorDraftSubmission({
             return { message: '' }
           }
           if (uploaded.status === 'auth-required') {
-            return { message: '登录已失效，草稿已保留。请再次确认并重新登录。' }
+            return { message: `${authFailureMessage({ code: 'AUTH_REQUIRED', retryable: false })}草稿已保留。` }
           }
           return { message: '图片未全部上传。请重试失败的图片，或移除后重新确认。' }
         },

@@ -112,6 +112,8 @@ let unloaded = false
 let previouslyVisible = false
 let readVersion = 0
 let pager: ReturnType<typeof createCommunityPager<ReplyItem>> | undefined
+/** 当前 pager 是用哪个会话建立的；会话换了就必须重建，不能沿用旧读取。 */
+let pagerToken: string | undefined
 let replyCommand: ReturnType<typeof communityCommand<'community.createReply'>> | undefined
 let deletion: Deletion | undefined
 const pendingDeletions = new Map<string, Deletion>()
@@ -155,7 +157,15 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
   }
 
   const version = ++readVersion
-  pager?.dispose()
+  // 写回之后的重取（回复成功、删除成功）用 `keepContent`：此时正文还在屏幕上。
+  // 重建 pager 会先发一帧空列表（`reset` 的 `loading`），回复列表先消失再出现，
+  // 用户看到的就是内容闪一下。同一份会话下沿用原 pager 刷新，列表保持可见。
+  const reusePager = keepContent && pager !== undefined && pagerToken === sessionToken
+  if (!reusePager) {
+    pager?.dispose()
+    pager = undefined
+    pagerToken = undefined
+  }
   refreshingPost.value = keepContent
   if (!keepContent) {
     images.leave()
@@ -182,6 +192,10 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
     postStatus.value = 'ready'
     ownershipAvailable.value = ownScope
 
+    if (reusePager && pager) {
+      void pager.refresh()
+      return
+    }
     pager = createCommunityPager(
       cursor => communitySources.reads.replies({ postId, cursor }, sessionToken),
       item => item.replyId,
@@ -194,6 +208,7 @@ async function loadForViewer(sessionToken: string | undefined, keepContent = fal
         replyError.value = '请稍后重试。'
       },
     )
+    pagerToken = sessionToken
     void pager.reset()
   }
   catch (error) {
@@ -282,11 +297,23 @@ function openImage(imageId: string) {
   return runOperation(() => images.open(imageId))
 }
 
-function openReply() {
-  if (postStatus.value === 'ready' && !deleteKind.value && !reportTarget.value && !busy.value) {
-    replyOpen.value = true
-    syncTabBar(true)
+async function openReply() {
+  if (!(postStatus.value === 'ready' && !deleteKind.value && !reportTarget.value && !busy.value)) {
+    return
   }
+  // 写回复需要登录：点入口就校验，登录成功后直接打开输入框，不用再点一次。
+  const access = await communitySources.gate.guardOperation('community.reply')
+  if (access.status !== 'ready') {
+    if (access.status === 'failed') {
+      wx.showToast({ title: access.message, icon: 'none' })
+    }
+    return
+  }
+  if (postStatus.value !== 'ready' || deleteKind.value || reportTarget.value || busy.value) {
+    return
+  }
+  replyOpen.value = true
+  syncTabBar(true)
 }
 
 function openContentActions(targetType: ReportTarget['targetType'], targetId: string) {
@@ -296,11 +323,23 @@ function openContentActions(targetType: ReportTarget['targetType'], targetId: st
   }
 }
 
-function openReport(targetType: ReportTarget['targetType'], targetId: string) {
-  if (postStatus.value === 'ready' && !reportTarget.value && !replyOpen.value && !deleteKind.value && !busy.value) {
-    reportTarget.value = { targetType, targetId }
-    syncTabBar(true)
+async function openReport(targetType: ReportTarget['targetType'], targetId: string) {
+  if (!(postStatus.value === 'ready' && !reportTarget.value && !replyOpen.value && !deleteKind.value && !busy.value)) {
+    return
   }
+  // 举报需要登录：点入口先校验，登录成功后回到原来的举报原因选择。
+  const access = await communitySources.gate.guardOperation('community.report')
+  if (access.status !== 'ready') {
+    if (access.status === 'failed') {
+      wx.showToast({ title: access.message, icon: 'none' })
+    }
+    return
+  }
+  if (postStatus.value !== 'ready' || reportTarget.value || replyOpen.value || deleteKind.value || busy.value) {
+    return
+  }
+  reportTarget.value = { targetType, targetId }
+  syncTabBar(true)
 }
 
 function editReply(event: { detail: { value: string } }) {
@@ -376,27 +415,53 @@ function openDelete(target: Deletion) {
   syncTabBar(true)
 }
 
-function offerDeletePost() {
+async function offerDeletePost() {
   const current = post.value
-  if (current?.mine && ownsContent(identity.currentCredential()?.sessionToken) && !reportTarget.value && !replyOpen.value && !deleteKind.value && !busy.value) {
-    const key = `post:${current.postId}:${current.revision}`
-    openDelete(pendingDeletions.get(key) ?? {
-      kind: 'post',
-      key,
-      command: communityCommand('community.deletePost', { postId: current.postId, expectedRevision: current.revision }),
-    })
+  if (!(current?.mine && ownsContent(identity.currentCredential()?.sessionToken) && !reportTarget.value && !replyOpen.value && !deleteKind.value && !busy.value)) {
+    return
   }
+  // 删除需要登录：会话在停留期间过期时先弹登录，成功后继续原来的删除确认。
+  const access = await communitySources.gate.guardOperation('community.delete')
+  if (access.status !== 'ready') {
+    if (access.status === 'failed') {
+      deleteFeedback.value = access.message
+      deleteKind.value = 'post'
+    }
+    return
+  }
+  if (postStatus.value !== 'ready' || !post.value?.mine || deleteKind.value) {
+    return
+  }
+  const postId = current.postId
+  const key = `post:${postId}:${current.revision}`
+  openDelete(pendingDeletions.get(key) ?? {
+    kind: 'post',
+    key,
+    command: communityCommand('community.deletePost', { postId, expectedRevision: current.revision }),
+  })
 }
 
-function offerDeleteReply(reply: ReplyItem) {
-  if (reply.mine && ownsContent(identity.currentCredential()?.sessionToken) && !reportTarget.value && !replyOpen.value && !deleteKind.value && !busy.value) {
-    const key = `reply:${reply.replyId}`
-    openDelete(pendingDeletions.get(key) ?? {
-      kind: 'reply',
-      key,
-      command: communityCommand('community.deleteReply', { replyId: reply.replyId }),
-    })
+async function offerDeleteReply(reply: ReplyItem) {
+  if (!(reply.mine && ownsContent(identity.currentCredential()?.sessionToken) && !reportTarget.value && !replyOpen.value && !deleteKind.value && !busy.value)) {
+    return
   }
+  const access = await communitySources.gate.guardOperation('community.delete')
+  if (access.status !== 'ready') {
+    if (access.status === 'failed') {
+      deleteFeedback.value = access.message
+      deleteKind.value = 'reply'
+    }
+    return
+  }
+  if (postStatus.value !== 'ready' || deleteKind.value) {
+    return
+  }
+  const key = `reply:${reply.replyId}`
+  openDelete(pendingDeletions.get(key) ?? {
+    kind: 'reply',
+    key,
+    command: communityCommand('community.deleteReply', { replyId: reply.replyId }),
+  })
 }
 
 function performContentAction() {
@@ -411,13 +476,13 @@ function performContentAction() {
     return
   }
   if (!shouldDelete) {
-    openReport(target.targetType, target.targetId)
+    void openReport(target.targetType, target.targetId)
   }
   else if (target.targetType === 'post') {
-    offerDeletePost()
+    void offerDeletePost()
   }
   else if (reply) {
-    offerDeleteReply(reply)
+    void offerDeleteReply(reply)
   }
 }
 
@@ -560,7 +625,7 @@ async function openTopic(topicId: string) {
 
           <text class="community-detail__reply-count">{{ post.replyCount ? `回复 · ${post.replyCount}` : '回复' }}</text>
           <CommunityStatus
-            v-if="replies.status === 'loading' || replies.status === 'refreshing'"
+            v-if="(replies.status === 'loading' || replies.status === 'refreshing') && replies.items.length === 0"
             title="正在加载回复…"
           />
           <text

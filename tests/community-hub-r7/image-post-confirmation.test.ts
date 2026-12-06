@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { createHubR7Community } from '../../src/features/community/hub-r7-client.ts'
 import { createHubCommunityWriter } from '../../src/features/community/hub-write.ts'
 import { communityCommand } from '../../src/features/community/write.ts'
+import { createIdentityGate } from '../../src/features/identity/gate.ts'
 
 // 带图片发帖的真实链路：真实 R7 客户端 + 真实写入器，只有会话端口是合成替身。
 // 这里断言的是「真的发出了 POST /community/posts」，以及重试沿用的仍是原动作键。
@@ -74,6 +75,7 @@ function writer(client: ReturnType<typeof fixture>['client']) {
   return createHubCommunityWriter({
     identity,
     client,
+    gate: createIdentityGate(identity),
     createActionKey: () => 'action-image-1',
   }, () => time)(() => {})
 }

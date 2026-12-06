@@ -6,6 +6,7 @@ import { getAdvertisingPlacement } from '../../features/advertising/index'
 import { withInlineAdAnchor } from '../../features/advertising/ui/inline-ad-list'
 import InlineAd from '../../features/advertising/ui/InlineAd.vue'
 import { useInlineAdPlacement } from '../../features/advertising/ui/use-inline-ad-placement'
+import { communitySources } from '../../features/community-author/sources'
 import HubTopicPostCard from '../../features/community-hashtags/HubTopicPostCard.vue'
 import { communityTopicFeed, openCommunityTopic, openTopicCompose, topicComposeUnavailable } from '../../features/community-hashtags/public-runtime'
 import { createTopicFeed, filterTopicPosts } from '../../features/community-hashtags/topic-feed'
@@ -90,6 +91,14 @@ function reachBottom() {
 async function compose() {
   const topic = feed.value.topic
   if (!topic || composing.value) {
+    return
+  }
+  // 发帖需要登录：入口先过统一拦截，登录成功后继续打开带预填话题的发帖页。
+  const access = await communitySources.gate.guardOperation('community.publishPost')
+  if (access.status !== 'ready') {
+    if (access.status === 'failed') {
+      wx.showToast({ title: access.message, icon: 'none' })
+    }
     return
   }
   composing.value = true

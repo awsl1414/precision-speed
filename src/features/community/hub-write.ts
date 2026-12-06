@@ -1,5 +1,6 @@
 import type { HubFailure } from '../../platform/hub/failure.ts'
-import type { IdentityAction } from '../identity/contracts.ts'
+import type { IdentityCredential } from '../identity/contracts.ts'
+import type { IdentityGate } from '../identity/gate.ts'
 import type { HubCommunityIdentity } from '../identity/hub-identity.ts'
 import type { HubCommunityClient } from './hub-r7-client.ts'
 import type { TopicChoice } from './hub-r7-contract.ts'
@@ -7,6 +8,8 @@ import type { ConfirmedAction } from './hub-r7-ledger.ts'
 import type { CommunityFailure } from './hub-r7-response.ts'
 import type { ScoreReport } from './score-report.ts'
 import type { CommunityConfirmationFactory, CommunityWriteOperation, ConfirmationState, Outcome, WriteCommand, WritePreparation } from './write.ts'
+import { authFailureMessage } from '../identity/copy.ts'
+import { declareAction } from '../identity/gate.ts'
 import { hubErrorCodes } from './hub-read.ts'
 import { describeWriteError } from './write.ts'
 
@@ -42,11 +45,12 @@ interface ReplyInput { readonly postId: string, readonly body: string }
 interface DeletePostInput { readonly postId: string, readonly expectedRevision: number, readonly unpublishedOnly?: true }
 interface DeleteReplyInput { readonly replyId: string }
 
-const actions: Record<CommunityWriteOperation, IdentityAction> = {
-  'community.submitPost': 'publish-post',
-  'community.createReply': 'reply',
-  'community.deletePost': 'delete-community-content',
-  'community.deleteReply': 'delete-community-content',
+/** 写操作对应的社区动作：登录要求由动作目录声明，写入器不另判一套。 */
+const gateActions: Record<CommunityWriteOperation, 'community.publishPost' | 'community.reply' | 'community.delete'> = {
+  'community.submitPost': 'community.publishPost',
+  'community.createReply': 'community.reply',
+  'community.deletePost': 'community.delete',
+  'community.deleteReply': 'community.delete',
 }
 
 const codes = hubErrorCodes
@@ -70,6 +74,8 @@ function attachments(input: SubmitInput) {
 
 export interface HubCommunityWriterRuntime {
   readonly identity: HubCommunityIdentity
+  /** 唯一登录拦截点；与页面入口用的是同一个实例。 */
+  readonly gate: IdentityGate
   readonly client: HubCommunityClient
   readonly createActionKey: () => string | undefined
 }
@@ -166,7 +172,7 @@ export function createHubCommunityWriter(
   runtime: HubCommunityWriterRuntime,
   now = Date.now,
 ): CommunityConfirmationFactory {
-  const { identity, client } = runtime
+  const { identity, client, gate } = runtime
   let active: object | undefined
   // R7 的动作键在 `prepare` 时就锁定，重复 `prepare` 同键会得到 CONFLICT。
   // 因此把句柄按对象缓存（原始 source 与它解析出的命令都登记）：同一次确认再次到来时
@@ -203,24 +209,12 @@ export function createHubCommunityWriter(
       const relevant = () => current === turn && !disposed
       onChange({ busy: true, prompt: null })
 
-      try {
-        const access = await identity.ensureSession(actions[op])
-        if (!relevant()) {
-          return { status: 'ignored' }
-        }
-        if (access.status === 'busy') {
-          return { status: 'failed', message: '另一项操作正在确认，请稍后重试。', error: { code: 'UNAVAILABLE', retryable: true } }
-        }
-        if (access.status === 'failed') {
-          return { status: 'failed', message: '暂时无法核验登录状态，请稍后重试。', error: access.error }
-        }
-        if (access.status !== 'ready') {
-          return { status: access.status }
-        }
-
-        const { sessionToken } = access.credential
+      // 真正发写请求的一段。登录校验不在这里：它由动作目录声明、由 gate 统一执行，
+      // 页面入口用的是同一个 gate，所以登录成功后能直接接着发出去，不需要用户再点一次。
+      async function commit(credential: IdentityCredential): Promise<Outcome<Op>> {
+        const { sessionToken } = credential
         if (identity.currentCredential()?.sessionToken !== sessionToken) {
-          return { status: 'failed', message: '登录已失效。请再次确认并重新登录。', error: { code: 'AUTH_REQUIRED', retryable: false } }
+          return { status: 'failed', message: authFailureMessage({ code: 'AUTH_REQUIRED', retryable: false }), error: { code: 'AUTH_REQUIRED', retryable: false } }
         }
 
         // 准备工作（上传配图换 `imageIds`）依赖会话凭据，所以排在 `ensureSession` 之后；
@@ -232,7 +226,8 @@ export function createHubCommunityWriter(
             command = resolved
           }
           else {
-            const next = await source.prepare(access)
+            // 准备的回调签名要 `EnsureSessionResult` 交出的 `ready` 形状，凭据在 gate 里已核验过。
+            const next = await source.prepare({ status: 'ready', credential })
             if (!relevant()) {
               return { status: 'ignored' }
             }
@@ -259,6 +254,8 @@ export function createHubCommunityWriter(
         }
 
         // 已有句柄时直接复用；新命令才取动作键并准备一次。
+        // 按原始 `source` 查是必需的：带图发帖第一次确认拿到的是准备对象，它解析出的命令
+        // 缓存在 `commands` 里，但句柄也要能从准备对象命中，否则同一次确认会重新走 `prepare`。
         let handle = handles.get(source) ?? handles.get(command)
         if (!handle) {
           const key = runtime.createActionKey()
@@ -299,6 +296,30 @@ export function createHubCommunityWriter(
         }
         const error = pageFailure(result.error)
         return { status: 'failed', message: describeWriteError(error, op), error }
+      }
+
+      try {
+        const execution = await gate.execute(declareAction(gateActions[op]), async (credential) => {
+          if (!credential) {
+            const error: HubFailure = { code: 'AUTH_REQUIRED', retryable: false }
+            return { status: 'failed' as const, message: authFailureMessage(error), error }
+          }
+          const outcome = await commit(credential)
+          return outcome
+        })
+        if (!relevant()) {
+          return { status: 'ignored' }
+        }
+        if (execution.status === 'ready') {
+          return execution.value
+        }
+        if (execution.status === 'failed') {
+          return { status: 'failed', message: execution.message, error: execution.error }
+        }
+        if (execution.status === 'busy') {
+          return { status: 'failed', message: execution.message, error: { code: 'UNAVAILABLE', retryable: true } }
+        }
+        return { status: 'cancelled' }
       }
       catch {
         return { status: 'failed', message: '暂时无法完成操作，请稍后重试。', error: { code: 'UNAVAILABLE', retryable: true } }

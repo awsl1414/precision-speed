@@ -2,7 +2,7 @@ import type { HubSessionSnapshot } from '../../platform/hub/community-port.ts'
 import type { HubCommunityAssembly } from '../../platform/wechat/hub-trusted.ts'
 import type { CommunityResult } from '../community/hub-r7-response.ts'
 import type { EnsureSessionResult, IdentityAction, IdentityCredential, IdentityFailure, IdentityPrompt, IdentitySnapshot, IdentityState } from './contracts.ts'
-import { identityDescriptions } from './index.ts'
+import { identityDescriptions } from './copy.ts'
 
 /**
  * 页面身份从 Hub 会话投影，而不是旧云身份。昵称和维护能力取 `community/me/context`：

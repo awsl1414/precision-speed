@@ -130,6 +130,14 @@ async function openTopic(topicId: string) {
 }
 
 async function compose() {
+  // 发帖是需要登录的动作：入口先过统一拦截，登录成功后继续打开原页面。
+  const access = await communitySources.gate.guardOperation('community.publishPost')
+  if (access.status !== 'ready') {
+    if (access.status === 'failed') {
+      wx.showToast({ title: access.message, icon: 'none' })
+    }
+    return
+  }
   try {
     await runOperation(() => openPage({ path: 'community/pages/compose' }))
   }

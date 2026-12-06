@@ -2,6 +2,7 @@ import type { CursorPage } from '../../platform/hub/dto.ts'
 import type { CommunityClient } from '../community/contracts.ts'
 import type { CommunityConfirmationFactory } from '../community/write.ts'
 import type { IdentitySurface } from '../identity/contracts.ts'
+import type { IdentityGate } from '../identity/gate.ts'
 import type { AuthorDraftPost, AuthorPostDetail, AuthorPostSummary } from './contracts.ts'
 import { hubCommunityRuntime } from '../../platform/wechat/hub-runtime.ts'
 import { createHubCommunityReads } from '../community/hub-read.ts'
@@ -9,6 +10,7 @@ import { createHubCommunityWriter } from '../community/hub-write.ts'
 import { CommunityReadError } from '../community/index.ts'
 import { scoreAttachmentUnpublishedNotice } from '../community/score-attachment.ts'
 import { closedIdentity } from '../identity/closed.ts'
+import { createIdentityGate } from '../identity/gate.ts'
 import { createHubCommunityAuthor } from './hub-read.ts'
 
 export interface CommunityAuthorSource {
@@ -27,6 +29,11 @@ export interface CommunityAuthorSource {
  */
 export interface CommunitySources {
   readonly identity: IdentitySurface
+  /**
+   * 社区动作的统一登录拦截点：发帖、回复、删除、举报在入口用它校验，
+   * 写入器在执行前用同一实例复核。页面不自己判断登录。
+   */
+  readonly gate: IdentityGate
   readonly reads: CommunityClient
   readonly author: CommunityAuthorSource
   readonly confirmations: CommunityConfirmationFactory
@@ -71,6 +78,7 @@ export function createCommunitySources(runtime: typeof hubCommunityRuntime): Com
   if (!runtime) {
     return {
       identity: closedIdentity,
+      gate: createIdentityGate(closedIdentity),
       reads: closedReads,
       author: closedAuthor,
       confirmations: closedConfirmations,
@@ -79,11 +87,13 @@ export function createCommunitySources(runtime: typeof hubCommunityRuntime): Com
     }
   }
   const { community, identity, createActionKey, confirmGuestRead } = runtime
+  const gate = createIdentityGate(identity)
   return {
     identity,
+    gate,
     reads: createHubCommunityReads(community),
     author: createHubCommunityAuthor(community),
-    confirmations: createHubCommunityWriter({ client: community, identity, createActionKey }),
+    confirmations: createHubCommunityWriter({ client: community, identity, gate, createActionKey }),
     confirmGuestRead,
     // Hub 尚未交付随帖测速记录，带附件的提交必被 422 not_implemented 拒绝（T36 §4）；配图不在其中。
     scoreAttachmentNotice: scoreAttachmentUnpublishedNotice,

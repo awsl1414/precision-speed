@@ -3,6 +3,7 @@ import type { EnsureSessionResult, IdentityPrompt } from '../identity/contracts.
 import type { CommunityCategory, ReplyItem } from './contracts.ts'
 import type { TopicChoice } from './hub-r7-contract.ts'
 import type { ScoreReport } from './score-report.ts'
+import { authFailureMessage } from '../identity/copy.ts'
 
 // 页面组装的写入意图与回执。字段名与 Hub 契约第 5.1 节一致；线上 DTO 与守卫在
 // `hub-r7-actions.ts`，页面与确认层只用这里声明的命令形状。
@@ -138,7 +139,7 @@ export function describeWriteError(error: WriteFailure, op: Operation): string {
     case 'NOT_IMPLEMENTED': return notImplemented(unsupported || '随帖测速记录')
     case 'CONTENT_REJECTED': return `${fields || '内容'}未通过审核，请修改后重新确认。`
     case 'REVIEW_UNAVAILABLE': return `${fields || '内容'}暂时无法审核，已保留草稿。请稍后重试。`
-    case 'AUTH_REQUIRED': return '登录已失效。请再次确认并重新登录。'
+    case 'AUTH_REQUIRED': return authFailureMessage({ code: 'AUTH_REQUIRED', retryable: false })
     case 'FORBIDDEN': return '当前账号无权执行此操作。'
     case 'NOT_FOUND': return '内容已不可用，或当前账号无权操作。'
     case 'CONFLICT': return '内容状态已变化。请查看最新状态后重新确认。'

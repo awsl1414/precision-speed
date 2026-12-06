@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { createAuthorDraft, createAuthorDraftSubmission } from '../../src/features/community-author/draft.ts'
 import { createHubCommunityWriter } from '../../src/features/community/hub-write.ts'
 import { communityCommand } from '../../src/features/community/write.ts'
+import { createIdentityGate } from '../../src/features/identity/gate.ts'
 
 // 回归：带图片发帖曾走到 `WritePreparation`（页面先上传图片才能拿到 `imageIds`），
 // 而写入器的确认分支直接把它拒掉，Hub 一条 `POST /community/posts` 都没收到。
@@ -67,6 +68,7 @@ function writer(client: HubCommunityClient) {
   const confirmation = createHubCommunityWriter({
     identity,
     client,
+    gate: createIdentityGate(identity),
     createActionKey: () => `action-${++keys}`,
   })(() => {})
   return { confirmation, keys: () => keys }
@@ -194,7 +196,7 @@ function submission(client: HubCommunityClient, retain: (value: AuthorDraft) => 
   return createAuthorDraftSubmission({
     identity,
     author: { draftStatus: async () => ({ post: null }), myPost: async () => published } as never,
-    confirmation: createHubCommunityWriter({ identity, client, createActionKey: () => 'action-1' })(() => {}),
+    confirmation: createHubCommunityWriter({ identity, client, gate: createIdentityGate(identity), createActionKey: () => 'action-1' })(() => {}),
     retain,
   })
 }
