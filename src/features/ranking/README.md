@@ -5,8 +5,11 @@
 ## 开放真实接线前
 
 - 榜单的 `trusted.board` 必须满足[匿名榜单读端口](./anonymous-board-candidate.md)（经准入的同 Hub/app、独立验证回复出处、无跳转/凭据/缓存/自动重发，可取消、有界）。发布装配无替代路径，不能以 `wx.request` 默认行为或 Web mock 代签微信能力。
-- 比较另外注入 `trusted.comparison.transport` 和同步 `readEvidence(record, scope)`。后者只从**同部署／应用、当前可信本机轮次、独立比较用途的登记和原保存事实**取得 canonical `Summary` 和归因：明确未私存为 `not-saved`；已确认私存必须交该摘要精确用途键及有效保留截止；待确认、失去原凭据不能查证、或缺证据均不放行。由保存消费者按原身份与动作查原回执，不让排行查身份/回执。禁止根据旧登记、设备换算后的读数、候选 ID、公开 ID 或没有回执推断资格及归因。当前未连接真实轮次/登记/回执，不能签为比较已交付。
+- 比较另外注入 `trusted.comparison.transport` 和同步 `readEvidence(record, scope)`。后者只从**同部署／应用、当前可信本机轮次、独立比较用途的登记和原保存事实**取得 canonical `Summary` 和归因：明确未私存为 `not-saved`；已确认私存必须交该摘要精确用途键及有效保留截止；待确认、失去原凭据不能查证、或缺证据均不放行。由保存消费者按原身份与动作查原回执，不让排行查身份/回执。禁止根据旧登记、设备换算后的读数、候选 ID、公开 ID 或没有回执推断资格及归因。
+
 - 仅在用户主动打开说明并点「发送并比较」后发独立只读 `POST /leaderboard/comparisons`。匿名、无写入，摘要与用途键仅在 JSON body，不进入 URL、视图或持久化；只展示经校验的聚合，两百分位在 20 条以下必须为 `null`。刷新榜单不触发比较。切换轮次、期限到达或离页丢弃旧确认和在途回调；同轮失败保留并标记上次查询结果。
+
+当前实现：`platform/wechat/hub-trusted.ts` 的 `readEvidence` 只读本机记录上的持久溯源（`features/ranking/provenance-evidence.ts`），比对作用域标识、保留截止与完成时刻后返回 `{ summary, attribution: { status: 'saved', comparisonKey, retainedUntilMs } }`。它是同步读取，不发请求；无溯源、过期或换号都只收敛为不可比较，不会被「服务暂不可用」顶替。回执由测速上报在 `confirmed` 时写入本机记录（见 `features/history/README.md`）。
 
 ## 生产引用：现状与迁移边界
 

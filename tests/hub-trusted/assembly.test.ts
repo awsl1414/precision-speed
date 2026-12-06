@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createCommunitySources } from '../../src/features/community-author/sources.ts'
 import { hubHistoryResults } from '../../src/features/history/hub-results-runtime.ts'
+import { provenanceScopeKey } from '../../src/features/history/index.ts'
 import { createHubCommunityIdentity } from '../../src/features/identity/hub-identity.ts'
 import { createHubTrustedAssembly } from '../../src/platform/wechat/hub-trusted.ts'
 
@@ -362,4 +363,66 @@ test('成员公开读收到 401 只闭锁会话，不自动降级为游客', asy
   await assert.rejects(sources.reads.list(), error => error instanceof Error && error.message === 'UNAVAILABLE')
   assert.equal(fake.calls.length, issued + 1)
   assert.equal(community.current().kind, 'unavailable')
+})
+
+function provenanceRecord(overrides: { readonly completedAt?: number, readonly scope?: string, readonly retainedUntilMs?: number } = {}) {
+  const completedAt = overrides.completedAt ?? Date.parse(EXPIRES) - 60_000
+  return {
+    id: 'local-v1-1795000000000-fixture-1',
+    source: 'v1-local' as const,
+    nodeId: 'site-a',
+    nodeLabel: '上海测速节点',
+    completedAt,
+    networkType: 'wifi' as const,
+    latencyMs: 19,
+    downloadMbps: 0.512,
+    uploadMbps: 1.024,
+    remote: {
+      resultId: '11111111-1111-4111-8111-111111111111',
+      resultRevision: 'fixture-result-1',
+      comparisonKey: 'fixture-comparison-key',
+      retainedUntilMs: overrides.retainedUntilMs ?? Date.parse(EXPIRES) + 86_400_000,
+      summary: {
+        nodeId: 'site-a',
+        methodId: 'speedtest-cn-v3',
+        completedAtMs: completedAt,
+        downloadBps: 512_000,
+        uploadBps: 1_024_000,
+        latencyMs: 19,
+      },
+      scope: overrides.scope ?? provenanceScopeKey({
+        deployment: ENVIRONMENT,
+        apiTarget: ORIGIN,
+        appId: APP_ID,
+        subjectKind: 'member',
+        subjectId: USER,
+      }),
+    },
+  }
+}
+
+test('比较资格由本机记录的保存回执给出，换号、过期与无回执都不提供', async () => {
+  const { fake, login, assembly } = assemblyWith()
+  assert.ok(assembly)
+  const readEvidence = assembly.ranking.comparison.readEvidence
+  const scope = { origin: ORIGIN, app: APP }
+
+  // 未登录：没有可核对的当前主体，任何回执都不提供资格。
+  assert.equal(readEvidence(provenanceRecord() as never, scope), undefined)
+
+  const signed = await signIn(fake, login, assembly)
+  assert.equal(signed.ok && signed.value.kind, 'signed-in')
+
+  assert.deepEqual(readEvidence(provenanceRecord() as never, scope), {
+    summary: provenanceRecord().remote.summary,
+    attribution: { status: 'saved', comparisonKey: 'fixture-comparison-key', retainedUntilMs: Date.parse(EXPIRES) + 86_400_000 },
+  })
+  // 页面拿的是环境里的原始 origin：带尾斜杠或大小写不同也必须认作同一来源。
+  assert.ok(readEvidence(provenanceRecord() as never, { origin: `${ORIGIN.toUpperCase()}/`, app: APP }))
+  // 未保存到远端、保留期已过、作用域不是当前主体、换到别的应用：一律不提供。
+  assert.equal(readEvidence({ ...provenanceRecord(), remote: undefined } as never, scope), undefined)
+  assert.equal(readEvidence(provenanceRecord({ retainedUntilMs: Date.parse(EXPIRES) - 60_000 }) as never, scope), undefined)
+  assert.equal(readEvidence(provenanceRecord({ scope: 'other-subject' }) as never, scope), undefined)
+  assert.equal(readEvidence(provenanceRecord() as never, { origin: ORIGIN, app: 'ps-b' }), undefined)
+  assert.equal(readEvidence(provenanceRecord() as never, { origin: 'https://other.example.invalid', app: APP }), undefined)
 })

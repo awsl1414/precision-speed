@@ -52,7 +52,7 @@ function readBuild(directory: string) {
 type Connection = 'wifi' | '4g' | 'none'
 type Data = Record<string, any>
 
-async function renderHome(t: TestContext, directory: string, connection: Connection, visible = true, stored: Data = {}) {
+async function renderHome(t: TestContext, directory: string, connection: Connection, visible = true, stored: Data = {}, cardProps: Data = {}) {
   const { pageWxml, cardWxml, pageCard, statePath, branches } = readBuild(directory)
   const host = harness()
   const connections: ((connection: Connection) => void)[] = []
@@ -193,7 +193,7 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
     callback?.()
   }
   const cardDefinition = register(cardPath)
-  const card = mount(cardDefinition, { state: getCardState(), unit: 'Mbps', connectionType: connection }, (name, detail) => {
+  const card = mount(cardDefinition, { state: getCardState(), unit: 'Mbps', connectionType: connection, ...cardProps }, (name, detail) => {
     const handler = pageCard.match(new RegExp(`data-wi-${name}="([^"]+)"`))?.[1]
     assert.ok(handler)
     page.__weapp_vite_inline({ type: name, detail, currentTarget: { dataset: { wd: 1, wi: handler } } })
@@ -245,6 +245,19 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
     tap(button: 'start' | 'retest' | 'cancel' | 'cancel-wait' | 'unit') {
       const className = button === 'retest' ? 'result-button--primary' : button
       const handler = cardWxml.match(new RegExp(`<button class="[^"]*speed-card__${className}(?= |")[^"]*"[^>]+data-wi-tap="([^"]+)"`))?.[1]
+      assert.ok(handler)
+      card.__weapp_vite_inline({ type: 'tap', currentTarget: { dataset: { wiTap: handler } } })
+    },
+    // 结果页公开入口：按钮的 wx:if 与卡片反馈是本轮真实事实，按编译出的条件直接求值，
+    // 避免在测试里重抄一遍条件。没有回执时必须整块不渲染。
+    publicPreviewRendered() {
+      const condition = cardWxml.match(/<block wx:if="\{\{([^}]*)\}\}"><button class="[^"]*speed-card__result-button(?=[" ])/)?.[1]
+      assert.ok(condition, '公开成绩按钮必须由条件控制，不能常驻渲染')
+      // 在独立 vm 上下文里只求这一条条件，避免测试重抄条件或引入 eval。
+      return runInContext(`Boolean(${condition})`, createContext({ feedback: card.data.feedback })) as boolean
+    },
+    tapPublicPreview() {
+      const handler = cardWxml.match(/<block wx:if="\{\{[^}]*\}\}"><button class="[^"]*speed-card__result-button(?=[" ])[^"]*"[^>]+data-wi-tap="([^"]+)"/)?.[1]
       assert.ok(handler)
       card.__weapp_vite_inline({ type: 'tap', currentTarget: { dataset: { wiTap: handler } } })
     },
@@ -444,4 +457,34 @@ test('已配置也保持真实入口闭锁；不禁用待测、单位或详情�
   assert.ok(home.storageReads.includes('precision-speed:speed-unit:v1'))
   assert.ok(!home.storageReads.includes('precision-speed:speed-history:v1'))
   assert.deepEqual(home.storageWrites, [])
+})
+
+test('保存回执绑定后结果页出现公开入口，点击跳转历史详情并带上私存 resultId', async (t) => {
+  const directory = await buildHome(t)
+  const resultId = '11111111-1111-4111-8111-111111111111'
+  const state = {
+    status: 'succeeded',
+    roundId: 'round-1',
+    probeMs: 12,
+    controlKind: 'socket',
+    budgetLimited: {},
+    result: { latencyMs: 23, downloadMbps: 433.93, uploadMbps: 42.05, completedAt: 1_796_083_199_000, networkType: 'wifi', nodeLabel: '上海测速节点' },
+  }
+
+  const bound = await renderHome(t, directory, 'wifi', true, {}, {
+    state,
+    resultFeedback: { roundId: 'round-1', history: 'saved', canOpenPublicPreview: true, resultId },
+  })
+  assert.equal(bound.publicPreviewRendered(), true)
+  bound.tapPublicPreview()
+  await setImmediate()
+  assert.deepEqual(bound.navigation, [`/history/pages/detail?resultId=${resultId}`])
+
+  // 未取得回执的轮次：结果页不给公开入口，也不会跳转。
+  const unbound = await renderHome(t, directory, 'wifi', true, {}, {
+    state,
+    resultFeedback: { roundId: 'round-1', history: 'saved' },
+  })
+  assert.equal(unbound.publicPreviewRendered(), false)
+  assert.deepEqual(unbound.navigation, [])
 })

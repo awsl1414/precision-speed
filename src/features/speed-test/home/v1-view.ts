@@ -1,3 +1,4 @@
+import type { ResultProvenance } from '../../history/index.ts'
 import type { SpeedTestResultFeedback } from '../ui/result-feedback.ts'
 import type { createV1RoundSession, V1State } from './v1-round.ts'
 
@@ -15,22 +16,32 @@ interface HomeSnapshot {
 
 type Session = ReturnType<typeof createV1RoundSession>
 
+/** 按本机记录 id 读出仍有效的保存回执绑定；没有绑定、已过保留期或作用域不是当前主体时返回 undefined。 */
+export type ReadLocalProvenance = (id: string) => Pick<ResultProvenance, 'resultId'> | undefined
+
 // 结果区反馈只描述当前显示的那一轮，避免新测速开始时把旧提示带到新结果上。
-function resultFeedback(state: V1State): { resultFeedback?: SpeedTestResultFeedback } {
+// 公开入口只由持久持有保存回执这件事驱动：没有绑定的轮次（保存失败、部署关停、仍在途）不给入口。
+function resultFeedback(state: V1State, readProvenance?: ReadLocalProvenance): { resultFeedback?: SpeedTestResultFeedback } {
   if (state.status !== 'succeeded' || !state.localHistory) {
     return {}
   }
+  const retained = state.localHistory.kind === 'retained' ? readProvenance?.(state.localHistory.id) : undefined
   return {
     resultFeedback: {
       roundId: state.roundId,
       history: state.localHistory.kind === 'retained' ? 'saved' : 'failed',
+      ...(retained ? { canOpenPublicPreview: true, resultId: retained.resultId } : {}),
     },
   }
 }
 
-export function createV1HomeView(session: Pick<Session, 'getState' | 'subscribe' | 'startRound' | 'cancel' | 'onPageShow' | 'onPageUnload' | 'onAppHide'>) {
+export function createV1HomeView(
+  session: Pick<Session, 'getState' | 'subscribe' | 'startRound' | 'cancel' | 'onPageShow' | 'onPageUnload' | 'onAppHide'>,
+  options: { readonly readProvenance?: ReadLocalProvenance } = {},
+) {
+  const { readProvenance } = options
   const listeners = new Set<(current: HomeSnapshot) => void>()
-  let snapshot: HomeSnapshot = { state: session.getState(), ...resultFeedback(session.getState()) }
+  let snapshot: HomeSnapshot = { state: session.getState(), ...resultFeedback(session.getState(), readProvenance) }
   // 只对返回 disabled 的那一轮标状态；新一轮起测后自然失效，不把旧轮提示带过去。
   let disabledRound: string | undefined
   function report(state: V1State): { reporting?: 'disabled' } {
@@ -48,9 +59,9 @@ export function createV1HomeView(session: Pick<Session, 'getState' | 'subscribe'
   function compose(state: V1State): HomeSnapshot {
     if (state.status === 'running' && (state.checkingConnection || state.waitingForCandidates)) {
       const display = snapshot.display ?? { state: snapshot.state }
-      return { state, display, ...report(state), ...resultFeedback(display.state) }
+      return { state, display, ...report(state), ...resultFeedback(display.state, readProvenance) }
     }
-    return { state, ...report(state), ...resultFeedback(state) }
+    return { state, ...report(state), ...resultFeedback(state, readProvenance) }
   }
   session.subscribe((state) => {
     publish(compose(state))
@@ -69,6 +80,10 @@ export function createV1HomeView(session: Pick<Session, 'getState' | 'subscribe'
         disabledRound = state.roundId
         publish({ ...snapshot, reporting: 'disabled' })
       }
+    },
+    /** 保存回执刚绑定到本机记录时重算一次反馈：结果页据此出现公开入口。 */
+    refreshResultFeedback() {
+      publish(compose(session.getState()))
     },
     getSnapshot: () => snapshot,
     subscribe(listener: (current: HomeSnapshot) => void) {

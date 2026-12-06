@@ -7,7 +7,7 @@ import type {
 } from '../../features/history/hub-results-client.ts'
 import type { HubHistoryResultsBinding } from '../../features/history/hub-results-runtime.ts'
 import type { BoardRequest, BoardResponse, PublicBoardTransport } from '../../features/ranking/anonymous-board.ts'
-import type { ComparisonEvidence, ComparisonRequest, ComparisonTransport, ReadComparisonEvidence } from '../../features/ranking/anonymous-comparison.ts'
+import type { ComparisonRequest, ComparisonTransport, ReadComparisonEvidence } from '../../features/ranking/anonymous-comparison.ts'
 import type { HubCommunityBinding, HubCommunityPort, HubSessionSnapshot } from '../hub/community-port.ts'
 import type { HubResultsPort, HubResultsRequest, HubScopedResultsBinding } from '../hub/results-port.ts'
 import type { HubHttpRequest, HubHttpResponse, HubSessionHost, HubTask } from '../hub/transport.ts'
@@ -18,7 +18,9 @@ import { communityPathPrefix } from '../../features/community-media/hub-media-co
 import { communityMediaAccess, communityMediaRequiresAction, createHubMediaSend } from '../../features/community-media/hub-media.ts'
 import { createHubR7Community } from '../../features/community/hub-r7-client.ts'
 import { bindHubHistoryResults } from '../../features/history/hub-results-runtime.ts'
+import { provenanceScopeKey } from '../../features/history/index.ts'
 import { createHubModerationClient } from '../../features/moderation/hub-client.ts'
+import { readProvenanceEvidence } from '../../features/ranking/provenance-evidence.ts'
 import { createHubSessionClient } from '../hub/index.ts'
 import { readAppSegment, readHttpsOrigin } from '../hub/origin.ts'
 import { decodeUtf8, encodeUtf8, exchangeWechat, parseJsonStrict, toArrayBuffer } from './hub-exchange.ts'
@@ -783,9 +785,27 @@ export function createHubTrustedAssembly(
       board: createBoardTransport(request),
       comparison: {
         transport: createComparisonTransport(request),
-        // 比较资格需要同部署的原轮次登记与私存事实；当前装配没有这两个来源，
-        // 因此只提供传输，不伪造可比较性。
-        readEvidence: (): ComparisonEvidence | undefined => undefined,
+        // 比较资格只读本机记录上的保存回执绑定：作用域、保留截止与完成时刻都要对得上，
+        // 否则不提供资格。这里同步读取，不发请求，也不从展示读数反推原始 bps。
+        readEvidence: (record, scope) => {
+          // 页面给的是环境里的原始 origin，装配层持有规范化后的值；按同一规则归一后再比，
+          // 否则尾斜杠或大小写差异会让合法绑定恒判不可比较（正是这次要修的症状）。
+          if (readHttpsOrigin(scope.origin) !== origin || scope.app !== app) {
+            return
+          }
+          const current = resultsSession?.current()
+          const at = now()
+          if (!current || !Number.isFinite(at)) {
+            return
+          }
+          return readProvenanceEvidence(record, provenanceScopeKey({
+            deployment: environment,
+            apiTarget: origin,
+            appId,
+            subjectKind: 'member',
+            subjectId: current.subjectId,
+          }), at)
+        },
       },
     },
     bindResults,
