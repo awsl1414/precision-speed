@@ -16,11 +16,22 @@ const validSession: IdentityState = { status: 'valid', identity: { nickname: nul
 function harness(options: { signedIn?: boolean, answer?: () => Promise<EnsureSessionResult> } = {}) {
   let access: IdentityCredential | null = options.signedIn ? credential : null
   let session: IdentityState = options.signedIn ? validSession : { status: 'guest' }
+  let prompt: IdentitySnapshot['prompt'] = null
   const listeners = new Set<(snapshot: IdentitySnapshot) => void>()
-  const calls = { ensureSession: [] as IdentityAction[], prepare: 0, confirm: 0, prompts: [] as (IdentitySnapshot['prompt'])[] }
+  const calls = { ensureSession: [] as IdentityAction[], prepare: 0, confirm: 0, busy: [] as boolean[] }
+  const snapshot = (): IdentitySnapshot => ({ session, prompt })
+  function publish() {
+    const current = snapshot()
+    for (const listener of [...listeners]) {
+      listener(current)
+    }
+  }
   const surface: IdentitySurface = {
     ensureSession(action) {
       calls.ensureSession.push(action)
+      // 与 Hub 身份一致：提示写进身份面并广播，页面从那里上屏，写入器收不到。
+      prompt = { status: 'prompt', action, description: '使用微信登录' }
+      publish()
       return options.answer ? options.answer() : Promise.resolve({ status: 'cancelled' })
     },
     currentSession: () => session,
@@ -28,18 +39,13 @@ function harness(options: { signedIn?: boolean, answer?: () => Promise<EnsureSes
     currentAccount: () => 'member-1',
     refreshSession: () => Promise.resolve(session),
     invalidateSession() {},
-    getSnapshot: () => ({ session, prompt: null }),
+    getSnapshot: snapshot,
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
     login: () => Promise.resolve(),
     cancelLogin: () => {},
-  }
-  function publish() {
-    for (const listener of [...listeners]) {
-      listener({ session, prompt: null })
-    }
   }
   const client = {
     prepareReply() {
@@ -74,11 +80,13 @@ function harness(options: { signedIn?: boolean, answer?: () => Promise<EnsureSes
   })
   return {
     calls,
-    confirmation: writer(state => calls.prompts.push(state.prompt)),
+    surface,
+    confirmation: writer(state => calls.busy.push(state.busy)),
     /** 模拟用户在登录弹层里完成登录：会话与凭据到位后才允许原动作继续。 */
     signedIn() {
       access = credential
       session = validSession
+      prompt = null
       publish()
     },
   }
@@ -105,6 +113,12 @@ test('未登录写操作先弹登录，登录完成后自动继续，只发一�
   assert.deepEqual(h.calls.ensureSession, ['publish-post'], '发帖按动作键弹登录')
   assert.equal(h.calls.prepare, 0, '登录完成前不得准备写请求')
   assert.equal(h.calls.confirm, 0, '登录完成前不得发送写请求')
+  assert.deepEqual(
+    h.surface.getSnapshot().prompt,
+    { status: 'prompt', action: 'publish-post', description: '使用微信登录' },
+    '提示由身份面给出，页面订阅它即可上屏',
+  )
+  assert.deepEqual(h.calls.busy, [], '登录提示不得把操作面标成提交中')
 
   h.signedIn()
   resolve({ status: 'confirm-again' })
@@ -112,6 +126,7 @@ test('未登录写操作先弹登录，登录完成后自动继续，只发一�
   assert.equal(outcome.status, 'saved', '登录成功后自动继续原动作')
   assert.equal(h.calls.prepare, 1)
   assert.equal(h.calls.confirm, 1, '只发一次，不需要用户再点一次')
+  assert.deepEqual(h.calls.busy, [true, false], '只有真正提交才占用操作面')
 })
 
 test('未登录点删除：弹登录并用删除动作键，未登录时不发写请求', async () => {
@@ -128,6 +143,7 @@ test('取消登录不执行原动作', async () => {
   const outcome = await h.confirmation.confirm(replyInput)
   assert.equal(outcome.status, 'cancelled')
   assert.equal(h.calls.confirm, 0)
+  assert.deepEqual(h.calls.busy, [], '取消后不得残留提交占用')
 })
 
 test('网络失败无法核验登录时按不可用失败，不发写请求', async () => {
