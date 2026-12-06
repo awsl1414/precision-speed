@@ -1,6 +1,7 @@
 import type { SpeedHistoryRecord } from '../history/index.ts'
 import type { BoardFailure, BoardResponse } from './anonymous-board-wire.ts'
 import type { PublicBoardClock } from './anonymous-board.ts'
+import { HUB_REQUEST_TIMEOUT_MS } from '../../platform/wechat/hub-timeout.ts'
 import { BOARD_MAX_BYTES, BOARD_WINDOW_MS, compatible, epoch, exact, metric, readAnonymousResponse } from './anonymous-board-wire.ts'
 
 export interface ComparisonSummary {
@@ -75,10 +76,6 @@ interface Target {
   readonly expiresAtMs: number
 }
 
-// Hub 的 REQUEST_TIMEOUT_MS 是 30000ms；客户端预算必须比它大，才能拿到服务端
-// 的 408/503 而不是在同一瞬间被本地超时截断。取 31000ms 必须严格大于 Hub 天花板
-// 并留 1s 余量；Hub 侧改这个值时这里要同步改。
-const TIMEOUT_MS = 31000
 const RESULT_KEYS = new Set(['asOfMs', 'sampleCount', 'downloadPercentile', 'uploadPercentile'])
 const ID = /^[\w.-]{1,128}$/
 
@@ -244,7 +241,7 @@ export function createAnonymousComparison({ endpoint, transport, clock, skew, re
       return Promise.resolve()
     }
     const startedAt = now
-    const deadline = Math.min(startedAt + TIMEOUT_MS, target.expiresAtMs)
+    const deadline = Math.min(startedAt + HUB_REQUEST_TIMEOUT_MS, target.expiresAtMs)
     const request: ComparisonRequest = Object.freeze({
       url: `${endpoint}/comparisons`,
       method: 'POST',
