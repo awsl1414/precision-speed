@@ -220,6 +220,15 @@ export function createHubCommunityIdentity(assembly: HubCommunityAssembly): HubC
     }
     if (pending) {
       settlePending({ status: 'cancelled' })
+      return
+    }
+    // 失败分支已经结算了在途确认（`pending` 为空），`prompt` 却停在 `failed`。
+    // 用户点「返回」走的就是这里：不清掉这一条，弹层关不掉；而 `ensureSession` 会
+    // 因 `prompt` 已存在而返回 `busy`，同一写动作再也触发不了。只在没有在途确认时清，
+    // 不会抢走正在进行的那次登录。
+    if (prompt) {
+      prompt = null
+      publish()
     }
   }
 
