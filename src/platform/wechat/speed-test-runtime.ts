@@ -64,8 +64,8 @@ export const { home: speedTestHome } = composeV1SpeedTest({
 // 公网出口自查需要「配置有效 + 受信装配已给出匿名 GET」两个条件同时成立。
 // 只给 origin/app 而不注入 `trusted` 会让来源永远返回 undefined，详情页一直停在「暂不可用」；
 // 反过来，缺受信装配时也不能临时改用通用 `wx.request` 自建出口。
+// 测速状态不再订阅：两个 IP 在测速全程照常显示，测速开始与结束都不改这个字段。
 const publicEgress = createPublicEgressSource({ ...hub, clock, ...(hubTrustedPublicEgress ? { trusted: hubTrustedPublicEgress } : {}) })
 if (publicEgress) {
   networkInformation.configurePublicIpReader(publicEgress)
-  speedTestHome.subscribe(({ state }) => networkInformation.setSpeedTestActive(state.status === 'running'))
 }

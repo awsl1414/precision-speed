@@ -211,6 +211,11 @@ async function openPublicPreview(resultId: string) {
               </view>
               <view class="speed-home__network-divider" aria-hidden="true" />
             </view>
+            <!-- 局域网地址长度不定（IPv6 明显长于公网 IPv4），不并入上面两列：独占一行才能完整显示。 -->
+            <view v-if="!hasResult" class="speed-home__network-address">
+              <text class="speed-home__field-label">局域网 IP</text>
+              <text class="speed-home__field-value">{{ summary.localIp }}</text>
+            </view>
           </view>
 
           <button
@@ -417,9 +422,15 @@ async function openPublicPreview(resultId: string) {
 .speed-home__network-fields {
   position: relative;
   display: flex;
-  padding: 5px calc(var(--speed-home-summary-text-inset) - 14px - 11px) 6px;
+  padding: 5px calc(var(--speed-home-summary-text-inset) - 14px - 11px) 4px;
   margin: 0 14px;
   border-top: 1px solid var(--ps-color-line);
+}
+
+/* 与上面两列的标签对齐：行内左缩进等于列内缩进加字段内边距。 */
+.speed-home__network-address {
+  padding: 0 calc(var(--speed-home-summary-text-inset) - 14px) 8px;
+  margin: 0 14px;
 }
 
 .speed-home__network-field {
