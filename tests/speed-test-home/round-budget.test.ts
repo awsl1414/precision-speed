@@ -5,13 +5,14 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import {
   CANDIDATE_REQUEST_LIMIT_MS,
+  CONFIGURED_WARMUP_MS,
   LATENCY_SAMPLE_COUNT,
   PRE_MEASUREMENT_BUDGET_MS,
   PRE_MEASUREMENT_LIMIT_MS,
   ROUND_MARGIN_MS,
   roundBudgetMs,
   SELECTION_WINDOW_MS,
-  STABILIZE_MAX_MS,
+  warmupCapBytes,
 } from '../../src/features/speed-test/candidate-round-contract.ts'
 import { createV1RoundSession } from '../../src/features/speed-test/home/v1-round.ts'
 import { CONNECTION_LIMIT_MS, PING_LIMIT_MS } from '../../src/features/speed-test/measurement.ts'
@@ -26,6 +27,7 @@ import { downloadSource } from '../speed-test-measurement/fixture.ts'
  * 1. 推导关系本身（前序阶段上限之和 + 双向名义窗口 + 余量）；
  * 2. 前序阶段把自身预算全部用满时，上传仍拿到完整的 10 秒窗口，而且整轮不会提前终止。
  * 3. 前序阶段超出整轮预算时在发任何吞吐请求之前明确判超时，不产出被截短窗口的「有效」读数。
+ * 4. 稳定期是时间窗：字节额度只是安全帽，正常链路上预热由生效的预热时长结束。
  */
 
 const DOWNLOAD_MAX_MS = 10_000
@@ -127,8 +129,8 @@ function rig() {
       return task as RoundOperation<never>
     },
     open() {
-      // 稳定期预热与正式窗口走同一个 `open` 入口，靠额度区分：预热只拿 STABILIZE_MAX_BYTES，
-      // 正式窗口拿完整方向预算。预热按方向单列，方便用例直接找正式窗口。
+      // 稳定期预热与正式窗口走同一个 `open` 入口，靠 `onProgress` 区分：候选层只给正式窗口
+      // 挂实时上报入口。不能靠字节额度分——安全帽随预热时长放大后，它可能比方向预算还大。
       const phase = (direction: 'download' | 'upload') => (limits: { readonly deadlineMs: number, readonly maxBytes: number }) => {
         // 预热窗口不携带 `onProgress`：候选层只给正式窗口挂实时上报入口，据此区分两者。
         const warmup = !('onProgress' in limits)
@@ -244,13 +246,20 @@ test('整轮预算 = 前序阶段上限之和 + 双向稳定期 + 双向名义�
   // 稳定期独立计入，它不从任一方向的测量窗口里扣。
   assert.equal(
     roundBudgetMs({ downloadMaxMs: DOWNLOAD_MAX_MS, uploadMaxMs: UPLOAD_MAX_MS }),
-    PRE_MEASUREMENT_BUDGET_MS + 2 * STABILIZE_MAX_MS + DOWNLOAD_MAX_MS + UPLOAD_MAX_MS + ROUND_MARGIN_MS,
+    PRE_MEASUREMENT_BUDGET_MS + 2 * CONFIGURED_WARMUP_MS + DOWNLOAD_MAX_MS + UPLOAD_MAX_MS + ROUND_MARGIN_MS,
   )
   assert.equal(roundBudgetMs({ downloadMaxMs: DOWNLOAD_MAX_MS, uploadMaxMs: UPLOAD_MAX_MS }), 40_700)
 
   // 关键不变式：前序阶段与两个稳定期都满额之后，两个方向各自仍能拿到完整的名义窗口。
   assert.ok(roundBudgetMs({ downloadMaxMs: DOWNLOAD_MAX_MS, uploadMaxMs: UPLOAD_MAX_MS })
-    >= PRE_MEASUREMENT_BUDGET_MS + 2 * STABILIZE_MAX_MS + DOWNLOAD_MAX_MS + UPLOAD_MAX_MS)
+    >= PRE_MEASUREMENT_BUDGET_MS + 2 * CONFIGURED_WARMUP_MS + DOWNLOAD_MAX_MS + UPLOAD_MAX_MS)
+
+  // 稳定期部分取生效的预热配置值：配置 3000 ms 时整轮上限比默认值大 3000 ms（两个方向各 +1500）。
+  assert.equal(
+    roundBudgetMs({ downloadMaxMs: DOWNLOAD_MAX_MS, uploadMaxMs: UPLOAD_MAX_MS }, 3_000),
+    roundBudgetMs({ downloadMaxMs: DOWNLOAD_MAX_MS, uploadMaxMs: UPLOAD_MAX_MS }) + 2 * (3_000 - CONFIGURED_WARMUP_MS),
+  )
+  assert.equal(roundBudgetMs({ downloadMaxMs: DOWNLOAD_MAX_MS, uploadMaxMs: UPLOAD_MAX_MS }, 3_000), 43_700)
 })
 
 test('前序阶段用满自身预算后，上传仍拿到完整 10 秒窗口且整轮不提前终止', async () => {
@@ -261,7 +270,10 @@ test('前序阶段用满自身预算后，上传仍拿到完整 10 秒窗口且�
   const warmup = r.phases.find(entry => entry.direction === 'download-warmup')
   assert.ok(warmup, '前序阶段结束后应先进入下载稳定期')
   // 稳定期用独立的时间窗，不占用方向测量窗口。
-  assert.equal(warmup.limits.deadlineMs - r.clock.now(), STABILIZE_MAX_MS)
+  assert.equal(warmup.limits.deadlineMs - r.clock.now(), CONFIGURED_WARMUP_MS)
+  // 字节额度是安全帽而不是时间窗的替代：它必须远大于该时长内高速链路真实能收到的字节，
+  // 才不会像旧的 512 KiB 那样把 1.5 秒预热压缩成 14 毫秒。
+  assert.equal(warmup.limits.maxBytes, warmupCapBytes(CONFIGURED_WARMUP_MS))
   await flush()
 
   const download = r.phases.find(entry => entry.direction === 'download')

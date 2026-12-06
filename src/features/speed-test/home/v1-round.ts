@@ -2,7 +2,7 @@ import type { MeasurementAdapter } from '../candidate-measurement.ts'
 import type { CandidateBatch, CandidateRead, RoundBinding, RoundCandidate, RoundIdentity, RoundOperation } from '../candidate-round-contract.ts'
 import type { SpeedTestClock, SpeedTestDependencies, SpeedTestMetrics, SpeedTestNetworkType, SpeedTestRunningState, SpeedTestStopped, SpeedTestStopReason } from '../contracts.ts'
 import { measureCandidate } from '../candidate-measurement.ts'
-import { LATENCY_SAMPLE_COUNT, PRE_MEASUREMENT_LIMIT_MS, probeCandidateLimit, roundBudgetMs, selectionDeadlineMs, STABILIZE_MAX_MS } from '../candidate-round-contract.ts'
+import { CONFIGURED_WARMUP_MS, LATENCY_SAMPLE_COUNT, PRE_MEASUREMENT_LIMIT_MS, probeCandidateLimit, roundBudgetMs, selectionDeadlineMs } from '../candidate-round-contract.ts'
 import { CONNECTION_LIMIT_MS, latencyMin, PING_LIMIT_MS, SpeedTestError } from '../measurement.ts'
 import { runTimedOperation } from '../round-timed-operation.ts'
 
@@ -90,21 +90,22 @@ interface Run {
   reading: number | null
   // 上一个实时样本点（累计字节 + 时钟）。窗口速率由相邻两个样本的增量算出，
   // 不用适配器给的耗时：宿主会在同一帧集中派发多个分块，那段耗时可能只有几毫秒，
-  // 用它换算会把开局读数放大一个数量级。两个字段只在当前方向上有效，换阶段时重置。
+  // 用它换算会把后续窗口放大一个数量级。两个字段只在当前方向上有效，换阶段时重置。
   readingBytes?: number
   readingAt?: number
+  // 本阶段还没发布过读数：首条样本用适配器自带的窗口换算，不等第二条样本。
+  readingFirst?: boolean
+  // 读数保持期的定时器撤销句柄：有有效读数后挂上，新读数换掉旧的，阶段切换与本轮结束时撤掉。
+  readingHold?: () => void
   // 本轮最近一次从宿主时钟读到的时间。注入时钟未必单调，所有读点都要经过 readNow。
   lastNow: number
 }
 
-// 仪表盘实时读数的发布间隔。高带宽下 onChunk 每秒可达数十次，逐块 publish 会让状态
-// 变更以 chunk 频率打进渲染层（setData），反而拖慢测速本身。
-const READING_INTERVAL_MS = 1_000
-// 实时读数的首个窗口至少要满这么久才发布。适配器给的首块耗时只覆盖「首块到当前」，
-// 不含首块之前已经传完的数据；宿主又常在几毫秒内集中派发一批分块。两者叠加会让开局
-// 读数虚高十倍左右，一秒后才回到真实值。窗口取满一个节流间隔再发布，开局即为稳定值，
-// 代价只是仪表盘读数比阶段开始晚约一秒出现。
-const READING_MIN_WINDOW_MS = READING_INTERVAL_MS
+// 仪表盘实时读数的保持期基准：有有效读数后，空档内继续显示该读数，只有空档超过
+// 2 倍这个基准仍没有新样本才回落待测占位。它不再是「最小发布间隔」——新样本晚于锚点就发布，
+// 不再等凑满一个窗口，否则分段之间的间隙会让仪表盘一直停在 `—`。
+const READING_HOLD_BASE_MS = 1_000
+const READING_HOLD_MS = 2 * READING_HOLD_BASE_MS
 
 const candidateFailure: Record<Exclude<CandidateRead['kind'], 'ready'>, V1StopReason> = {
   'cancelled': 'cancelled',
@@ -229,19 +230,77 @@ export function createV1RoundSession(deps: Dependencies) {
     publishRunning(run, phase, flags)
   }
 
+  // 读数保持期：用定时器表达「超过」，否则只能在下一个样本到达时才发现空档，
+  // 而那时已经没有读数可保。新读数会换掉旧定时器，阶段切换与本轮结束走 `releases` 撤销。
+  function clearReadingHold(run: Run) {
+    const stop = run.readingHold
+    run.readingHold = undefined
+    if (stop) {
+      run.releases.delete(stop)
+      release(stop)
+    }
+  }
+
   // 进入新阶段：上一阶段的实时读数不能停在仪表盘上冒充本阶段读数，先回到待测占位。
   function enter(run: Run, phase: Exclude<SpeedTestRunningState['phase'], 'connecting'>) {
     run.phase = phase
     run.reading = null
+    clearReadingHold(run)
+    // 不在这里立墙钟锚点：进入阶段到真正开口传输之间还夹着该方向的稳定期预热（默认 1.5 秒），
+    // 拿进入时刻当锚点会把首条读数按「含预热」的窗口除下去，读低一个量级。首条样本改用
+    // 适配器自带的窗口（它的耗时从本方向开始传输算起），见 `report`。
     run.readingBytes = undefined
     run.readingAt = undefined
+    run.readingFirst = true
     progress(run, phase)
   }
 
-  // 实时读数用相邻样本的增量窗口换算，并至少累积一个 READING_INTERVAL_MS 才发布。
-  // 首个样本只记锚点不发布：它没有前一个点，窗口不完整；从这个锚点起算，之后每次发布
-  // 都是「本窗口收到的字节 / 本窗口实际耗时」。适配器给的累计字节与耗时同源，起点是该
-  // 方向开始传输的时刻，这里只用它们做有效性判断，速率仍按墙钟增量换算。
+  function armReadingHold(run: Run, direction: Direction) {
+    clearReadingHold(run)
+    let cancel: (() => void) | undefined
+    const armed = clock.schedule(READING_HOLD_MS, () => {
+      run.readingHold = undefined
+      if (cancel) {
+        run.releases.delete(cancel)
+      }
+      if (active !== run || run.phase !== direction) {
+        return
+      }
+      try {
+        readNow(run)
+      }
+      catch {
+        return
+      }
+      // 空档已超过保持期：回到待测占位。字节锚点一并丢掉而不是归 0：空档里适配器仍在
+      // 累计字节，把锚点置 0 会让缝隙后首个样本把整段方向的字节都除进一个小窗口，读数
+      // 虚高。丢掉锚点后，下一条样本重新立锚点，再下一条样本才发布——只贵一条样本的间隔。
+      run.reading = null
+      run.readingBytes = undefined
+      run.readingAt = undefined
+      publishRunning(run, direction)
+    })
+    cancel = armed
+    run.readingHold = armed
+    run.releases.add(armed)
+  }
+
+  // 只有速率是有限正数时才发布：窗口内没有新增字节（例如只在途中重传）或计时异常时，
+  // 保留上一个有效读数，锚点也不前移。
+  function publishReading(run: Run, direction: Direction, bytes: number, at: number, rate: number) {
+    if (!Number.isFinite(rate) || rate <= 0) {
+      return
+    }
+    run.readingBytes = bytes
+    run.readingAt = at
+    run.reading = rate
+    armReadingHold(run, direction)
+    publishRunning(run, direction)
+  }
+
+  // 实时读数用相邻样本的增量换算：新样本时间晚于锚点即发布，不再要求凑满一个间隔。
+  // 首条样本没有前一个点，改用适配器自带的耗时做窗口（它的起点就是本方向开始传输的时刻），
+  // 因此首个读数不必等第二条样本，也不会把稳定期预热的耗时摊进来。
   function report(run: Run, direction: Direction, bytes: number, elapsedMs: number) {
     // 方向对不上说明上报来自已结束的方向，不能写进当前阶段的读数。
     if (active !== run || run.phase !== direction) {
@@ -255,30 +314,30 @@ export function createV1RoundSession(deps: Dependencies) {
     catch {
       return
     }
-    // 适配器给的耗时只用于判断样本是否有效（非正耗时或非正字节不采信），不参与速率换算。
+    // 适配器给的耗时只用于判断样本是否有效（非正耗时或非正字节不采信），速率的窗口除首条外
+    // 都按墙钟增量算。
     if (!Number.isFinite(elapsedMs) || elapsedMs <= 0 || !Number.isFinite(bytes) || bytes <= 0) {
+      return
+    }
+    if (run.readingFirst) {
+      run.readingFirst = false
+      publishReading(run, direction, bytes, at, bytes * 8 / (elapsedMs * 1000))
       return
     }
     const anchorBytes = run.readingBytes
     const anchorAt = run.readingAt
     if (anchorBytes === undefined || anchorAt === undefined) {
+      // 空档后重新立锚点：下一条样本才发布，避免把空档里累计的字节除进一个小窗口。
       run.readingBytes = bytes
       run.readingAt = at
       return
     }
     const windowMs = at - anchorAt
-    if (windowMs < READING_MIN_WINDOW_MS) {
+    // 同一毫秒内到达的多个分块构不成窗口：锚点不前移，字节也不会丢，交给下一个样本一并换算。
+    if (windowMs <= 0) {
       return
     }
-    const rate = (bytes - anchorBytes) * 8 / (windowMs * 1000)
-    // 窗口内没有新增字节（例如只在途中重传）或计时异常时不发布，保留上一个有效读数。
-    if (!Number.isFinite(rate) || rate <= 0) {
-      return
-    }
-    run.readingBytes = bytes
-    run.readingAt = at
-    run.reading = rate
-    publishRunning(run, direction)
+    publishReading(run, direction, bytes, at, (bytes - anchorBytes) * 8 / (windowMs * 1000))
   }
 
   // 延迟阶段每次采样完成即更新仪表盘。三次采样的聚合方式（中位数或最小值）由测量口径
@@ -311,7 +370,7 @@ export function createV1RoundSession(deps: Dependencies) {
     // 拿到被截短的窗口再当作有效读数上报：那样得到的读数名义上合规、实际没测满。
     // 稳定期必须计入：`roundBudgetMs` 已把它算进整轮上限，这里少算会让前序阶段满额时误判。
     const directionBudget = batchBudget(batch.candidates)
-    if (run.deadline - selectionStarted < 2 * STABILIZE_MAX_MS + directionBudget.downloadMaxMs + directionBudget.uploadMaxMs) {
+    if (run.deadline - selectionStarted < 2 * CONFIGURED_WARMUP_MS + directionBudget.downloadMaxMs + directionBudget.uploadMaxMs) {
       stop(run, 'timeout')
       return
     }

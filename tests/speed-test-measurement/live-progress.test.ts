@@ -185,7 +185,7 @@ function fullStack() {
   return { session, requester, sockets, clock, control }
 }
 
-test('全链路：下载读数在满一秒窗口后出现，且不把首块前的字节算进开局值', { timeout: TIMEOUT }, async () => {
+test('全链路：下载读数在首块即出现，且每个窗口只含该窗口的真实增量', { timeout: TIMEOUT }, async () => {
   const r = fullStack()
   const seen: number[] = []
   r.session.subscribe((state) => {
@@ -214,9 +214,10 @@ test('全链路：下载读数在满一秒窗口后出现，且不把首块前�
   assert.deepEqual(seen, [23, 23, 23])
 
   // 下载：每 100 ms 一块。窗口从该方向开始传输算起，首块就有可换算的读数；
-  // 轮次层首个上报只记窗口锚点，其后满一秒的样本才发布，所以最多发布一次。
+  // 锚点在进入阶段时就立好（字节 0 + 进入时刻），所以第一条样本到达即发布，不用再等满一秒。
   const download = r.requester.calls[0]!
   assert.equal(download.options.method, 'GET')
+  const beforeDownload = seen.length
   for (let index = 0; index < 14; index++) {
     r.clock.advance(100)
     r.requester.chunk(0, new ArrayBuffer(4_096))
@@ -224,10 +225,13 @@ test('全链路：下载读数在满一秒窗口后出现，且不把首块前�
   await flush()
   const during = r.session.getState()
   const published = during.status === 'running' ? during.reading : null
-  assert.ok(published !== null && published > 0, '满一秒窗口后应出现非零实时读数')
-  // 关键回归：读数只取该窗口内的增量（约 10 × 4 KiB），不会把首块前已传的字节摊进来，
-  // 因此不会出现真机上那种开局十倍虚高。
-  assert.ok(published <= 11 * 4_096 * 8 / 1_000_000 + 1e-9, `读数 ${published} 超出该窗口的真实增量`)
+  assert.ok(published !== null && published > 0, '首块到达就应出现非零实时读数')
+  // 关键回归：每条读数只按相邻锚点之间的真实增量换算（这里每窗口一块 4 KiB / 100 ms），
+  // 不会把首块之前已传的字节摊进一个小窗口，因此不会出现真机上那种开局十倍虚高。
+  const perWindow = 4_096 * 8 / (100 * 1_000)
+  assert.ok(Math.abs(published - perWindow) < 1e-9, `读数 ${published} 应等于该窗口的真实增量 ${perWindow}`)
+  // 每条样本都发布一次：14 块即 14 条读数，不再按整秒节流。
+  assert.equal(seen.length - beforeDownload, 14)
   handle.cancel()
   await handle.result
 })

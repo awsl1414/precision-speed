@@ -8,8 +8,9 @@ import { setImmediate } from 'node:timers/promises'
 import { createV1RoundSession } from '../../src/features/speed-test/home/v1-round.ts'
 import { candidate, downloadSource, fakeClock } from '../speed-test-measurement/fixture.ts'
 
-// 运行态仪表盘读数的发布路径：测量层按累计量上报，轮次层按秒节流后写进
-// `SpeedTestRunningState.reading`。最终读数仍只由方向结算产出，两组断言分开写。
+// 运行态仪表盘读数的发布路径：测量层按累计量上报，轮次层按「新样本晚于锚点」换算后写进
+// `SpeedTestRunningState.reading`，并用保持期把读数留在仪表盘上。最终读数仍只由方向结算
+// 产出，两组断言分开写。
 interface Probe {
   readonly identity: RoundIdentity
   done: (reading: CandidateControlReading) => void
@@ -126,7 +127,7 @@ test('延迟阶段每次采样完成后仪表盘更新为该次采样值', async
   assert.deepEqual(readings(latency), [null, 11, 28, 34])
 })
 
-test('下载读数用满 1 秒的增量窗口换算：首个读数不再从首块起算', async () => {
+test('首个样本即发布读数，不再等凑满一秒窗口', async () => {
   const r = rig()
   const { seen } = await throughLatency(r)
   const phase = downloadPhase(r)
@@ -134,57 +135,98 @@ test('下载读数用满 1 秒的增量窗口换算：首个读数不再从首�
   assert.equal(seen.at(-1)?.reading, null)
   assert.equal(seen.at(-1)?.phase, 'download')
 
-  // 首个上报只记锚点：没有前一个点，窗口不完整，仪表盘保持待测占位。
-  // 这一点正是真机上「开局十倍虚高」的来源——旧实现拿这段瞬时值当读数。
-  phase.limits.onProgress?.(32_768, 100)
-  assert.equal(liveReading(r), null)
+  // 首条样本自带窗口（适配器从本方向开始传输起算耗时），到达即发布，不必先攒满一秒。
+  // 真机上「中间好几秒显示 —」就是旧实现等满一秒且锚点不前移造成的。
+  r.advance(300)
+  phase.limits.onProgress?.(32_768, 300)
+  assert.equal(liveReading(r), 32_768 * 8 / (300 * 1000))
 
-  // 不足一个节流间隔的上报同样不发布，锚点也不前移。
-  r.advance(400)
-  phase.limits.onProgress?.(65_536, 500)
-  assert.equal(liveReading(r), null)
-
-  // 满 1 秒：用这一整段窗口的增量换算，得到的才是稳定速率。
-  r.advance(600)
-  phase.limits.onProgress?.(98_304, 1_100)
-  assert.equal(liveReading(r), (98_304 - 32_768) * 8 / 1_000_000)
-
-  // 窗口不足一秒时继续按住，读数停留在上一次发布的值。
-  r.advance(500)
-  phase.limits.onProgress?.(131_072, 1_600)
-  assert.equal(liveReading(r), (98_304 - 32_768) * 8 / 1_000_000)
-
-  // 再满一秒后放行，窗口从上一个发布点起算。
-  r.advance(500)
-  phase.limits.onProgress?.(163_840, 2_100)
-  assert.equal(liveReading(r), (163_840 - 98_304) * 8 / 1_000_000)
-
-  const published = seen.filter(state => state.phase === 'download' && state.reading !== null)
-  assert.equal(published.length, 2)
+  // 同一毫秒内的多个分块构不成窗口：锚点不前移，字节也不会丢。
+  phase.limits.onProgress?.(65_536, 300)
+  assert.equal(liveReading(r), 32_768 * 8 / (300 * 1000))
 })
 
-test('高带宽下连续分块上报按窗口节流，不会逐块刷新', async () => {
+test('样本间隔 300/800/1500 ms 都发布读数，读数连续且末值不回落到占位', async () => {
+  const r = rig()
+  const { seen } = await throughLatency(r)
+  const phase = downloadPhase(r)
+
+  // 三种间隔都小于保持期（2 × 1000 ms），每条样本都必须发布读数，锚点随之前移。
+  r.advance(300)
+  phase.limits.onProgress?.(65_536, 300)
+  r.advance(800)
+  phase.limits.onProgress?.(196_608, 1_100)
+  r.advance(1_500)
+  phase.limits.onProgress?.(393_216, 2_600)
+
+  assert.deepEqual(
+    seen.filter(state => state.phase === 'download' && state.reading !== null).map(state => state.reading),
+    [
+      65_536 * 8 / (300 * 1000),
+      (196_608 - 65_536) * 8 / (800 * 1000),
+      (393_216 - 196_608) * 8 / (1_500 * 1000),
+    ],
+  )
+  // 末个读数距保持期还有 500 ms，此刻仍停在仪表盘上而不是占位。
+  r.advance(500)
+  assert.equal(liveReading(r), (393_216 - 196_608) * 8 / (1_500 * 1000))
+})
+
+test('空档超过保持期（2 × 读数基准）才回落待测占位', async () => {
+  const r = rig()
+  const { seen } = await throughLatency(r)
+  const phase = downloadPhase(r)
+
+  r.advance(400)
+  phase.limits.onProgress?.(32_768, 400)
+  const published = 32_768 * 8 / (400 * 1000)
+  assert.equal(liveReading(r), published)
+
+  // 保持期内没有新样本：读数保留，不回落到占位。
+  r.advance(1_999)
+  assert.equal(liveReading(r), published)
+
+  // 越过保持期：回落待测占位。
+  r.advance(2)
+  assert.equal(liveReading(r), null)
+
+  // 空档后的首条样本只重新立锚点，不把空档里的累计字节除进一个小窗口（那会虚高）。
+  r.advance(300)
+  phase.limits.onProgress?.(1_000_000, 2_700)
+  assert.equal(liveReading(r), null)
+  // 再下一条样本按两样本之间的真实增量发布。
+  r.advance(300)
+  phase.limits.onProgress?.(1_200_000, 3_000)
+  assert.equal(liveReading(r), (1_200_000 - 1_000_000) * 8 / (300 * 1000))
+  assert.equal(seen.filter(state => state.phase === 'download' && state.reading === null).length, 2)
+})
+
+test('高带宽下每个新样本都发布一次读数，不再按整秒节流', async () => {
   const r = rig()
   const { seen } = await throughLatency(r)
   const phase = downloadPhase(r)
   let bytes = 0
-  // 3 秒、每 100 ms 一块：首个上报只记锚点，之后每满 1 秒发布一次，共两次。
+  // 3 秒、每 100 ms 一块：30 条样本，每条都是 100 ms 窗口的实测增量。
   for (let index = 0; index < 30; index++) {
     r.advance(100)
     bytes += 65_536
     phase.limits.onProgress?.(bytes, (index + 1) * 100)
   }
-  assert.equal(seen.filter(state => state.phase === 'download' && state.reading !== null).length, 2)
+  const published = seen.filter(state => state.phase === 'download' && state.reading !== null)
+  assert.equal(published.length, 30)
+  assert.equal(published.at(-1)?.reading, 65_536 * 8 / (100 * 1000))
 })
 
 test('进入上传阶段清空上一方向读数，实时上报不污染最终读数', async () => {
   const r = rig()
   const { handle, seen } = await throughLatency(r)
   const download = downloadPhase(r)
-  // 两个相距 1 秒的点才构成一个可发布的窗口。
-  download.limits.onProgress?.(32_768, 100)
+  // 阶段开始时没有墙钟锚点，首条可发布的读数用适配器自带的窗口换算，不依赖前一个样本。
+  r.advance(24)
+  download.limits.onProgress?.(32_768, 24)
+  assert.equal(liveReading(r), 32_768 * 8 / (24 * 1000))
   r.advance(1_000)
-  download.limits.onProgress?.(98_304, 1_100)
+  download.limits.onProgress?.(98_304, 1_024)
   assert.equal(liveReading(r), (98_304 - 32_768) * 8 / 1_000_000)
   r.advance(24)
   download.done({
@@ -203,9 +245,9 @@ test('进入上传阶段清空上一方向读数，实时上报不污染最终�
   assert.equal(entering.reading, null)
   assert.equal(entering.completed.downloadMbps, 0.512)
 
-  // 远超实际能力的实时上报也不能进入最终成绩：它至多成为窗口锚点，不直接当读数。
-  upload.limits.onProgress?.(1_000_000_000, 1)
-  assert.equal(liveReading(r), null)
+  // 上传进入阶段后上一方向读数已清空，首条样本按适配器自带的窗口发布（不等第二条）。
+  upload.limits.onProgress?.(131_072, 200)
+  assert.equal(liveReading(r), 131_072 * 8 / (200 * 1000))
 
   r.advance(512)
   upload.done({
@@ -227,9 +269,11 @@ test('进入上传阶段清空上一方向读数，实时上报不污染最终�
     result: {
       // 延迟口径是三次往返取最小值（11/28/34 中的 11），不随实时上报改变。
       latencyMs: 11,
+      // 实时上报的 5.24 Mbps 不参与结算：两个方向都只按结算事实换算。
       downloadMbps: 0.512,
       uploadMbps: 1.024,
-      completedAt: 1_700_000_001_000 + 11 + 11 + 28 + 34 + 1_024 + 512,
+      // 下载阶段的两条样本把时钟推了 24 + 1 000 + 24 ms（末个 24 是结算前的一小段）。
+      completedAt: 1_700_000_001_000 + 11 + 11 + 28 + 34 + 24 + 1_000 + 24 + 512,
       networkType: 'wifi',
       nodeLabel: '合成站 A',
     },

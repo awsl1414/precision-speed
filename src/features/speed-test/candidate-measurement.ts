@@ -1,6 +1,6 @@
 import type { CandidateBatch, RoundBinding, RoundCandidate, RoundClock, RoundIdentity, RoundOperation } from './candidate-round-contract.ts'
 import type { SpeedTestProgressReporter } from './contracts.ts'
-import { STABILIZE_MAX_BYTES, STABILIZE_MAX_MS, STABILIZE_MIN_BUDGET_BYTES, STABILIZE_MIN_SLICE_MS } from './candidate-round-contract.ts'
+import { CONFIGURED_WARMUP_MS, WARMUP_MIN_BUDGET_BYTES, WARMUP_MIN_MS, warmupCapBytes } from './candidate-round-contract.ts'
 import { runTimedOperation } from './round-timed-operation.ts'
 
 export interface PhaseLimits {
@@ -158,16 +158,18 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
     }
 
     // 稳定期预热：跑一段只计入流量、不产出读数的传输，让接入层带宽爬坡先结束。
-    // 返回预热实际消耗的字节，由调用方从该方向预算里扣除；失败或超时一律按 0 计，
-    // 不让预热自身的问题连带正式窗口判失败。预算撑不起预热时直接跳过。
+    // 预热由时间结束：截止时间取 `开始 + 生效的预热时长`（构建期由
+    // `VITE_PRECISION_SPEED_WARMUP_MS` 注入），字节额度只是异常高速链路的兜底安全帽，
+    // 正常链路上永远先到时间。返回预热实际消耗的字节，由调用方从该方向预算里扣除；
+    // 失败或超时一律按 0 计，不让预热自身的问题连带正式窗口判失败。预算撑不起预热时直接跳过。
     const stabilize = async (direction: 'download' | 'upload', availableBytes: number): Promise<number> => {
-      if (availableBytes < STABILIZE_MIN_BUDGET_BYTES) {
+      if (availableBytes < WARMUP_MIN_BUDGET_BYTES) {
         return 0
       }
       const startedMs = clock.now()
-      const deadlineMs = Math.min(batch.deadlineMs, startedMs + STABILIZE_MAX_MS)
-      const sliceBytes = Math.min(availableBytes, STABILIZE_MAX_BYTES)
-      if (deadlineMs - startedMs < STABILIZE_MIN_SLICE_MS || !isCurrent()) {
+      const deadlineMs = Math.min(batch.deadlineMs, startedMs + CONFIGURED_WARMUP_MS)
+      const sliceBytes = Math.min(availableBytes, warmupCapBytes(CONFIGURED_WARMUP_MS))
+      if (deadlineMs - startedMs < WARMUP_MIN_MS || !isCurrent()) {
         return 0
       }
       const limits = Object.freeze({ deadlineMs, maxBytes: sliceBytes })
