@@ -11,6 +11,7 @@ import { communityMediaPath, communityMediaRoutes, privateUploadsPrefix, readCan
 import { COMMUNITY_MAX_IMAGE_BYTES, COMMUNITY_MAX_IMAGES } from '../../features/community-media/selection.ts'
 import { readHttpsOrigin } from '../hub/origin.ts'
 import { isWechatLocalMediaPath } from './community-media-source.ts'
+import { HUB_UPLOAD_TIMEOUT_MS } from './hub-timeout.ts'
 
 export { createWechatCommunityMediaSource } from './community-media-source.ts'
 export type { WechatCommunityMediaSourceHost } from './community-media-source.ts'
@@ -28,6 +29,8 @@ export interface WechatCommunityMediaUploadHost {
     filePath: string
     name: 'file'
     formData: Readonly<Record<string, string>>
+    /** 显式上传预算；不传就落到宿主自己的默认值（见 `hub-timeout.ts` 的 `HUB_UPLOAD_TIMEOUT_MS`）。 */
+    timeout: number
     success: (result: { statusCode: number }) => void
     fail: () => void
   }) => {
@@ -306,6 +309,8 @@ export function createWechatCommunityMediaStorage(
             filePath: path,
             name: 'file',
             formData: { ...formFields },
+            // 传图是唯一按调用类型覆盖默认超时的路径，取法与理由见 `HUB_UPLOAD_TIMEOUT_MS`。
+            timeout: HUB_UPLOAD_TIMEOUT_MS,
             success(result) {
               if (!pending.active()) {
                 return

@@ -22,6 +22,7 @@ import { createHubModerationClient } from '../../features/moderation/hub-client.
 import { createHubSessionClient } from '../hub/index.ts'
 import { readAppSegment, readHttpsOrigin } from '../hub/origin.ts'
 import { decodeUtf8, encodeUtf8, exchangeWechat, parseJsonStrict, toArrayBuffer } from './hub-exchange.ts'
+import { HUB_REQUEST_TIMEOUT_MS } from './hub-timeout.ts'
 import { requestWechat } from './request.ts'
 
 // 可信装配只接受显式门控和环境值。所有端口都从这一处取得唯一会话和唯一 Bearer；
@@ -137,9 +138,6 @@ export interface HubTrustedReportingSources {
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const MAX_HUB_BODY_BYTES = 256 * 1024
-// Hub 的 REQUEST_TIMEOUT_MS 是 30000ms，客户端预算必须严格大于它才能拿到服务端
-// 的 408/503。留 1s 余量取 31000ms；hub-exchange 的 DEFAULT_TIMEOUT_MS 与本值同步。
-const REQUEST_TIMEOUT_MS = 31_000
 const TOPIC_BODY_BYTES = 64 * 1024
 
 function validEnvironment(value: unknown): value is string {
@@ -189,7 +187,7 @@ function createSessionHost(config: {
         method: input.method,
         header: input.headers,
         maxResponseBytes: MAX_HUB_BODY_BYTES,
-        timeoutMs: REQUEST_TIMEOUT_MS,
+        timeoutMs: HUB_REQUEST_TIMEOUT_MS,
         ...(body ? { body } : {}),
       }, { request })
       return {
@@ -568,7 +566,7 @@ function delayedLogin(): HubTask<string> {
   }
   try {
     wx.login({
-      timeout: REQUEST_TIMEOUT_MS,
+      timeout: HUB_REQUEST_TIMEOUT_MS,
       success(response) {
         if (settle()) {
           resolve(response.code)
@@ -590,7 +588,7 @@ function delayedLogin(): HubTask<string> {
       // wx.login 无法中止；这里只放弃等待，迟到回调因已结算被丢弃。
       reject(new Error('login timed out'))
     }
-  }, REQUEST_TIMEOUT_MS)
+  }, HUB_REQUEST_TIMEOUT_MS)
   return {
     result,
     cancel() {
@@ -738,7 +736,7 @@ export function createHubTrustedAssembly(
             method: input.method,
             header: input.headers,
             maxResponseBytes: TOPIC_BODY_BYTES,
-            timeoutMs: REQUEST_TIMEOUT_MS,
+            timeoutMs: HUB_REQUEST_TIMEOUT_MS,
           }, { request })
           return {
             result: exchange.result.then((response) => {

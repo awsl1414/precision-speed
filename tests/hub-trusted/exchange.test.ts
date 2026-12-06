@@ -86,6 +86,21 @@ test('交换使用精确目标、禁跳转、无缓存、无凭据并限体', as
   assert.equal(response.body.byteLength, 2)
 })
 
+test('未显式给预算时一律取统一默认值 31000ms', async () => {
+  const fake = fakeRequest()
+  const exchange = exchangeWechat({
+    url: URL_BASE,
+    method: 'GET',
+    header: {},
+    maxResponseBytes: 1024,
+  }, { request: fake.request })
+  // 这个数值是跨仓约定：必须严格大于 Hub 的 30000ms 服务端天花板，来源只有
+  // `platform/wechat/hub-timeout.ts` 一处。
+  assert.equal(fake.calls[0]!.timeout, 31_000)
+  exchange.cancel()
+  await assert.rejects(exchange.result)
+})
+
 test('PUT 与 DELETE 方法透传，开发者工具追加的 _wx_redirect 被剥离', async () => {
   const fake = fakeRequest()
   const exchange = exchangeWechat({

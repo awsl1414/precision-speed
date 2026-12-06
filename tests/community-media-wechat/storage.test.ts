@@ -130,6 +130,9 @@ test('预留 → 写字节到签发地址 → 完成三步都走 Hub，动作头
   const transfer = storage.upload(lease, 'wxfile://tmp_image')
   const [upload] = uploads
   const { url, filePath, name, formData } = upload.options
+  // 传图是唯一覆盖默认网络超时的路径：Hub 给精确上传 60 秒、单图上限 20 MiB，
+  // 用默认的 31 秒会把今天能传完的图片截在本地。取值见 `HUB_UPLOAD_TIMEOUT_MS`。
+  assert.equal(upload.options.timeout, 61_000)
   assert.deepEqual({ url, filePath, name, formData }, {
     // 上传地址是应用根相对路径，只与可信 origin 拼接，不改写路径。
     url: `${target.origin}${uploadPath}`,

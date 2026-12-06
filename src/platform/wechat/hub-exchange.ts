@@ -1,4 +1,5 @@
 import type { WechatRequest } from './request.ts'
+import { HUB_REQUEST_TIMEOUT_MS } from './hub-timeout.ts'
 import { readHostPlatform, redirectOptionForHost, requestWechat } from './request.ts'
 
 // Hub 的所有原生传输都在这里收口：精确目标、禁跳转、无凭据、限体、有界取消。
@@ -6,10 +7,6 @@ import { readHostPlatform, redirectOptionForHost, requestWechat } from './reques
 // Hub 拒绝未声明的查询键且不开特例，所以 DevTools 下不发该选项（见 redirectOptionForHost）。
 // 不能把真机也改成 follow，否则目标会脱离精确 origin。
 const TOOL_REDIRECT_KEY = /[?&]_wx_redirect=manual(?=&|$)/
-// Hub 的 REQUEST_TIMEOUT_MS 是 30000ms。客户端预算必须严格大于它，否则服务端的
-// 408/503 还没回来就被本地超时截断，丢掉的正是要排查的服务端原因。留 1s 余量取
-// 31000ms；Hub 侧改天花板时这里要同步改。
-const DEFAULT_TIMEOUT_MS = 31_000
 
 function stripToolParam(url: string): string {
   if (!url.includes('_wx_redirect')) {
@@ -67,7 +64,8 @@ function readResponseHeaders(raw: unknown): Record<string, string> | undefined {
 export function exchangeWechat(input: HubExchangeInput, dependencies: HubExchangeDependencies = {}): HubExchange {
   const { request = requestWechat, readPlatform = readHostPlatform } = dependencies
   const url = stripToolParam(input.url)
-  const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  // 未显式给预算的调用一律取统一默认值；覆盖理由写在 `hub-timeout.ts`。
+  const timeoutMs = input.timeoutMs ?? HUB_REQUEST_TIMEOUT_MS
   let task: ReturnType<WechatRequest> | undefined
   let settled = false
   let watchdog: ReturnType<typeof setTimeout> | undefined
