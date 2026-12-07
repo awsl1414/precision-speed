@@ -15,8 +15,11 @@ function strength(value: number, unit: '%' | 'dBm' = '%') {
   return { status: 'available', strength: { value, unit } } as const
 }
 
-/** 读不到信号强度，且没有可分类的原因。 */
+/** 读不到信号强度，且没有可分类的原因（非真机平台、能力缺失或读取代次已作废）。 */
 const noSignal = { status: 'unavailable' } as const
+
+/** 真机上调用成功但强度不可读，或宿主报 `12010`：Wi-Fi 已连接，系统不提供强度。 */
+const noStrength = { status: 'unavailable', reason: 'incomplete' } as const
 
 function networkSample(networkType: string, signalStrength = 0) {
   return { networkType, signalStrength, hasSystemProxy: false, weakNet: false, errMsg: 'getNetworkType:ok' }
@@ -203,23 +206,23 @@ test('老连接的 Wi-Fi 回调晚到时不会覆盖新连接的身份', async (
   stop()
 })
 
-test('按 Android 和 iOS 量程归一 Wi-Fi 百分比，并降级 iOS 中无法判定来源的零', async () => {
+test('按 Android 和 iOS 量程归一 Wi-Fi 百分比，超量程与无法判定的零按系统未提供分类', async () => {
   const { network, setPlatform, setWifiSample } = fixture()
   assert.deepEqual(await network.readSignal('wifi'), strength(82, '%'))
   setWifiSample(0)
   assert.deepEqual(await network.readSignal('wifi'), strength(0, '%'))
   setWifiSample(101)
-  assert.deepEqual(await network.readSignal('wifi'), noSignal)
+  assert.deepEqual(await network.readSignal('wifi'), noStrength)
 
   setPlatform('ios')
   setWifiSample(0.815)
   assert.deepEqual(await network.readSignal('wifi'), strength(81.5, '%'))
   setWifiSample(0)
-  assert.deepEqual(await network.readSignal('wifi'), noSignal)
+  assert.deepEqual(await network.readSignal('wifi'), noStrength, 'iOS 的零无法区分实测零与未读到，按系统未提供分类')
   setWifiSample(82)
-  assert.deepEqual(await network.readSignal('wifi'), noSignal)
+  assert.deepEqual(await network.readSignal('wifi'), noStrength)
   setPlatform('devtools')
-  assert.deepEqual(await network.readSignal('wifi'), noSignal)
+  assert.deepEqual(await network.readSignal('wifi'), noSignal, '开发者工具没有实测强度，保持无原因的暂不可用')
 })
 
 test('Wi-Fi 强度按平台契约判读：Android 0～100 原样为百分比，iOS 0～1 乘 100，其余不可读', async () => {
@@ -230,27 +233,59 @@ test('Wi-Fi 强度按平台契约判读：Android 0～100 原样为百分比，i
   assert.deepEqual(await network.readSignal('wifi'), noSignal, '开发者工具没有实测 Wi-Fi 强度')
 
   // 官方 `WifiInfo.signalStrength`：安卓 0～100（即百分比），iOS 0～1，值越大越强。
+  // 真机上读不到可解释的值一律按「系统未提供」分类，不再落到无原因的暂不可用。
   const samples = [
     { platform: 'android', raw: 0, expected: strength(0, '%') },
     { platform: 'android', raw: 1, expected: strength(1, '%') },
     { platform: 'android', raw: 55, expected: strength(55, '%') },
     { platform: 'android', raw: 100, expected: strength(100, '%') },
-    { platform: 'android', raw: -1, expected: noSignal },
-    { platform: 'android', raw: 100.1, expected: noSignal },
-    { platform: 'android', raw: Number.NaN, expected: noSignal },
-    { platform: 'android', raw: Number.POSITIVE_INFINITY, expected: noSignal },
-    { platform: 'ios', raw: 0, expected: noSignal },
+    { platform: 'android', raw: -1, expected: noStrength },
+    { platform: 'android', raw: 100.1, expected: noStrength },
+    { platform: 'android', raw: Number.NaN, expected: noStrength },
+    { platform: 'android', raw: Number.POSITIVE_INFINITY, expected: noStrength },
+    { platform: 'ios', raw: 0, expected: noStrength },
     { platform: 'ios', raw: 0.005, expected: strength(0.5, '%') },
     { platform: 'ios', raw: 0.5, expected: strength(50, '%') },
     { platform: 'ios', raw: 1, expected: strength(100, '%') },
-    { platform: 'ios', raw: 1.5, expected: noSignal },
-    { platform: 'ios', raw: -1, expected: noSignal },
+    { platform: 'ios', raw: 1.5, expected: noStrength },
+    { platform: 'ios', raw: -1, expected: noStrength },
   ] as const
   for (const { platform, raw, expected } of samples) {
     setPlatform(platform)
     setWifiSample(raw)
     assert.deepEqual(await network.readSignal('wifi'), expected, `${platform} 的原生值 ${raw}`)
   }
+})
+
+test('成功回执缺少强度字段或只有部分信息时按系统未提供分类，不落到无原因的暂不可用', async () => {
+  // 官方 WifiInfo 注释：`partialInfo: true` 时 Android 只返回 SSID、iOS 只返回 SSID 与 BSSID。
+  // 这正是真机上「调用成功却没有 signalStrength」的形状，必须给出可分类结论。
+  const partial = { wifi: { SSID: '测试网络' }, errMsg: 'getConnectedWifi:ok' }
+  const missing = { wifi: { BSSID: '9C:14:63:44:32:22', SSID: '测试网络', frequency: 0, secure: true }, errMsg: 'getConnectedWifi:ok' }
+  for (const platform of ['android', 'ios'] as const) {
+    for (const sample of [partial, missing]) {
+      const network = createWechatNetwork(() => ({
+        startWifi: ({ success }: WechatMiniprogram.StartWifiOption) => success?.({ errMsg: 'startWifi:ok' }),
+        getConnectedWifi: ({ success }: WechatMiniprogram.GetConnectedWifiOption) => success?.(sample as unknown as WechatMiniprogram.GetConnectedWifiSuccessCallbackResult),
+        getDeviceInfo: () => ({ platform }),
+      }) as unknown as NetworkHost)
+      assert.deepEqual(await network.readWifiSignal(), noStrength, `${platform} 的成功回执没有可用强度`)
+    }
+  }
+})
+
+test('Wi-Fi 读取始终请求完整 WifiInfo：partialInfo 固定为 false', async () => {
+  const requested: (boolean | undefined)[] = []
+  const network = createWechatNetwork(() => ({
+    startWifi: ({ success }: WechatMiniprogram.StartWifiOption) => success?.({ errMsg: 'startWifi:ok' }),
+    getConnectedWifi: ({ partialInfo, success }: WechatMiniprogram.GetConnectedWifiOption) => {
+      requested.push(partialInfo)
+      success?.(wifiSample(70))
+    },
+    getDeviceInfo: () => ({ platform: 'android' }),
+  }) as unknown as NetworkHost)
+  assert.deepEqual(await network.readWifiSignal(), strength(70))
+  assert.deepEqual(requested, [false], '部分信息不含 signalStrength，不能用来规避 12010')
 })
 
 test('Wi-Fi 百分比格式化区分精确零、低于 1% 的正值与常规读数', async () => {
@@ -310,7 +345,7 @@ test('缺失原生接口时字段降级，局域网读取和完整地址剪贴�
   assert.deepEqual(clipboard, [address])
 })
 
-test('局域网回执区分接口缺失、调用 fail 与空串，失败重试一次后仍如实上报', async () => {
+test('局域网回执区分接口缺失、调用 fail 与空串，每次读取只调用一次宿主接口', async () => {
   const failures: { operation: string, status: string, errMsg?: string }[] = []
   const { host } = fixture()
   const network = createWechatNetwork(
@@ -333,7 +368,7 @@ test('局域网回执区分接口缺失、调用 fail 与空串，失败重试�
     success?.({ localip: '', netmask: '', errMsg: 'getLocalIPAddress:ok' })
   }
   assert.deepEqual(await network.readLocalIp(), { status: 'empty' })
-  assert.equal(calls, 2, '空串按偶发失败处理，重试一次')
+  assert.equal(calls, 1, '空串是本次回执的结论，不自动重试')
   assert.deepEqual(failures, [{ operation: 'getLocalIPAddress', status: 'empty' }])
 
   calls = 0
@@ -342,11 +377,11 @@ test('局域网回执区分接口缺失、调用 fail 与空串，失败重试�
     fail?.({ errMsg: 'getLocalIPAddress:fail 系统错误' })
   }
   assert.deepEqual(await network.readLocalIp(), { status: 'failed', errMsg: 'getLocalIPAddress:fail 系统错误' })
-  assert.equal(calls, 2, 'fail 后重试一次，仍失败就如实上报原始 errMsg')
+  assert.equal(calls, 1, 'fail 后不重试，如实上报本次 errMsg')
   assert.deepEqual(failures.at(-1), { operation: 'getLocalIPAddress', status: 'failed', errMsg: 'getLocalIPAddress:fail 系统错误' })
 })
 
-test('首次读取失败、重试成功时直接采用地址且不报失败', async () => {
+test('首轮回执就是结论：首轮与次轮错误码不同时也不被第二次覆盖', async () => {
   const failures: unknown[] = []
   const { host } = fixture()
   const network = createWechatNetwork(
@@ -355,17 +390,21 @@ test('首次读取失败、重试成功时直接采用地址且不报失败', as
     (operation, failure) => failures.push({ operation, ...failure }),
   )
   let calls = 0
-  host.getLocalIPAddress = ({ success, fail }: WechatMiniprogram.GetLocalIPAddressOption) => {
+  host.getLocalIPAddress = ({ fail }: WechatMiniprogram.GetLocalIPAddressOption) => {
     calls++
-    if (calls === 1) {
-      fail?.({ errMsg: 'getLocalIPAddress:fail 模块未就绪' })
-      return
-    }
-    success?.({ localip: '192.168.31.7', netmask: '', errMsg: 'getLocalIPAddress:ok' })
+    fail?.({
+      errMsg: calls === 1 ? 'getLocalIPAddress:fail gps not turned on' : 'getLocalIPAddress:fail can\'t gain current wifi',
+      errCode: calls === 1 ? 12006 : 12010,
+    } as unknown as WechatMiniprogram.GeneralCallbackResult)
   }
-  assert.deepEqual(await network.readLocalIp(), { status: 'available', address: '192.168.31.7' })
-  assert.equal(calls, 2)
-  assert.deepEqual(failures, [], '重试成功不是失败，不输出失败回执')
+  assert.deepEqual(await network.readLocalIp(), { status: 'failed', errMsg: 'getLocalIPAddress:fail gps not turned on' })
+  assert.equal(calls, 1, '不发起第二次调用')
+  assert.deepEqual(failures.at(-1), {
+    operation: 'getLocalIPAddress',
+    status: 'failed',
+    errMsg: 'getLocalIPAddress:fail gps not turned on',
+    errCode: 12006,
+  }, '诊断保留首轮错误码，不被重试后的回执替换')
 })
 
 function recorder() {
@@ -429,7 +468,7 @@ test('局域网成功回执没有可用地址时判 empty，非字符串与缺�
       success?.({ localip, netmask: '', errMsg: 'getLocalIPAddress:ok' } as unknown as WechatMiniprogram.GetLocalIPAddressSuccessCallbackResult)
     }
     assert.deepEqual(await network.readLocalIp(), { status: 'empty' }, reason)
-    assert.equal(calls, 2, `${reason}：空值按偶发失败处理，重试一次`)
+    assert.equal(calls, 1, `${reason}：空值就是本次结论，不重试`)
     assert.deepEqual(failures.at(-1), { operation: 'getLocalIPAddress', status: 'empty' }, reason)
   }
 })

@@ -52,7 +52,7 @@ function readBuild(directory: string) {
 type Connection = 'wifi' | '4g' | 'none'
 type Data = Record<string, any>
 
-async function renderHome(t: TestContext, directory: string, connection: Connection, visible = true, stored: Data = {}, cardProps: Data = {}, localIp: 'ok' | 'unsupported' | 'failed' = 'ok') {
+async function renderHome(t: TestContext, directory: string, connection: Connection, visible = true, stored: Data = {}, cardProps: Data = {}, localIp: 'ok' | 'unsupported' | 'failed' = 'ok', signal: 'none' | 'android-without-strength' = 'none') {
   const { pageWxml, cardWxml, pageCard, statePath, branches } = readBuild(directory)
   const host = harness()
   const connections: ((connection: Connection) => void)[] = []
@@ -126,6 +126,18 @@ async function renderHome(t: TestContext, directory: string, connection: Connect
             localIpReads++
             fail({ errMsg: 'getLocalIPAddress:fail 系统错误' })
           } }
+        : {}),
+      // Android 真机上「调用成功但回执没有 signalStrength」的形状：三个能力齐备，平台是 android，
+      // 回执里只有 SSID/BSSID。用来验证编译后的页面把「系统未提供」与局域网失败同时写进提示。
+      ...(signal === 'android-without-strength'
+        ? {
+            getDeviceInfo: () => ({ platform: 'android' }),
+            startWifi: ({ success }: { success: (result: { errMsg: string }) => void }) => success({ errMsg: 'startWifi:ok' }),
+            getConnectedWifi: ({ success }: { success: (result: Data) => void }) => success({
+              wifi: { SSID: '测试网络', BSSID: '9C:14:63:44:32:22' },
+              errMsg: 'getConnectedWifi:ok',
+            }),
+          }
         : {}),
       request() {
         requestAttempts++
@@ -596,17 +608,31 @@ test('网络详情把「设备不支持」与「读取失败」显示成两个�
   const unsupported = await (await renderHome(t, directory, 'wifi', true, {}, {}, 'unsupported')).openDetails()
   await setImmediate()
   assert.equal(addressText(unsupported, 'localIp'), '设备不支持')
-  assert.equal(unsupported.data.notice?.text, '当前设备不支持读取局域网 IP。')
+  // 两个字段各给一条结论：局域网 IP 那条不再遮住信号强度那条。本夹具没有 Wi-Fi 能力，
+  // 信号强度因此是无原因分类，走那句笼统说明。
+  assert.equal(unsupported.data.notice?.text, '当前设备不支持读取局域网 IP。 部分设备暂时无法读取实测信号强度。')
 
   const failed = await (await renderHome(t, directory, 'wifi', true, {}, {}, 'failed')).openDetails()
   await setImmediate()
   assert.equal(addressText(failed, 'localIp'), '读取失败')
-  assert.equal(failed.data.notice?.text, '局域网 IP 读取失败，刷新后可重试。')
+  assert.equal(failed.data.notice?.text, '局域网 IP 读取失败，刷新后可重试。 部分设备暂时无法读取实测信号强度。')
 
   const ok = await (await renderHome(t, directory, 'wifi')).openDetails()
   await setImmediate()
   assert.equal(addressText(ok, 'localIp'), '192.168.1.4')
   assert.notEqual(addressText(unsupported, 'localIp'), addressText(failed, 'localIp'))
+})
+
+test('网络详情把「系统未提供」与局域网失败都写进提示，两条结论不互相覆盖', async (t) => {
+  const directory = await buildHome(t)
+  const both = await (await renderHome(t, directory, 'wifi', true, {}, {}, 'failed', 'android-without-strength')).openDetails()
+  await setImmediate()
+  assert.equal(both.data.summary?.signal, '系统未提供', '真机上成功回执没有强度时不再显示暂不可用')
+  assert.equal(addressText(both, 'localIp'), '读取失败')
+  const notice = String(both.data.notice?.text ?? '')
+  assert.match(notice, /局域网 IP 读取失败/, '局域网结论保留')
+  assert.match(notice, /Wi-Fi 已连接/, '信号强度的下一步不被另一条提示遮住')
+  assert.match(notice, /精确位置/)
 })
 
 test('首页把局域网读取失败说成「读取失败」，也不因此藏起公网地址', async (t) => {
@@ -615,7 +641,7 @@ test('首页把局域网读取失败说成「读取失败」，也不因此藏�
   const homeFailed = await renderHome(t, directory, 'wifi', true, {}, {}, 'failed')
   assert.equal(homeFailed.summary().localIp, '读取失败', '首页与详情页用同一个结论，不说成暂不可用')
   assert.notEqual(homeFailed.summary().localIp, '暂不可用')
-  // 适配层对同一次读取最多重试一次宿主调用（既有行为），所以这里断言的是「失败后不再发起新的读取」。
+  // 适配层每次读取只调用一次宿主接口，因此这里断言的是「失败后不再发起新的读取」。
   const localIpReads = homeFailed.localIpReads
   assert.ok(localIpReads > 0)
   await setImmediate()
