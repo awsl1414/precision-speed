@@ -11,9 +11,28 @@ import type {
   CommunityMediaSnapshot,
   CommunityMediaUploadFailure,
   CommunityMediaUploadResult,
+  MediaUploadCause,
 } from './contracts.ts'
 import type { LocalImage } from './selection.ts'
 import { COMMUNITY_MAX_IMAGES, prepareCommunityImage } from './selection.ts'
+
+/**
+ * 从平台层抛出的错误里读出「用户可行动的分类」。
+ *
+ * 不引平台错误类：那是宿主适配层的实现细节，业务层只认它承诺的那个字段。
+ * 读不到（旧适配层或非本模块错误）时返回 `undefined`，页面按「可重试」处理——
+ * 不确定就保留恢复手段，不凭猜收走。
+ */
+function uploadCauseOf(error: unknown): MediaUploadCause | undefined {
+  if (typeof error !== 'object' || error === null) {
+    return undefined
+  }
+  const cause = (error as { uploadCause?: unknown }).uploadCause
+  return cause === 'not-signed-in' || cause === 'retryable' || cause === 'rejected'
+    || cause === 'unavailable' || cause === 'fault'
+    ? cause
+    : undefined
+}
 
 export type {
   CommunityBoundDraftImage,
@@ -42,6 +61,8 @@ interface DraftEntry {
   readonly localImageId: string
   readonly image: LocalImage
   failure?: CommunityMediaUploadFailure
+  /** 用户可行动的分类；由平台层在抛错时定下，页面据此决定是否给重试入口。 */
+  cause?: MediaUploadCause
   issue?: true
   reservation?: { readonly sessionToken: string, readonly imageId: string }
   // 服务端确认关闭后的旧槽位；重新预留同一本地图时作为 `replacesImageId` 指明它。
@@ -152,7 +173,13 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
         return { ...image, ...marked, status: 'uploaded' }
       }
       return entry.failure
-        ? { ...image, ...marked, status: 'failed', reason: entry.failure }
+        ? {
+            ...image,
+            ...marked,
+            status: 'failed',
+            reason: entry.failure,
+            ...(entry.cause === undefined ? {} : { cause: entry.cause }),
+          }
         : { ...image, ...marked, status: 'local' }
     })
     return {
@@ -297,6 +324,7 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
   async function uploadImage(run: UploadRun, entry: DraftEntry): Promise<void> {
     run.current = entry
     entry.failure = undefined
+    entry.cause = undefined
     publish()
 
     const { context } = run
@@ -335,9 +363,11 @@ export function createCommunityMediaDraft(deps: CommunityMediaDependencies): Com
       }
       entry.asset = { sessionToken: context.sessionToken, imageId: slot.imageId, expiresAtMs }
     }
-    catch {
+    catch (error) {
       checkActive(run)
       entry.failure = stage
+      // 分类在平台层抛错时就定了；这里只透传，不在业务层重新推断原因字符串。
+      entry.cause = uploadCauseOf(error)
     }
     finally {
       run.current = undefined

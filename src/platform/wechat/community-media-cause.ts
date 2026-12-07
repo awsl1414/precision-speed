@@ -7,6 +7,9 @@
  * （回包解析不认、状态码不符）归到「已记录、请反馈」，不写「可重试」，
  * 否则等于把 bug 伪装成用户的临时问题。
  */
+// 分类的定义在业务层（页面要按它决定是否提供重试入口），这里只做映射。
+import type { MediaUploadCause } from '../../features/community-media/contracts.ts'
+
 export type MediaUploadErrorReason
   = | 'not-configured'
     | 'invalid-request'
@@ -19,17 +22,7 @@ export type MediaUploadErrorReason
     | 'expired'
     | 'auth-required'
 
-export type MediaUploadCause
-  /** 没有可用会话：登录后即可上传。 */
-  = | 'not-signed-in'
-  /** 网络或服务短暂不可用：可以重试。 */
-    | 'retryable'
-    /** 这张图本身不合要求：换一张或移除，重试同一张必然同样失败。 */
-    | 'rejected'
-    /** 部署或版本未开启配图能力：用户做什么都没用，不要给操作建议。 */
-    | 'unavailable'
-    /** 本地或服务端的缺陷：文案承诺「已记录」就必须真的有记录。 */
-    | 'fault'
+export type { MediaUploadCause }
 
 /**
  * 把平台原因映射成用户可行动的分类。
