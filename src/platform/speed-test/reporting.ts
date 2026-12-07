@@ -1,4 +1,4 @@
-import type { ReportingFailureKind, ReportingPorts, ReportingScope } from '../../features/result-reporting/contracts.ts'
+import type { ReportingBinding, ReportingFailureKind, ReportingPorts } from '../../features/result-reporting/contracts.ts'
 import type { V1Completion } from '../../features/speed-test/home/v1-round.ts'
 
 // 首页组合层要求的可信上报端口：测量组合（`startMeasurement`）由启动该轮的组合层自己完成，
@@ -6,7 +6,7 @@ import type { V1Completion } from '../../features/speed-test/home/v1-round.ts'
 export interface TrustedReporting extends Omit<ReportingPorts, 'startMeasurement'> {
   readonly appId: string
   readonly deployment: string
-  readonly resolveApprovedMethod: (scope: ReportingScope, completion: V1Completion) => string | undefined
+  readonly resolveApprovedMethod: (binding: ReportingBinding, completion: V1Completion) => string | undefined
   readonly subscribeInvalidation: (invalidate: () => void) => () => void
   /**
    * 最近一次上报未完成的分类（授权被拒或出站失败）。结果区据此说明为什么这轮没有保存回执：
@@ -21,7 +21,6 @@ export interface ReportingPolicy {
   /** 已发出原动作的回执可查证期。 */
   readonly receiptWindowMs: number
 }
-
 /**
  * Hub 定稿契约把提交窗并入 `results.retention_ms`（默认 30 天），回执窗由 `results.receipt_ttl_ms`
  * 决定（默认 7 天）。这两个值是契约默认窗，不是测试夹具：部署把窗口调小时，这里只会更早放弃

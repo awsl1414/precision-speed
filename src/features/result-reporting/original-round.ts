@@ -1,4 +1,4 @@
-import type { MeasurementGeneration, MeasurementRun, QualifiedCompletion, ReportingAuthorization, ReportingPorts, ReportingRound, ReportingScope, ReportingStatus, SaveBody, SaveOperation, SaveReceipt, ScopedResponse, Summary } from './contracts.ts'
+import type { MeasurementGeneration, MeasurementRun, QualifiedCompletion, ReportingBinding, ReportingCredential, ReportingPorts, ReportingRound, ReportingScope, ReportingStatus, SaveBody, SaveOperation, SaveReceipt, ScopedResponse, Summary } from './contracts.ts'
 import { isSaveBody } from './contracts.ts'
 
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -32,49 +32,39 @@ function tryRead<T>(read: () => T): T | undefined {
   }
 }
 
-function sameScope(a: ReportingScope, b: ReportingScope): boolean {
+/** 身份绑定相等：只比身份，不比政策窗与凭证。 */
+function sameBinding(a: ReportingBinding, b: ReportingBinding): boolean {
   return a.deployment === b.deployment && a.apiTarget === b.apiTarget && a.appId === b.appId
     && a.subjectKind === b.subjectKind && a.subjectId === b.subjectId
-    && a.credentialInstance === b.credentialInstance && a.continuity === b.continuity
 }
 
-function authorizationEnd(auth: ReportingAuthorization): number {
-  return Math.min(auth.credentialExpiresAtMs, auth.policy.expiresAtMs)
+/** 出站凭证必须属于本轮绑定的身份：成员轮不能借游客凭证出站，反之亦然。 */
+function sameBindingScope(binding: ReportingBinding, scope: ReportingScope): boolean {
+  return binding.deployment === scope.deployment && binding.apiTarget === scope.apiTarget
+    && binding.appId === scope.appId && binding.subjectKind === scope.subjectKind
+    && binding.subjectId === scope.subjectId
 }
 
-function capture(ports: ReportingPorts, now: number): ReportingAuthorization | undefined {
-  const auth = ports.readAuthorization()
-  if (!auth) {
-    return
-  }
-  const { scope, policy, credentialExpiresAtMs } = auth
-  if (!scope.deployment || !scope.apiTarget || !scope.appId || !scope.subjectId
-    || (scope.subjectKind !== 'guest' && scope.subjectKind !== 'member')
-    || !scope.credentialInstance || !scope.continuity
-    || !isTime(credentialExpiresAtMs) || !isTime(policy.expiresAtMs)
-    || !isPositiveInteger(policy.maxSubmitAgeMs) || !isPositiveInteger(policy.receiptWindowMs)
-    || now >= authorizationEnd(auth)) {
+/**
+ * 起测时只捕获身份绑定：它只需要身份，不需要凭证，所以不会因为「凭证还没到手」失败。
+ * 凭证在提交时由 `ports.resolveCredential` 按同一份绑定解析。
+ */
+function captureBinding(ports: ReportingPorts): ReportingBinding | undefined {
+  const binding = ports.readBinding()
+  if (!binding
+    || !binding.deployment || !binding.apiTarget || !binding.appId || !binding.subjectId
+    || (binding.subjectKind !== 'guest' && binding.subjectKind !== 'member')
+    || !isPositiveInteger(binding.policy.maxSubmitAgeMs) || !isPositiveInteger(binding.policy.receiptWindowMs)) {
     return
   }
   return Object.freeze({
-    scope: Object.freeze({
-      deployment: scope.deployment,
-      apiTarget: scope.apiTarget,
-      appId: scope.appId,
-      subjectKind: scope.subjectKind,
-      subjectId: scope.subjectId,
-      credentialInstance: scope.credentialInstance,
-      continuity: scope.continuity,
-    }),
-    policy: Object.freeze({ ...policy }),
-    credentialExpiresAtMs,
+    deployment: binding.deployment,
+    apiTarget: binding.apiTarget,
+    appId: binding.appId,
+    subjectKind: binding.subjectKind,
+    subjectId: binding.subjectId,
+    policy: Object.freeze({ ...binding.policy }),
   })
-}
-
-function sameAuthorization(a: ReportingAuthorization, b: ReportingAuthorization): boolean {
-  return sameScope(a.scope, b.scope) && a.credentialExpiresAtMs === b.credentialExpiresAtMs
-    && a.policy.expiresAtMs === b.policy.expiresAtMs
-    && a.policy.maxSubmitAgeMs === b.policy.maxSubmitAgeMs && a.policy.receiptWindowMs === b.policy.receiptWindowMs
 }
 
 function bps(reading: QualifiedCompletion['download']): number {
@@ -139,17 +129,20 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
     const capturedEpoch = authorizationEpoch
     const generation: MeasurementGeneration = Object.freeze({ purpose: 'original-result-round' })
     const startedAtMs = now()
-    let auth = startedAtMs === undefined ? undefined : tryRead(() => capture(ports, startedAtMs))
-    const roundId = auth ? tryRead(ports.createSecureUuidV4) : undefined
+    // 起测只捕获身份绑定：凭证在提交时解析，测速不为签发让路。
+    let binding = startedAtMs === undefined ? undefined : tryRead(() => captureBinding(ports))
+    const roundId = binding ? tryRead(ports.createSecureUuidV4) : undefined
     let cancelled = false
     let run: MeasurementRun | undefined
     let body: SaveBody | undefined
     let submitEnd = 0
     let receiptEnd = 0
+    // 已在途的保存在凭证到期时放弃：没有这个截止，`sending` 会一直停在「发送中」。
+    let sendEnd = 0
     let state: ReportingStatus = { kind: 'local-only' }
 
     function abandonReporting() {
-      auth = undefined
+      binding = undefined
       body = undefined
       state = { kind: 'local-only' }
     }
@@ -164,22 +157,22 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
     }
 
     function recheck(): number | undefined {
-      const original = auth
+      const original = binding
       if (!original) {
         return
       }
       const at = now()
-      const current = at === undefined ? undefined : tryRead(() => capture(ports, at))
-      if (!auth || capturedEpoch !== authorizationEpoch || !current || !sameAuthorization(original, current)) {
+      const current = at === undefined ? undefined : tryRead(() => captureBinding(ports))
+      if (!binding || capturedEpoch !== authorizationEpoch || !current || !sameBinding(original, current)) {
         abandonReporting()
         return
       }
       return at
     }
 
-    function registered(scope: ReportingScope, summary: Summary): boolean {
+    function registered(target: ReportingBinding, summary: Summary): boolean {
       return tryRead(() => {
-        const entry = ports.readSaveRegistration(scope, summary.nodeId, summary.methodId)
+        const entry = ports.readSaveRegistration(target, summary.nodeId, summary.methodId)
         return entry !== undefined && isPositiveInteger(entry.maxDownloadBps) && isPositiveInteger(entry.maxUploadBps)
           && isTime(entry.maxLatencyMs) && summary.downloadBps <= entry.maxDownloadBps
           && summary.uploadBps <= entry.maxUploadBps && summary.latencyMs <= entry.maxLatencyMs
@@ -196,37 +189,49 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
     }
 
     async function request(kind: 'save' | 'receipt') {
-      if (state.kind !== (kind === 'save' ? 'ready' : 'pending') || !auth || !body || !isUuidV4(roundId)) {
+      const original = binding
+      if (state.kind !== (kind === 'save' ? 'ready' : 'pending') || !original || !body || !isUuidV4(roundId)) {
         return
       }
-      const { scope, policy } = auth
-      const authEnd = authorizationEnd(auth)
       const saveBody = body
       // 发送前再核一次正文形状：旧版带 consentRevision 的正文在这里被挡下，绝不出站。
-      if ((kind === 'save' && (!isSaveBody(saveBody) || !registered(scope, saveBody.summary))) || stillInWindow(kind) === undefined) {
+      if ((kind === 'save' && (!isSaveBody(saveBody) || !registered(original, saveBody.summary))) || stillInWindow(kind) === undefined) {
         abandonReporting()
         return
       }
       state = { kind: kind === 'save' ? 'sending' : 'checking' }
       let sent = false
-      const operation: SaveOperation = Object.freeze({ scope, roundId, authorizeSend(exactScope: ReportingScope) {
-        if (sent || state.kind !== (kind === 'save' ? 'sending' : 'checking')) {
-          return false
-        }
-        if (!sameScope(scope, exactScope) || (kind === 'save' && !registered(scope, saveBody.summary))) {
-          abandonReporting()
-          return false
-        }
-        const sentAt = stillInWindow(kind)
-        if (sentAt === undefined) {
-          return false
-        }
-        if (kind === 'save') {
-          receiptEnd = Math.min(authEnd, sentAt + policy.receiptWindowMs)
-        }
-        sent = true
-        return true
-      } })
+      const operation: SaveOperation = Object.freeze({
+        binding: original,
+        roundId,
+        // 等待签发不得越过本轮窗口：提交窗与查证窗各自到期即停。
+        deadlineMs: kind === 'save' ? submitEnd : receiptEnd,
+        authorizeSend(credential: ReportingCredential) {
+          if (sent || state.kind !== (kind === 'save' ? 'sending' : 'checking')) {
+            return false
+          }
+          if (!sameBindingScope(original, credential.scope)
+            || (kind === 'save' && !registered(original, saveBody.summary))) {
+            abandonReporting()
+            return false
+          }
+          const sentAt = stillInWindow(kind)
+          if (sentAt === undefined) {
+            return false
+          }
+          // 凭证必须在本轮窗口内有效：过期凭证出站只会被 Hub 401 掉。
+          if (sentAt >= credential.credentialExpiresAtMs) {
+            abandonReporting()
+            return false
+          }
+          if (kind === 'save') {
+            sendEnd = Math.min(credential.credentialExpiresAtMs, submitEnd)
+            receiptEnd = Math.min(credential.credentialExpiresAtMs, sentAt + original.policy.receiptWindowMs)
+          }
+          sent = true
+          return true
+        },
+      })
       let response: ScopedResponse | undefined
       try {
         response = kind === 'save' ? await ports.save(operation, saveBody) : await ports.readSaveReceipt(operation)
@@ -242,7 +247,7 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
       if (receivedAt === undefined) {
         return
       }
-      const status = tryRead(() => response && sameScope(scope, response.scope) ? response.status : undefined)
+      const status = tryRead(() => response && sameBindingScope(original, response.scope) ? response.status : undefined)
       if (status === 401 || status === 403) {
         abandonReporting()
         return
@@ -255,17 +260,18 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
       }
       const success = status === 200 || (kind === 'save' && status === 201)
       const receipt = success ? tryRead(() => parseReceipt(response?.body, roundId, receivedAt)) : undefined
-      state = receipt ? { kind: 'confirmed', scope, roundId, receipt } : { kind: 'pending' }
+      state = receipt ? { kind: 'confirmed', binding: original, roundId, receipt } : { kind: 'pending' }
     }
 
     function prepareSave(summary: Summary) {
       const at = recheck()
-      if (!auth || at === undefined || startedAtMs === undefined || summary.completedAtMs < startedAtMs
-        || summary.completedAtMs > at || summary.completedAtMs >= authorizationEnd(auth)) {
+      const original = binding
+      if (!original || at === undefined || startedAtMs === undefined || summary.completedAtMs < startedAtMs
+        || summary.completedAtMs > at) {
         return
       }
-      submitEnd = Math.min(authorizationEnd(auth), summary.completedAtMs + auth.policy.maxSubmitAgeMs)
-      if (at >= submitEnd || !registered(auth.scope, summary) || !auth) {
+      submitEnd = summary.completedAtMs + original.policy.maxSubmitAgeMs
+      if (at >= submitEnd || !registered(original, summary)) {
         return
       }
       // Hub 合同接受 `{ summary, intent }`；测速结束的自动上报固定用 `auto`，
@@ -282,7 +288,7 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
     }
     stopPrevious = cancel
     invalidateActive = abandonReporting
-    run = tryRead(() => ports.startMeasurement(generation, () => recheck() === undefined ? undefined : auth?.scope))
+    run = tryRead(() => ports.startMeasurement(generation, () => recheck() === undefined ? undefined : binding))
     const localResult = (async () => {
       try {
         const fact = await run?.result
@@ -315,7 +321,10 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
         }
       }
       else if (state.kind === 'sending') {
-        recheck()
+        const at = recheck()
+        if (at !== undefined && at >= sendEnd) {
+          abandonReporting()
+        }
       }
       else if (state.kind === 'disabled') {
         recheck()

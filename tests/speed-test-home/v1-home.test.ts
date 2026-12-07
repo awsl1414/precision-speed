@@ -1,5 +1,5 @@
 import type { TestContext, TestOptions } from 'node:test'
-import type { ReportingAuthorization, SaveBody, SaveOperation, ScopedResponse } from '../../src/features/result-reporting/contracts.ts'
+import type { ReportingBinding, ReportingCredential, SaveBody, SaveOperation, ScopedResponse } from '../../src/features/result-reporting/contracts.ts'
 import type { SpeedTestDependencies } from '../../src/features/speed-test/contracts.ts'
 import type { V1MeasurementAdapter } from '../../src/features/speed-test/home/v1-round.ts'
 import type { CandidateResponse } from '../../src/platform/speed-test/candidate-source-v1.ts'
@@ -511,25 +511,35 @@ function appliedReceipt() {
 
 function reportRig() {
   const policy = score.fixturePolicy
-  const original: ReportingAuthorization = {
+  const binding: ReportingBinding = {
+    deployment: 'test',
+    apiTarget: origin,
+    appId: apps.a.id,
+    subjectKind: 'guest',
+    subjectId: 'A',
+    policy: { maxSubmitAgeMs: policy.maxSubmitAgeMs, receiptWindowMs: policy.receiptTtlMs },
+  }
+  const credential: ReportingCredential = {
     scope: { deployment: 'test', apiTarget: origin, appId: apps.a.id, subjectKind: 'guest', subjectId: 'A', credentialInstance: {}, continuity: {} },
     credentialExpiresAtMs: policy.policyEndsAtMs,
-    policy: { expiresAtMs: policy.policyEndsAtMs, maxSubmitAgeMs: policy.maxSubmitAgeMs, receiptWindowMs: policy.receiptTtlMs },
   }
+  // 夹具同时给出身份与凭证：绑定在起测捕获，凭证在提交解析。
+  const original = { scope: credential.scope, binding, credential }
   const writes: { id: string, body: SaveBody }[] = []
   const reads: string[] = []
   const reply = pending<ScopedResponse>()
   const listeners = new Set<() => void>()
-  let auth: ReportingAuthorization | undefined = original
+  let currentBinding: ReportingBinding | undefined = binding
+  let currentCredential: ReportingCredential | undefined = credential
   let method = true
   let registered = true
   let secure = true
   let snapshots = 0
   let lookedUp = 0
   const accept = (operation: SaveOperation) => {
-    assert.ok(auth)
-    assert.equal(operation.authorizeSend(auth.scope), true)
-    assert.equal(operation.authorizeSend(auth.scope), false)
+    assert.ok(currentCredential)
+    assert.equal(operation.authorizeSend(currentCredential), true)
+    assert.equal(operation.authorizeSend(currentCredential), false)
   }
   return {
     original,
@@ -538,7 +548,10 @@ function reportRig() {
     reply,
     get snapshots() { return snapshots },
     get lookedUp() { return lookedUp },
-    setAuth: (next?: ReportingAuthorization) => auth = next,
+    /** 凭证层面的变化：撤销、过期、恢复。 */
+    setCredential: (next?: ReportingCredential) => currentCredential = next,
+    /** 身份层面的变化：换号、换主体。 */
+    setBinding: (next?: ReportingBinding) => currentBinding = next,
     invalidate: () => listeners.forEach(listener => listener()),
     noMethod: () => method = false,
     noRegistration: () => registered = false,
@@ -548,9 +561,17 @@ function reportRig() {
         appId: apps.a.id,
         deployment: original.scope.deployment,
         now,
-        readAuthorization() {
+        lastReportingFailure: () => undefined,
+        readBinding() {
           snapshots++
-          return auth
+          return currentBinding
+        },
+        async resolveCredential(target, deadlineMs) {
+          if (!currentBinding || !currentCredential || deadlineMs <= now()) {
+            return undefined
+          }
+          assert.equal(target.subjectId, currentBinding.subjectId)
+          return currentCredential
         },
         createSecureUuidV4() {
           if (!secure) {
@@ -558,9 +579,9 @@ function reportRig() {
           }
           return score.roundId
         },
-        resolveApprovedMethod(scope, fact) {
+        resolveApprovedMethod(bindingValue, fact) {
           lookedUp++
-          assert.equal(scope.subjectId, original.scope.subjectId)
+          assert.equal(bindingValue.subjectId, original.binding.subjectId)
           assert.equal(fact.nodeId, node.id)
           assert.equal(fact.measurementRound, 'hub-local-1')
           assert.equal(fact.snapshotVersion, response.snapshotVersion)
@@ -575,14 +596,20 @@ function reportRig() {
           }
         },
         async save(operation, body) {
+          if (!currentCredential) {
+            throw new Error('reporting credential unavailable')
+          }
           accept(operation)
           writes.push({ id: operation.roundId, body })
           return reply.result
         },
         async readSaveReceipt(operation) {
+          if (!currentCredential) {
+            throw new Error('reporting credential unavailable')
+          }
           accept(operation)
           reads.push(operation.roundId)
-          return { scope: operation.scope, status: 200, body: appliedReceipt() }
+          return { scope: currentCredential.scope, status: 200, body: appliedReceipt() }
         },
       }
     },
@@ -667,10 +694,10 @@ test('S01-C/S02-A/N05-E: 权限或登记缺失不阻止本机成绩，不完整�
   for (const mode of ['missing', 'late', 'withdraw-regrant', 'away-back', 'expired', 'method', 'registration', 'random', 'single', 'station', 'cancel'] as const) {
     const report = reportRig()
     if (mode === 'missing' || mode === 'late') {
-      report.setAuth()
+      report.setCredential()
     }
     if (mode === 'expired') {
-      report.setAuth({ ...report.original, credentialExpiresAtMs: clockMs + 100 })
+      report.setCredential({ ...report.original.credential, credentialExpiresAtMs: clockMs + 100 })
     }
     if (mode === 'method') {
       report.noMethod()
@@ -685,12 +712,13 @@ test('S01-C/S02-A/N05-E: 权限或登记缺失不阻止本机成绩，不完整�
     const count = disk.writes.length
     const round = await throughLatency(r)
     if (mode === 'late') {
-      report.setAuth(report.original)
+      report.setCredential(report.original.credential)
     }
     if (mode === 'withdraw-regrant' || mode === 'away-back') {
-      report.setAuth(mode === 'withdraw-regrant' ? undefined : { ...report.original, scope: { ...report.original.scope, subjectId: 'B' } })
+      report.setCredential(mode === 'withdraw-regrant' ? undefined : report.original.credential)
+      report.setBinding(mode === 'withdraw-regrant' ? report.original.binding : { ...report.original.binding, subjectId: 'B' })
       report.invalidate()
-      report.setAuth(report.original)
+      report.setCredential(report.original.credential)
     }
     await direction(r, 'download')
     if (mode === 'cancel') {
@@ -719,7 +747,7 @@ test('S02: 换号后拒收迟到回执且不查证；本机写失败不影响合
   assert.deepEqual(outcome.localHistory, { kind: 'not-retained' })
   assert.deepEqual(disk.data.get(historyKey), [legacy])
   assert.equal(report.writes.length, 1)
-  report.setAuth({ ...report.original, scope: { ...report.original.scope, subjectKind: 'member', subjectId: 'B' } })
+  report.setBinding({ ...report.original.binding, subjectKind: 'member', subjectId: 'B' })
   report.invalidate()
   report.reply.done({ scope: report.original.scope, status: 201, body: appliedReceipt() })
   await setImmediate()

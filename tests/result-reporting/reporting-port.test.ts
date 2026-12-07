@@ -1,5 +1,5 @@
 import type { OwnResultsScope, OwnResultsSessionPort } from '../../src/features/history/hub-results-client.ts'
-import type { ReportingScope, SaveBody, SaveOperation } from '../../src/features/result-reporting/contracts.ts'
+import type { ReportingBinding, ReportingCredential, SaveBody, SaveOperation } from '../../src/features/result-reporting/contracts.ts'
 import type { V1Completion } from '../../src/features/speed-test/home/v1-round.ts'
 import type { HubResultsPort, HubResultsRequest } from '../../src/platform/hub/results-port.ts'
 import type { TrustedReporting } from '../../src/platform/speed-test/reporting.ts'
@@ -133,14 +133,20 @@ function rig(overrides: Partial<WechatReportingSources> = {}) {
   }
 }
 
-function operation(scope: ReportingScope, roundId = ROUND_ID): SaveOperation {
-  return Object.freeze({ scope, roundId, authorizeSend: () => true })
+function operation(binding: ReportingBinding, roundId = ROUND_ID): SaveOperation {
+  return Object.freeze({ binding, roundId, deadlineMs: NOW + POLICY.maxSubmitAgeMs, authorizeSend: () => true })
 }
 
-function authorizationScope(port: TrustedReporting): ReportingScope {
-  const authorization = port.readAuthorization()
-  assert.ok(authorization, 'authorization must be available for the signed-in member')
-  return authorization.scope
+function bindingOf(port: TrustedReporting): ReportingBinding {
+  const binding = port.readBinding()
+  assert.ok(binding, 'binding must be available for the signed-in member')
+  return binding
+}
+
+async function credentialOf(port: TrustedReporting, binding: ReportingBinding): Promise<ReportingCredential> {
+  const credential = await port.resolveCredential(binding, NOW + POLICY.maxSubmitAgeMs)
+  assert.ok(credential, 'credential must be resolvable for the signed-in member')
+  return credential
 }
 
 function completion(overrides: Partial<V1Completion> = {}): V1Completion {
@@ -159,11 +165,20 @@ function completion(overrides: Partial<V1Completion> = {}): V1Completion {
   })
 }
 
-test('P01: 授权只由同一部署、应用与当前成员凭证实例合成，并带注入的政策窗', () => {
+test('P01: 起测只捕获身份绑定，凭证在提交时按同一份绑定解析', async () => {
   const r = rig()
-  const authorization = r.port.readAuthorization()
-  assert.ok(authorization)
-  assert.deepEqual(authorization.scope, {
+  // 起测不碰凭证：绑定只有身份与政策窗。
+  assert.deepEqual(bindingOf(r.port), {
+    deployment: DEPLOYMENT,
+    apiTarget: ORIGIN,
+    appId: APP_ID,
+    subjectKind: 'member',
+    subjectId: MEMBER,
+    policy: { maxSubmitAgeMs: POLICY.maxSubmitAgeMs, receiptWindowMs: POLICY.receiptWindowMs },
+  })
+
+  const credential = await credentialOf(r.port, bindingOf(r.port))
+  assert.deepEqual(credential.scope, {
     deployment: DEPLOYMENT,
     apiTarget: ORIGIN,
     appId: APP_ID,
@@ -172,21 +187,17 @@ test('P01: 授权只由同一部署、应用与当前成员凭证实例合成，
     credentialInstance: r.sessionScope().credentialInstance,
     continuity: r.sessionScope().continuity,
   })
-  assert.equal(authorization.credentialExpiresAtMs, NOW + CREDENTIAL_TTL_MS)
-  assert.deepEqual(authorization.policy, {
-    expiresAtMs: NOW + CREDENTIAL_TTL_MS,
-    maxSubmitAgeMs: POLICY.maxSubmitAgeMs,
-    receiptWindowMs: POLICY.receiptWindowMs,
-  })
+  // 凭证有效期只取会话给出的到期时刻，不由本端推测。
+  assert.equal(credential.credentialExpiresAtMs, NOW + CREDENTIAL_TTL_MS)
   // 两枚引用标记是进程内无秘密的对象，不是 token 或摘要。
-  assert.equal(typeof authorization.scope.credentialInstance, 'object')
-  assert.equal(typeof authorization.scope.continuity, 'object')
+  assert.equal(typeof credential.scope.credentialInstance, 'object')
+  assert.equal(typeof credential.scope.continuity, 'object')
 })
 
-test('P01: 没有成员快照或没有可信凭证到期时不给授权', () => {
+test('P01: 没有成员快照或没有可信凭证到期时给不出绑定或凭证', async () => {
   const signedOut = rig()
   signedOut.signOut()
-  assert.equal(signedOut.port.readAuthorization(), undefined)
+  assert.equal(signedOut.port.readBinding(), undefined)
 
   const noExpiry = rig({ results: {
     appBase: RESULTS_BASE,
@@ -197,13 +208,17 @@ test('P01: 没有成员快照或没有可信凭证到期时不给授权', () => 
       throw new Error('unused')
     },
   } })
-  assert.equal(noExpiry.port.readAuthorization(), undefined)
+  const binding = noExpiry.port.readBinding()
+  assert.ok(binding)
+  assert.equal(await noExpiry.port.resolveCredential(binding, NOW + POLICY.maxSubmitAgeMs), undefined)
 })
 
 test('P01: 保存按精确作用域出站一次，正文是 {summary, intent:"auto"} 且 token 不经本层', async () => {
   const r = rig()
-  const scope = authorizationScope(r.port)
-  const sending = r.port.save(operation(scope), { summary: SUMMARY, intent: 'auto' })
+  const binding = bindingOf(r.port)
+  const credential = await credentialOf(r.port, binding)
+  const sending = r.port.save(operation(binding), { summary: SUMMARY, intent: 'auto' })
+  await setImmediate()
   assert.equal(r.requests.length, 1)
   const [request] = r.requests
   assert.ok(request)
@@ -224,33 +239,32 @@ test('P01: 保存按精确作用域出站一次，正文是 {summary, intent:"au
   const response = await sending
   assert.equal(response.status, 201)
   assert.deepEqual(response.body, receipt)
-  // 回执归属只用原作用域，不从响应正文或当前账号抄取。
-  assert.equal(response.scope, scope)
+  // 回执归属只用本次出站的凭证作用域，不从响应正文或当前账号抄取。
+  assert.deepEqual(response.scope, credential.scope)
 })
 
 test('P01: dispatch 的正文非法或作用域已被拒时不出站', async () => {
   const r = rig()
-  const scope = authorizationScope(r.port)
+  const binding = bindingOf(r.port)
   const illegal = { summary: SUMMARY, consentRevision: 'legacy' } as unknown as SaveBody
-  await assert.rejects(r.port.save(operation(scope), illegal), /reporting body rejected/)
+  await assert.rejects(r.port.save(operation(binding), illegal), /reporting body rejected/)
   assert.equal(r.requests.length, 0)
 
-  const refused = Object.freeze({ scope, roundId: ROUND_ID, authorizeSend: () => false })
+  const refused = Object.freeze({ binding, roundId: ROUND_ID, deadlineMs: NOW + POLICY.maxSubmitAgeMs, authorizeSend: () => false })
   await assert.rejects(r.port.save(refused, { summary: SUMMARY, intent: 'auto' }), /reporting egress refused/)
   assert.equal(r.requests.length, 0)
 
-  // 迟到引用：作用域已经换人后，即使 authorizeSend 返回 true 也不能发出。
-  const stale = authorizationScope(r.port)
+  // 迟到引用：会话已经退出后，凭证在提交时解析不出来，本轮不得出站。
   r.signOut()
-  const after = Object.freeze({ scope: stale, roundId: ROUND_ID, authorizeSend: () => true })
-  await assert.rejects(r.port.save(after, { summary: SUMMARY, intent: 'auto' }), /reporting scope changed/)
+  const after = Object.freeze({ binding, roundId: ROUND_ID, deadlineMs: NOW + POLICY.maxSubmitAgeMs, authorizeSend: () => true })
+  await assert.rejects(r.port.save(after, { summary: SUMMARY, intent: 'auto' }), /reporting credential unavailable/)
   assert.equal(r.requests.length, 0)
 })
 
 test('P01: 查证只 GET 原 save 回执，不读资源列表', async () => {
   const r = rig()
-  const scope = authorizationScope(r.port)
-  const reading = r.port.readSaveReceipt(operation(scope))
+  const reading = r.port.readSaveReceipt(operation(bindingOf(r.port)))
+  await setImmediate()
   assert.equal(r.requests.length, 1)
   const [request] = r.requests
   assert.ok(request)
@@ -269,10 +283,10 @@ test('P01: 失效通知来自成绩会话本身（退出、换号、凭证替换
     invalidations++
   })
   assert.equal(r.listenerCount(), 1)
-  assert.equal(r.port.readAuthorization() !== undefined, true)
+  assert.equal(r.port.readBinding() !== undefined, true)
   r.signOut()
   assert.equal(invalidations, 1)
-  assert.equal(r.port.readAuthorization(), undefined)
+  assert.equal(r.port.readBinding(), undefined)
   r.invalidateCredential()
   assert.equal(invalidations, 2)
   unbind()
@@ -281,16 +295,16 @@ test('P01: 失效通知来自成绩会话本身（退出、换号、凭证替换
 
 test('P01: 方法与登记只认本装配置的令牌，节点/口径不匹配时不产出', () => {
   const r = rig()
-  const scope = authorizationScope(r.port)
-  assert.deepEqual(r.port.readSaveRegistration(scope, SUMMARY.nodeId, SUMMARY.methodId), REPORTING_READING_LIMITS)
-  assert.equal(r.port.readSaveRegistration(scope, SUMMARY.nodeId, 'other-method'), undefined)
-  assert.equal(r.port.readSaveRegistration(scope, '', SUMMARY.methodId), undefined)
-  assert.equal(r.port.readSaveRegistration({ ...scope, appId: '00000000-0000-4000-8000-000000000002' }, SUMMARY.nodeId, SUMMARY.methodId), undefined)
+  const binding = bindingOf(r.port)
+  assert.deepEqual(r.port.readSaveRegistration(binding, SUMMARY.nodeId, SUMMARY.methodId), REPORTING_READING_LIMITS)
+  assert.equal(r.port.readSaveRegistration(binding, SUMMARY.nodeId, 'other-method'), undefined)
+  assert.equal(r.port.readSaveRegistration(binding, '', SUMMARY.methodId), undefined)
+  assert.equal(r.port.readSaveRegistration({ ...binding, appId: '00000000-0000-4000-8000-000000000002' }, SUMMARY.nodeId, SUMMARY.methodId), undefined)
 
-  assert.equal(r.port.resolveApprovedMethod(scope, completion()), SUMMARY.methodId)
-  assert.equal(r.port.resolveApprovedMethod(scope, completion({ endpointFingerprint: '' })), undefined)
-  assert.equal(r.port.resolveApprovedMethod(scope, completion({ nodeId: '' })), undefined)
-  assert.equal(r.port.resolveApprovedMethod({ ...scope, apiTarget: 'https://other.example.invalid' }, completion()), undefined)
+  assert.equal(r.port.resolveApprovedMethod(binding, completion()), SUMMARY.methodId)
+  assert.equal(r.port.resolveApprovedMethod(binding, completion({ endpointFingerprint: '' })), undefined)
+  assert.equal(r.port.resolveApprovedMethod(binding, completion({ nodeId: '' })), undefined)
+  assert.equal(r.port.resolveApprovedMethod({ ...binding, apiTarget: 'https://other.example.invalid' }, completion()), undefined)
 })
 
 test('P01: 安全 UUID 来自宿主随机源，取空后不再借用时间戳或伪随机', async () => {

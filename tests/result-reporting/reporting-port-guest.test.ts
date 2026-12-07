@@ -1,5 +1,5 @@
 import type { OwnResultsScope, OwnResultsSessionPort } from '../../src/features/history/hub-results-client.ts'
-import type { ReportingScope, SaveOperation } from '../../src/features/result-reporting/contracts.ts'
+import type { ReportingBinding, ReportingCredential, SaveOperation } from '../../src/features/result-reporting/contracts.ts'
 import type { GuestCredentialTransport } from '../../src/platform/hub/guest-credential.ts'
 import type { HubResultsPort, HubResultsRequest } from '../../src/platform/hub/results-port.ts'
 import type { HubHttpRequest, HubHttpResponse } from '../../src/platform/hub/transport.ts'
@@ -55,7 +55,13 @@ function credential(token: string, expiresAtMs = NOW + CREDENTIAL_TTL_MS): Reply
 /**
  * 合成装配：三类快照 + 两套出口。
  * `requestAsGuest` 只在 guest 快照下可用，`requestOnce` 只在 member 快照下可用，
+/**
+ * 合成装配：三类快照 + 两套出口。
+ * `requestAsGuest` 只在 guest 快照下可用，`requestOnce` 只在 member 快照下可用，
  * 这样测试能直接看出端口走了哪条路径、绑定了哪个令牌。
+ *
+ * 时钟与定时器都由本夹具驱动：端口「等签发」的上限必须能在这里被推进，
+ * 否则既验不了超时，也会让用例真的等 31 秒。
  */
 function guestRig(config: {
   /** 签发回执队列，按调用顺序消费。 */
@@ -66,6 +72,10 @@ function guestRig(config: {
   readonly memberSaves?: readonly Reply[]
   /** 是否注入组合方的「本轮按游客上报」决定。 */
   readonly confirmGuestRound?: boolean
+  /** 签发回执延迟多少毫秒到达；省略表示立即回执。 */
+  readonly issueDelayMs?: number
+  /** 签发永不回执：用来验证等待有上限，且测速启动不受影响。 */
+  readonly issueNeverArrives?: boolean
   readonly kind?: 'guest' | 'member' | 'unavailable'
 } = {}) {
   let now = NOW
@@ -80,7 +90,16 @@ function guestRig(config: {
   const listeners = new Set<() => void>()
   const credentialInstance = Object.freeze({})
   const continuity = Object.freeze({})
+  const timers: { at: number, run: () => void, cancelled: boolean }[] = []
   let confirmations = 0
+
+  function schedule(delayMs: number, run: () => void): () => void {
+    const timer = { at: now + delayMs, run, cancelled: false }
+    timers.push(timer)
+    return () => {
+      timer.cancelled = true
+    }
+  }
 
   function reply(queue: Reply[]): HubHttpResponse {
     const next = queue.shift()
@@ -139,7 +158,18 @@ function guestRig(config: {
   const issue: GuestCredentialTransport = {
     requestOnce(request) {
       issues.push(request)
-      return { result: Promise.resolve(reply(issueQueue)), cancel() {} }
+      if (config.issueNeverArrives) {
+        return { result: new Promise<HubHttpResponse>(() => {}), cancel() {} }
+      }
+      if (config.issueDelayMs === undefined) {
+        return { result: Promise.resolve(reply(issueQueue)), cancel() {} }
+      }
+      return {
+        result: new Promise<HubHttpResponse>((resolve) => {
+          schedule(config.issueDelayMs!, () => resolve(reply(issueQueue)))
+        }),
+        cancel() {},
+      }
     },
   }
 
@@ -182,6 +212,7 @@ function guestRig(config: {
     methodId: SUMMARY.methodId,
     policy: POLICY,
     now: () => now,
+    schedule,
     random: async length => randomBytes.slice(0, length),
     guest: {
       issue,
@@ -209,6 +240,18 @@ function guestRig(config: {
     memberCalls,
     confirmations: () => confirmations,
     kind: () => kind,
+    now: () => now,
+    /** 推进时钟并触发到期的定时器（端口「等签发」的上限就走这里）。 */
+    async advance(ms: number) {
+      now += ms
+      for (const timer of timers) {
+        if (!timer.cancelled && timer.at <= now) {
+          timer.cancelled = true
+          timer.run()
+        }
+      }
+      await setImmediate()
+    },
     signOut() {
       transition('unavailable')
     },
@@ -221,38 +264,101 @@ function guestRig(config: {
   }
 }
 
-function operation(scope: ReportingScope, roundId = ROUND_ID): SaveOperation {
-  return Object.freeze({ scope, roundId, authorizeSend: () => true })
+/** 本轮提交窗截止：给足一小时，等待签发的上限仍由端口按 31 秒截断。 */
+const DEADLINE = NOW + POLICY.maxSubmitAgeMs
+
+function operation(binding: ReportingBinding, roundId = ROUND_ID): SaveOperation {
+  return Object.freeze({ binding, roundId, deadlineMs: DEADLINE, authorizeSend: () => true })
 }
 
-function guestScope(port: TrustedReporting): ReportingScope {
-  const authorization = port.readAuthorization()
-  assert.ok(authorization, '游客授权必须在凭证签发后可用')
-  assert.equal(authorization.scope.subjectKind, 'guest')
-  return authorization.scope
+function guestBinding(port: TrustedReporting): ReportingBinding {
+  const binding = port.readBinding()
+  assert.ok(binding, '游客绑定必须在起测时就可捕获')
+  assert.equal(binding.subjectKind, 'guest')
+  return binding
 }
 
-test('G01: 游客首轮拿不到授权时先签发一次，缓存后按 PrecisionGuest 上报且正文带 intent:"auto"', async () => {
-  const r = guestRig({ issue: [credential('guest-token-1')], saves: [{ status: 201, body: APPLIED }] })
-  // 首轮需要时同步返回 undefined，并异步签发一次。
-  assert.equal(r.port.readAuthorization(), undefined)
+async function guestCredential(port: TrustedReporting): Promise<ReportingCredential> {
+  const credential = await port.resolveCredential(guestBinding(port), DEADLINE)
+  assert.ok(credential, '游客凭证必须在提交时解析出来')
+  assert.equal(credential.scope.subjectKind, 'guest')
+  return credential
+}
+
+/** 已应用回执：轮次 id 必须回填真实请求里的原键，抄错键就不能算已保存。 */
+function appliedReply(request: HubResultsRequest): Reply {
+  return {
+    status: 201,
+    body: {
+      action: 'save',
+      key: request.path.split('/').at(-1),
+      outcome: 'applied',
+      appliedAtMs: NOW - 500,
+      result: {
+        resultId: 'd0000000-0000-4000-8000-000000000002',
+        resultRevision: 'fixture-revision-1',
+        retainedUntilMs: NOW + CREDENTIAL_TTL_MS,
+        comparisonKey: 'fixture-comparison-key',
+      },
+    },
+  }
+}
+
+/** 原轮模块的真实接线：起测与出站都经端口，用来验证「首轮能不能上报」。 */
+function roundReporting(
+  r: ReturnType<typeof guestRig>,
+  hooks: { readonly onStart?: () => void } = {},
+) {
+  return createOriginalRoundReporting({
+    now: () => r.now(),
+    createSecureUuidV4: () => r.port.createSecureUuidV4(),
+    readBinding: () => r.port.readBinding(),
+    readSaveRegistration: (binding, nodeId, methodId) => r.port.readSaveRegistration(binding, nodeId, methodId),
+    resolveCredential: (binding, deadlineMs) => r.port.resolveCredential(binding, deadlineMs),
+    startMeasurement: (generation) => {
+      hooks.onStart?.()
+      return {
+        result: Promise.resolve({
+          kind: 'qualified' as const,
+          generation,
+          nodeId: SUMMARY.nodeId,
+          methodId: SUMMARY.methodId,
+          completedAtMs: NOW,
+          download: { bytes: 64_000, elapsedMs: 1_000, limited: false },
+          upload: { bytes: 128_000, elapsedMs: 1_000, limited: false },
+          latencyMs: SUMMARY.latencyMs,
+        }),
+        cancel() {},
+      }
+    },
+    save: (operation, body) => r.port.save(operation, body),
+    readSaveReceipt: operation => r.port.readSaveReceipt(operation),
+  })
+}
+
+test('G01: 冷启动首轮：绑定立即可得，凭证在提交时才签发，随后按 PrecisionGuest 上报', async () => {
+  const r = guestRig({ kind: 'unavailable', confirmGuestRound: true, issue: [credential('guest-token-1')], saves: [{ status: 201, body: APPLIED }] })
+  await setImmediate()
+
+  // 起测只捕获身份绑定：此刻还没有任何凭证，也没有发出签发请求。
+  const binding = guestBinding(r.port)
+  assert.equal(r.confirmations(), 1)
+  assert.deepEqual(binding.policy, { maxSubmitAgeMs: POLICY.maxSubmitAgeMs, receiptWindowMs: POLICY.receiptWindowMs })
+  assert.equal(r.issues.length, 0, '起测不触发签发')
+
+  // 提交时才签发：这是匿名 POST，无正文、无账号头、无动作键。
+  const resolved = await guestCredential(r.port)
   assert.equal(r.issues.length, 1)
   const [issued] = r.issues
   assert.ok(issued)
-  // 签发是匿名 POST：无正文、无账号头、无动作键。
   assert.equal(issued.method, 'POST')
   assert.equal(issued.url, `${RESULTS_BASE}/precision-speed/results/guest-credentials`)
   assert.deepEqual(issued.headers, { 'Cache-Control': 'no-store' })
   assert.equal(issued.body, undefined)
+  assert.equal(resolved.credentialExpiresAtMs, NOW + CREDENTIAL_TTL_MS)
 
+  const sending = r.port.save(operation(binding), { summary: SUMMARY, intent: 'auto' })
   await setImmediate()
-  const scope = guestScope(r.port)
-  assert.equal(scope.subjectId, 'guest')
-  assert.equal(scope.apiTarget, ORIGIN)
-  // 授权窗取签发回执的到期时刻，不由本端推测。
-  assert.equal(r.port.readAuthorization()?.credentialExpiresAtMs, NOW + CREDENTIAL_TTL_MS)
-
-  const sending = r.port.save(operation(scope), { summary: SUMMARY, intent: 'auto' })
   assert.equal(r.guestCalls.length, 1)
   const [call] = r.guestCalls
   assert.ok(call)
@@ -262,14 +368,12 @@ test('G01: 游客首轮拿不到授权时先签发一次，缓存后按 Precisio
   assert.deepEqual(call.request.body, { summary: SUMMARY, intent: 'auto' })
   // 令牌不经成绩核心：端口只在出站这一层持有它。
   assert.equal(JSON.stringify(call.request).includes('guest-token-1'), false)
-  // 成员出口一次都没用。
   assert.deepEqual(r.memberCalls, [])
 
   const response = await sending
   assert.equal(response.status, 201)
-  assert.equal(response.scope, scope)
-  // 同一凭证在后续轮次直接复用，不再签发。
-  assert.equal(r.port.readAuthorization()?.scope.credentialInstance, scope.credentialInstance)
+  // 同一凭证在后续提交直接复用，不再签发。
+  await guestCredential(r.port)
   assert.equal(r.issues.length, 1)
 })
 
@@ -278,12 +382,10 @@ test('G02: 游客令牌失效收到 401 时重签一次并重发成功，授权�
     issue: [credential('guest-token-1'), credential('guest-token-2')],
     saves: [{ status: 401, body: { code: 'unauthorized', message: 'x', details: null } }, { status: 201, body: APPLIED }],
   })
-  void r.port.readAuthorization()
-  await setImmediate()
-  const before = r.port.readAuthorization()
-  assert.ok(before)
+  const binding = guestBinding(r.port)
+  const before = await guestCredential(r.port)
 
-  const sending = r.port.save(operation(before.scope), { summary: SUMMARY, intent: 'auto' })
+  const sending = r.port.save(operation(binding), { summary: SUMMARY, intent: 'auto' })
   await setImmediate()
   // 401 之后只重签一次，然后只重发一次。
   assert.equal(r.issues.length, 2)
@@ -294,32 +396,22 @@ test('G02: 游客令牌失效收到 401 时重签一次并重发成功，授权�
   const response = await sending
   assert.equal(response.status, 201)
   // 重签只换令牌，不换授权纪元：在途轮次不会因为重签丢掉刚成功的回执。
-  assert.equal(r.port.readAuthorization()?.scope.credentialInstance, before.scope.credentialInstance)
-  assert.equal(r.port.readAuthorization()?.credentialExpiresAtMs, before.credentialExpiresAtMs)
+  const after = await guestCredential(r.port)
+  assert.equal(after.scope.credentialInstance, before.scope.credentialInstance)
+  assert.equal(after.credentialExpiresAtMs, before.credentialExpiresAtMs)
 })
 
-test('G03: 签发 404 降级为本机只存，不重试也不发成绩', async () => {
-  const r = guestRig({ issue: [{ status: 404, body: { code: 'not_found', message: 'x', details: null } }] })
-  assert.equal(r.port.readAuthorization(), undefined)
-  await setImmediate()
+test('G03: 签发 404 时提交阶段判 guest-credential，本实例不再重试，也不发成绩', async () => {
+  const r = guestRig({ kind: 'unavailable', confirmGuestRound: true, issue: [{ status: 404, body: { code: 'not_found', message: 'x', details: null } }] })
+  // 绑定照样可得：能力未交付不影响「这轮属于谁」。
+  const binding = guestBinding(r.port)
+  assert.equal(await r.port.resolveCredential(binding, DEADLINE), undefined)
+  assert.equal(r.port.lastReportingFailure(), 'guest-credential')
   // 端点不存在：本实例不再尝试签发。
-  assert.equal(r.port.readAuthorization(), undefined)
-  await setImmediate()
-  assert.equal(r.port.readAuthorization(), undefined)
+  assert.equal(await r.port.resolveCredential(binding, DEADLINE), undefined)
   assert.equal(r.issues.length, 1)
 
-  // 没有可用凭证时，游客轮不出站。
-  const scope = {
-    deployment: DEPLOYMENT,
-    apiTarget: ORIGIN,
-    appId: APP_ID,
-    subjectKind: 'guest' as const,
-    subjectId: 'guest',
-    credentialInstance: Object.freeze({}),
-    continuity: Object.freeze({}),
-  }
-  await assert.rejects(r.port.save(operation(scope), { summary: SUMMARY, intent: 'auto' }), /reporting scope changed/)
-  await assert.rejects(r.port.readSaveReceipt(operation(scope)), /reporting scope changed/)
+  await assert.rejects(r.port.save(operation(binding), { summary: SUMMARY, intent: 'auto' }), /reporting credential unavailable/)
   assert.equal(r.guestCalls.length, 0)
 })
 
@@ -330,22 +422,22 @@ test('G04: 签发 429 按 Retry-After 退避，退避期内不签发不上报，
       credential('guest-token-late'),
     ],
   })
-  assert.equal(r.port.readAuthorization(), undefined)
-  await setImmediate()
+  const binding = guestBinding(r.port)
+  assert.equal(await r.port.resolveCredential(binding, DEADLINE), undefined)
+  assert.equal(r.port.lastReportingFailure(), 'guest-credential')
   assert.equal(r.issues.length, 1)
 
   // 退避期内：本轮不上报，也不再签发。
   r.setNow(NOW + 6_000)
-  assert.equal(r.port.readAuthorization(), undefined)
-  await setImmediate()
+  assert.equal(await r.port.resolveCredential(binding, NOW + 6_000 + POLICY.maxSubmitAgeMs), undefined)
   assert.equal(r.issues.length, 1)
 
-  // 退避到期后可以重签；拿到凭证才给授权。
+  // 退避到期后可以重签；拿到凭证才给出授权。
   r.setNow(NOW + 7_000)
-  assert.equal(r.port.readAuthorization(), undefined)
-  await setImmediate()
+  const resolved = await r.port.resolveCredential(binding, NOW + 7_000 + POLICY.maxSubmitAgeMs)
+  assert.ok(resolved)
+  assert.equal(resolved.scope.subjectId, 'guest')
   assert.equal(r.issues.length, 2)
-  assert.equal(guestScope(r.port).subjectId, 'guest')
 })
 
 test('G05: 退出登录后没有成员会话，本轮决定按游客上报即签发并以 PrecisionGuest 保存成功', async () => {
@@ -355,36 +447,37 @@ test('G05: 退出登录后没有成员会话，本轮决定按游客上报即签
     issue: [credential('guest-token-after-signout')],
     saves: [{ status: 201, body: APPLIED }],
   })
-  // 成员状态：授权来自成员会话。
-  const memberAuthorization = r.port.readAuthorization()
-  assert.ok(memberAuthorization)
-  assert.equal(memberAuthorization.scope.subjectKind, 'member')
+  // 成员状态：绑定来自成员会话，一次都不签发游客凭证。
+  const memberBinding = r.port.readBinding()
+  assert.ok(memberBinding)
+  assert.equal(memberBinding.subjectKind, 'member')
   assert.equal(r.confirmations(), 0)
+  assert.equal(r.issues.length, 0)
 
   // 退出：内核先落到 unavailable，端口按组合方的显式决定确认游客。
   r.signOut()
-  assert.equal(r.port.readAuthorization(), undefined)
+  const binding = guestBinding(r.port)
   assert.equal(r.confirmations(), 1)
   assert.equal(r.kind(), 'guest')
-  await setImmediate()
 
-  const scope = guestScope(r.port)
-  const sending = r.port.save(operation(scope), { summary: SUMMARY, intent: 'auto' })
+  const sending = r.port.save(operation(binding), { summary: SUMMARY, intent: 'auto' })
+  await setImmediate()
   assert.equal(r.guestCalls.length, 1)
   assert.equal(r.guestCalls[0]?.token, 'guest-token-after-signout')
   const response = await sending
   assert.equal(response.status, 201)
-  assert.equal(response.scope, scope)
 })
 
 test('G06: 成员路径不受影响，仍走唯一 Bearer 出口且不签发游客凭证', async () => {
   const r = guestRig({ kind: 'member', memberSaves: [{ status: 201, body: APPLIED }] })
-  const authorization = r.port.readAuthorization()
-  assert.ok(authorization)
-  assert.equal(authorization.scope.subjectKind, 'member')
-  assert.equal(authorization.scope.subjectId, MEMBER)
+  const binding = r.port.readBinding()
+  assert.ok(binding)
+  assert.equal(binding.subjectKind, 'member')
+  assert.equal(binding.subjectId, MEMBER)
+  const resolved = await r.port.resolveCredential(binding, DEADLINE)
+  assert.ok(resolved)
 
-  const response = await r.port.save(operation(authorization.scope), { summary: SUMMARY, intent: 'auto' })
+  const response = await r.port.save(operation(binding), { summary: SUMMARY, intent: 'auto' })
   assert.equal(response.status, 201)
   assert.equal(r.memberCalls.length, 1)
   // 成员轮一次都不碰游客出口，也不签发游客凭证。
@@ -392,69 +485,73 @@ test('G06: 成员路径不受影响，仍走唯一 Bearer 出口且不签发游�
   assert.deepEqual(r.issues, [])
 })
 
-test('G07: 游客实测经原轮模块保存成功并带 intent:"auto"；凭证未就绪的首轮仍只存本机', async () => {
+test('G07: 签发耗时 2 秒、测速 10 秒时，首轮经原轮模块上报成功（不再落成本机只存）', async () => {
   const r = guestRig({
-    issue: [credential('guest-token-round')],
-    // 回执必须回填真实轮次 id：保存回执按原键绑定，抄错键就不能算已保存。
-    saves: [request => ({
-      status: 201,
-      body: {
-        action: 'save',
-        key: request.path.split('/').at(-1),
-        outcome: 'applied',
-        appliedAtMs: NOW - 500,
-        result: {
-          resultId: 'd0000000-0000-4000-8000-000000000002',
-          resultRevision: 'fixture-revision-1',
-          retainedUntilMs: NOW + CREDENTIAL_TTL_MS,
-          comparisonKey: 'fixture-comparison-key',
-        },
-      },
-    })],
+    kind: 'unavailable',
+    confirmGuestRound: true,
+    issueDelayMs: 2_000,
+    issue: [credential('guest-token-slow')],
+    saves: [appliedReply],
   })
-  // 安全 UUID 池是异步填充的：先用一次立即调度让池非空。
   await setImmediate()
 
-  const reporting = createOriginalRoundReporting({
-    now: () => NOW,
-    createSecureUuidV4: () => r.port.createSecureUuidV4(),
-    readAuthorization: () => r.port.readAuthorization(),
-    readSaveRegistration: (scope, nodeId, methodId) => r.port.readSaveRegistration(scope, nodeId, methodId),
-    startMeasurement: generation => ({
-      result: Promise.resolve({
-        kind: 'qualified' as const,
-        generation,
-        nodeId: SUMMARY.nodeId,
-        methodId: SUMMARY.methodId,
-        completedAtMs: NOW,
-        download: { bytes: 64_000, elapsedMs: 1_000, limited: false },
-        upload: { bytes: 128_000, elapsedMs: 1_000, limited: false },
-        latencyMs: SUMMARY.latencyMs,
-      }),
-      cancel() {},
-    }),
-    save: (operation, body) => r.port.save(operation, body),
-    readSaveReceipt: operation => r.port.readSaveReceipt(operation),
-    resolveApprovedMethod: (scope, completion) => r.port.resolveApprovedMethod(scope, completion),
-    subscribeInvalidation: invalidate => r.port.subscribeInvalidation(invalidate),
-  })
+  let startedAt = 0
+  const reporting = roundReporting(r, { onStart: () => startedAt = r.now() })
+  const round = reporting.startRound()
+  // 起测同步开始：签发还没回执，测速不等它。
+  assert.equal(startedAt, NOW)
+  assert.equal(r.issues.length, 0)
 
-  // 首轮：还没有游客凭证，本轮按本机只存处理（签发已在这一轮触发）。
-  const first = reporting.startRound()
-  await first.localResult
-  await first.dispatch()
-  assert.equal(first.status().kind, 'local-only')
-  assert.equal(r.issues.length, 1)
-  await setImmediate()
+  await round.localResult
+  assert.equal(round.status().kind, 'ready')
 
-  // 第二轮：凭证已缓存，游客轮经原轮模块真实出站并拿到已应用回执。
-  const second = reporting.startRound()
-  await second.localResult
-  assert.equal(second.status().kind, 'ready')
-  const dispatched = second.dispatch()
-  assert.equal(r.guestCalls.length, 1)
-  assert.equal(r.guestCalls[0]?.token, 'guest-token-round')
-  assert.equal(r.guestCalls[0]?.request.body?.intent, 'auto')
+  // 提交阶段等签发：2 秒后回执到达，本轮仍然上报成功。
+  const dispatched = round.dispatch()
+  await r.advance(2_000)
   await dispatched
-  assert.equal(second.status().kind, 'confirmed')
+  assert.equal(round.status().kind, 'confirmed')
+  assert.equal(r.guestCalls[0]?.token, 'guest-token-slow')
+  assert.equal(r.guestCalls[0]?.request.body?.intent, 'auto')
+  assert.equal(r.port.lastReportingFailure(), undefined)
+})
+
+test('G08: 签发始终不回执时等待有上限，本轮判 guest-credential，且测速启动不受影响', async () => {
+  const r = guestRig({ kind: 'unavailable', confirmGuestRound: true, issueNeverArrives: true })
+  await setImmediate()
+
+  let measured = false
+  const reporting = roundReporting(r, { onStart: () => measured = true })
+  const round = reporting.startRound()
+  // 起测同步开始，没有被签发拖住。
+  assert.equal(measured, true)
+  await round.localResult
+  assert.equal(round.status().kind, 'ready')
+
+  const dispatched = round.dispatch()
+  // 等待上限取「本轮窗口剩余」与「一次 Hub 请求超时」的较小者：这里推进到超时。
+  await r.advance(31_000)
+  await dispatched
+  assert.equal(round.status().kind, 'local-only')
+  assert.equal(r.port.lastReportingFailure(), 'guest-credential')
+  assert.equal(r.guestCalls.length, 0)
+  assert.equal(r.issues.length, 1)
+})
+
+test('G09: 凭证池在端口实例内，实例重建后首轮仍在提交时重新签发并上报成功', async () => {
+  const first = guestRig({ kind: 'unavailable', confirmGuestRound: true, issue: [credential('guest-token-page-1')] })
+  await setImmediate()
+  assert.equal((await guestCredential(first.port)).scope.subjectKind, 'guest')
+  assert.equal(first.issues.length, 1)
+
+  // 页面重载 / 端口重建：新实例没有任何缓存凭证，但绑定照样可得，提交时重新签发。
+  const rebuilt = guestRig({ kind: 'guest', confirmGuestRound: true, issue: [credential('guest-token-page-2')], saves: [appliedReply] })
+  await setImmediate()
+  const reporting = roundReporting(rebuilt)
+  const round = reporting.startRound()
+  await round.localResult
+  assert.equal(round.status().kind, 'ready', '重建端口后首轮不得再落成本机只存')
+  await round.dispatch()
+  assert.equal(round.status().kind, 'confirmed')
+  assert.equal(rebuilt.issues.length, 1)
+  assert.equal(rebuilt.guestCalls[0]?.token, 'guest-token-page-2')
 })

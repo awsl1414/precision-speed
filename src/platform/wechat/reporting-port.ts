@@ -1,5 +1,5 @@
 import type { OwnResultsScope, OwnResultsSessionPort } from '../../features/history/hub-results-client.ts'
-import type { ReportingAuthorization, ReportingFailureKind, ReportingScope, SaveBody, SaveOperation, ScopedResponse } from '../../features/result-reporting/contracts.ts'
+import type { ReportingBinding, ReportingCredential, ReportingFailureKind, ReportingScope, SaveBody, SaveOperation, ScopedResponse } from '../../features/result-reporting/contracts.ts'
 import type { V1Completion } from '../../features/speed-test/home/v1-round.ts'
 import type { GuestCredentialTransport } from '../hub/guest-credential.ts'
 import type { GuestConfirmation } from '../hub/index.ts'
@@ -8,6 +8,7 @@ import type { TrustedReporting } from '../speed-test/reporting.ts'
 import { isSaveBody } from '../../features/result-reporting/contracts.ts'
 import { issueGuestCredential } from '../hub/guest-credential.ts'
 import { REPORTING_READING_LIMITS } from '../speed-test/reporting.ts'
+import { HUB_REQUEST_TIMEOUT_MS } from './hub-timeout.ts'
 
 // 成绩出口与历史页共用同一条本人成绩出口；这里只按 Hub 合同拼路径、复核作用域，
 // 不解码业务回执——回执判定仍留在 `features/result-reporting`。
@@ -18,6 +19,18 @@ const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const GUEST_SUBJECT = 'guest'
 // 429 未给出 `Retry-After` 时的退避长度：本轮不上报，退避到期后再签发。
 const GUEST_RETRY_FALLBACK_MS = 60_000
+
+/**
+ * 等签发的一次上限：与一次 Hub 请求同一个超时，并再受本轮窗口剩余时间约束。
+ * 取更小的那个：签发超过一轮提交窗就不该再等，等到也已经超过可提交时间。
+ */
+const GUEST_ISSUE_TIMEOUT_MS = HUB_REQUEST_TIMEOUT_MS
+
+/** 宿主定时器：只用来给「等签发」加上限，不需要与测速时钟对齐。 */
+function hostSchedule(delayMs: number, run: () => void): () => void {
+  const timer = setTimeout(run, delayMs)
+  return () => clearTimeout(timer)
+}
 
 export interface WechatReportingSources {
   /** 与历史页共用的本人成绩会话；`credentialInstance` / `continuity` 由它维护。 */
@@ -37,6 +50,11 @@ export interface WechatReportingSources {
   readonly policy: { readonly maxSubmitAgeMs: number, readonly receiptWindowMs: number }
   /** 可信绝对毫秒时钟。 */
   readonly now?: () => number
+  /**
+   * 给「等签发」加上限的定时器；缺省用宿主 `setTimeout`。
+   * 宿主测试注入可控实现，避免真等 31 秒。
+   */
+  readonly schedule?: (delayMs: number, run: () => void) => () => void
   /** 宿主安全随机源；缺省用 `wx.getRandomValues`。池空时端口显式返回 undefined。 */
   readonly random?: (length: number) => Promise<Uint8Array>
   /**
@@ -84,6 +102,16 @@ function sameIdentity(scope: ReportingScope, session: OwnResultsScope, sources: 
     && scope.subjectId === session.subjectId
     && scope.credentialInstance === session.credentialInstance
     && scope.continuity === session.continuity
+}
+
+/**
+ * 绑定与本人成绩会话是同一份身份：部署、API 目标、应用与主体相等。
+ * 引用标记不属于绑定：它们是凭证的属性，在提交时由 `memberCredential` 现取。
+ */
+function sameBindingIdentity(binding: ReportingBinding, session: OwnResultsScope, sources: WechatReportingSources): boolean {
+  return binding.deployment === sources.deployment && binding.apiTarget === sources.apiTarget
+    && binding.appId === sources.appId && binding.subjectKind === 'member'
+    && binding.subjectId === session.subjectId
 }
 
 function sameGuestIdentity(scope: ReportingScope, epoch: GuestEpoch, sources: WechatReportingSources): boolean {
@@ -175,14 +203,16 @@ interface GuestEpoch {
 /**
  * 把 Hub 结果出口装成首页要求的可信上报端口。
  *
- * 出站顺序按 `features/result-reporting/README.md`：先让成绩核心按实际选中的精确作用域调用
- * `authorizeSend(exactScope)`，返回 true 后在同一同步段取当前成员凭证并发出一次 `requestOnce`；
- * 两次之间没有 await，也不重试、不换凭证、不降级为匿名。成绩核心始终看不到 token，
- * 端口只用 `scope` 决定响应归属。
+ * 身份与凭证分两段：起测时 `readBinding()` 只交身份（这轮属于谁），提交时
+ * `resolveCredential(binding, deadlineMs)` 再解析凭证（手上有没有 token）。
+ * 出站顺序按 `features/result-reporting/README.md`：先解析凭证，再让成绩核心用该凭证调用
+ * `authorizeSend(credential)`，返回 true 后在同一同步段取绑定并发出一次；这两步之间没有 await，
+ * 也不重试、不换凭证、不降级为匿名。成绩核心始终看不到 token，端口只用 `scope` 决定响应归属。
  */
 export function createWechatReportingPort(sources: WechatReportingSources): TrustedReporting {
   const { session, results } = sources
   const now = sources.now ?? Date.now
+  const schedule = sources.schedule ?? hostSchedule
   const createSecureUuidV4 = createUuidPool(sources.random ?? hostRandom)
   const policy = Object.freeze({
     maxSubmitAgeMs: sources.policy.maxSubmitAgeMs,
@@ -227,11 +257,11 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
     recordedFailure = { kind: reason, stage: 'outbound' }
   }
 
-  function granted(authorization: ReportingAuthorization): ReportingAuthorization {
+  function granted<T>(value: T): T {
     if (recordedFailure?.stage === 'authorization') {
       recordedFailure = undefined
     }
-    return authorization
+    return value
   }
 
   function readGuestSnapshot() {
@@ -299,47 +329,41 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
   }
 
   /**
-   * 游客授权：只在内核快照确实是 `guest` 且本端口已经持有未过期的游客凭证时给出。
-   * 没有凭证时这里只触发一次异步签发，本轮按「本机只存」处理——首轮可能不上报，
-   * 但从下一轮起凭证已缓存，同一天内不再重签。
+   * 快照换代（离开游客又回来）后旧凭证不再对应当前匿名桶，丢弃重来。
+   * 绑定捕获与凭证解析共用这一段，两处对代次的判断必须一致。
    */
-  function readGuestAuthorization(): ReportingAuthorization | undefined {
-    const snapshot = readGuestSnapshot()
-    if (!snapshot) {
-      return refuseAuthorization('signed-out')
-    }
-    // 快照换代（离开游客又回来）后旧凭证不再对应当前匿名桶，丢弃重来。
-    if (guestGeneration !== snapshot.generation) {
-      guestGeneration = snapshot.generation
+  function syncGuestGeneration(generation: number): void {
+    if (guestGeneration !== generation) {
+      guestGeneration = generation
       guestEpoch = undefined
       guestToken = undefined
     }
-    const epoch = readGuestEpoch()
-    if (!epoch || !guestToken) {
-      void issueGuestToken()
-      // 首轮签发必然落空：这轮来不及上报，但已发起签发，下一轮起有凭证。
-      return refuseAuthorization('guest-pending')
-    }
-    if (!Number.isSafeInteger(policy.maxSubmitAgeMs) || policy.maxSubmitAgeMs <= 0
-      || !Number.isSafeInteger(policy.receiptWindowMs) || policy.receiptWindowMs <= 0) {
-      return refuseAuthorization('unavailable')
-    }
-    return granted({
-      scope: {
-        deployment: sources.deployment,
-        apiTarget: sources.apiTarget,
-        appId: sources.appId,
-        subjectKind: 'guest',
-        subjectId: GUEST_SUBJECT,
-        credentialInstance: epoch.credentialInstance,
-        continuity: epoch.continuity,
-      },
-      credentialExpiresAtMs: epoch.expiresAtMs,
-      policy: Object.freeze({ expiresAtMs: epoch.expiresAtMs, ...policy }),
-    })
   }
 
-  function readAuthorization(): ReportingAuthorization | undefined {
+  function policyUsable(): boolean {
+    return Number.isSafeInteger(policy.maxSubmitAgeMs) && policy.maxSubmitAgeMs > 0
+      && Number.isSafeInteger(policy.receiptWindowMs) && policy.receiptWindowMs > 0
+  }
+
+  function bindingIdentity(): Pick<ReportingBinding, 'deployment' | 'apiTarget' | 'appId' | 'policy'> | undefined {
+    return policyUsable()
+      ? {
+          deployment: sources.deployment,
+          apiTarget: sources.apiTarget,
+          appId: sources.appId,
+          policy: Object.freeze({ maxSubmitAgeMs: policy.maxSubmitAgeMs, receiptWindowMs: policy.receiptWindowMs }),
+        }
+      : undefined
+  }
+
+  /**
+   * 起测时捕获身份绑定：只需要身份，不需要凭证。
+   *
+   * 这是与「凭证解析」拆开的起点。旧实现把两者压进同一个同步捕获点，于是游客凭证还没签发
+   * 就等于「这轮不能上报」，而签发其实几百毫秒后就完成了——首轮必然失败。
+   * 这里只确认这轮属于谁（成员还是游客、哪个部署与应用），凭证留给提交时解析。
+   */
+  function readBinding(): ReportingBinding | undefined {
     const snapshot = tryRead(() => results.current())
     if (snapshot?.kind === 'unavailable') {
       // 内核按约定不把冷启动、退出和 401 自动当成游客。这里只在组合方给出
@@ -356,29 +380,101 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
       }
     }
     const latest = tryRead(() => results.current())
+    const identity = bindingIdentity()
+    if (!identity) {
+      return refuseAuthorization('unavailable')
+    }
     if (latest?.kind === 'guest') {
-      return readGuestAuthorization()
+      syncGuestGeneration(latest.generation)
+      return granted({ ...identity, subjectKind: 'guest', subjectId: GUEST_SUBJECT })
     }
     if (latest?.kind !== 'member') {
       return refuseAuthorization('signed-out')
     }
-    const at = tryRead(now)
-    if (!isTime(at)) {
-      return refuseAuthorization('unavailable')
-    }
     const scope = currentScope()
     if (!scope || latest.userId !== scope.subjectId) {
+      return refuseAuthorization('scope-mismatch')
+    }
+    return granted({ ...identity, subjectKind: 'member', subjectId: scope.subjectId })
+  }
+
+  /**
+   * 等一次签发，上限是「本轮窗口剩余」与「一次 Hub 请求超时」中较小者。
+   *
+   * 等待只发生在提交阶段：起测从不等待签发。签发失败、退避中或窗口已过都在这里落成 `false`，
+   * 由调用方记成 `guest-credential`——不再有「签发中」这个永远不会成功的终态。
+   */
+  function awaitGuestToken(deadlineMs: number): Promise<boolean> {
+    const at = tryRead(now)
+    if (!isTime(at)) {
+      return Promise.resolve(false)
+    }
+    const budget = Math.min(deadlineMs - at, GUEST_ISSUE_TIMEOUT_MS)
+    if (!(budget > 0)) {
+      return Promise.resolve(false)
+    }
+    const issuing = issueGuestToken()
+    return new Promise<boolean>((resolve) => {
+      let settled = false
+      let cancelTimer: () => void = () => {}
+      function finish(value: boolean) {
+        if (settled) {
+          return
+        }
+        settled = true
+        cancelTimer()
+        resolve(value)
+      }
+      cancelTimer = schedule(budget, () => finish(false))
+      void issuing.then(finish, () => finish(false))
+    })
+  }
+
+  async function guestCredential(deadlineMs: number): Promise<ReportingCredential | undefined> {
+    const snapshot = readGuestSnapshot()
+    if (!snapshot) {
+      return refuseAuthorization('signed-out')
+    }
+    syncGuestGeneration(snapshot.generation)
+    if (!readGuestEpoch() || !guestToken) {
+      // 手上没有凭证就在这里等签发；等不到就是「凭证没拿到」，不是「还在签发」。
+      const issued = await awaitGuestToken(deadlineMs)
+      if (!issued) {
+        return refuseAuthorization('guest-credential')
+      }
+    }
+    const epoch = readGuestEpoch()
+    if (!epoch || !guestToken || !readGuestSnapshot()) {
+      return refuseAuthorization('guest-credential')
+    }
+    return {
+      scope: {
+        deployment: sources.deployment,
+        apiTarget: sources.apiTarget,
+        appId: sources.appId,
+        subjectKind: 'guest',
+        subjectId: GUEST_SUBJECT,
+        credentialInstance: epoch.credentialInstance,
+        continuity: epoch.continuity,
+      },
+      credentialExpiresAtMs: epoch.expiresAtMs,
+    }
+  }
+
+  function memberCredential(binding: ReportingBinding, at: number): ReportingCredential | undefined {
+    const snapshot = tryRead(() => results.current())
+    if (snapshot?.kind !== 'member' || snapshot.userId !== binding.subjectId) {
+      return refuseAuthorization('signed-out')
+    }
+    const scope = currentScope()
+    if (!scope || scope.subjectId !== binding.subjectId || !sameBindingIdentity(binding, scope, sources)) {
       return refuseAuthorization('scope-mismatch')
     }
     const credentialExpiresAtMs = tryRead(() => results.credentialExpiresAtMs?.())
     if (!isTime(credentialExpiresAtMs) || at >= credentialExpiresAtMs) {
       return refuseAuthorization('credential-expired')
     }
-    if (!Number.isSafeInteger(policy.maxSubmitAgeMs) || policy.maxSubmitAgeMs <= 0
-      || !Number.isSafeInteger(policy.receiptWindowMs) || policy.receiptWindowMs <= 0) {
-      return refuseAuthorization('unavailable')
-    }
-    return granted({
+    return {
       scope: {
         deployment: sources.deployment,
         apiTarget: sources.apiTarget,
@@ -388,14 +484,37 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
         credentialInstance: scope.credentialInstance,
         continuity: scope.continuity,
       },
-      // 部署配置已删除独立的政策截止：授权随当前凭证实例到期，不再有更长的本地有效期。
+      // 部署配置已删除独立的政策截止：凭证随当前凭证实例到期，不再有更长的本地有效期。
       credentialExpiresAtMs,
-      policy: Object.freeze({ expiresAtMs: credentialExpiresAtMs, ...policy }),
-    })
+    }
   }
 
-  function send(request: HubResultsRequest, operation: SaveOperation): Promise<ScopedResponse> {
-    const scope = operation.scope
+  /**
+   * 提交时按绑定解析凭证。成员是同步读取，游客缺令牌时在这里等签发。
+   * 绑定与端口装配不一致时按 `scope-mismatch` 拒绝：绑定是测速时捕获的，不能被后来的装配改写。
+   */
+  async function resolveCredential(binding: ReportingBinding, deadlineMs: number): Promise<ReportingCredential | undefined> {
+    try {
+      const at = tryRead(now)
+      if (!isTime(at) || at >= deadlineMs) {
+        return refuseAuthorization('unavailable')
+      }
+      if (binding.deployment !== sources.deployment || binding.apiTarget !== sources.apiTarget
+        || binding.appId !== sources.appId) {
+        return refuseAuthorization('scope-mismatch')
+      }
+      return binding.subjectKind === 'guest'
+        ? await guestCredential(deadlineMs)
+        : memberCredential(binding, at)
+    }
+    catch {
+      // 解析链上的异常只意味着「这轮拿不到凭证」，不得变成未处理的 rejection。
+      return refuseAuthorization('unavailable')
+    }
+  }
+
+  function send(request: HubResultsRequest, credential: ReportingCredential): Promise<ScopedResponse> {
+    const scope = credential.scope
     const sessionScope = currentScope()
     const snapshot = tryRead(() => results.current())
     if (!sessionScope || snapshot?.kind !== 'member' || snapshot.userId !== scope.subjectId
@@ -429,8 +548,8 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
    * 401 说明令牌过期或失效：重签一次并只重发一次；重签不成则把 401 交回成绩核心，
    * 由它按「未上报」收敛，端口不自作主张重试。
    */
-  function sendAsGuest(request: HubResultsRequest, operation: SaveOperation): Promise<ScopedResponse> {
-    const scope = operation.scope
+  function sendAsGuest(request: HubResultsRequest, credential: ReportingCredential): Promise<ScopedResponse> {
+    const scope = credential.scope
     const asGuest = results.requestAsGuest
     const epoch = readGuestEpoch()
     const token = guestToken
@@ -477,13 +596,19 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
    * 最终出站复核：这是排队与拦截器之后的唯一复位点，必须用实际选中的精确作用域。
    * 成员走唯一 Bearer，游客走上报专用的 PrecisionGuest 令牌，两条路径都不再把凭证交给成绩核心。
    */
-  function dispatch(request: HubResultsRequest, operation: SaveOperation): Promise<ScopedResponse> {
-    if (!operation.authorizeSend(operation.scope)) {
-      return Promise.reject(new Error('reporting egress refused'))
+  async function dispatch(request: HubResultsRequest, operation: SaveOperation): Promise<ScopedResponse> {
+    // 提交阶段才解析凭证：游客在这里等签发，起测从不等待。
+    const credential = await resolveCredential(operation.binding, operation.deadlineMs)
+    if (!credential) {
+      throw new Error('reporting credential unavailable')
     }
-    return operation.scope.subjectKind === 'guest'
-      ? sendAsGuest(request, operation)
-      : send(request, operation)
+    // 授权自检与出站必须在同一同步段：中间不得有 await，否则凭证可能已被替换。
+    if (!operation.authorizeSend(credential)) {
+      throw new Error('reporting egress refused')
+    }
+    return operation.binding.subjectKind === 'guest'
+      ? sendAsGuest(request, credential)
+      : send(request, credential)
   }
 
   function savePath(roundId: string): string {
@@ -495,25 +620,26 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
     deployment: sources.deployment,
     now: () => now(),
     createSecureUuidV4,
-    readAuthorization() {
-      return tryRead(readAuthorization)
+    readBinding() {
+      return tryRead(readBinding)
     },
+    resolveCredential,
     lastReportingFailure() {
       return recordedFailure?.kind
     },
-    readSaveRegistration(scope: ReportingScope, nodeId: string, methodId: string) {
+    readSaveRegistration(binding: ReportingBinding, nodeId: string, methodId: string) {
       // 只有本装配登记过的口径才有数值上限；节点只做非空形状校验，因为 Hub 已删除节点级登记。
-      return scope.appId === sources.appId && scope.deployment === sources.deployment
+      return binding.appId === sources.appId && binding.deployment === sources.deployment
         && typeof nodeId === 'string' && nodeId.length > 0
         && methodId === sources.methodId
         ? REPORTING_READING_LIMITS
         : undefined
     },
-    resolveApprovedMethod(scope: ReportingScope, completion: V1Completion) {
-      // 组合层只为已注册适配器的候选调用本端口；这里再核一次原作用域和该次完成事实的来源绑定，
+    resolveApprovedMethod(binding: ReportingBinding, completion: V1Completion) {
+      // 组合层只为已注册适配器的候选调用本端口；这里再核一次原绑定和该次完成事实的来源绑定，
       // 方法与数值上限不随候选或页面变化。
-      const valid = scope.appId === sources.appId && scope.deployment === sources.deployment
-        && scope.apiTarget === sources.apiTarget
+      const valid = binding.appId === sources.appId && binding.deployment === sources.deployment
+        && binding.apiTarget === sources.apiTarget
         && typeof completion.nodeId === 'string' && completion.nodeId.length > 0
         && typeof completion.endpointFingerprint === 'string' && completion.endpointFingerprint.length > 0
         && typeof completion.measurementRound === 'string' && completion.measurementRound.length > 0

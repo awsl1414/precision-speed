@@ -1,4 +1,4 @@
-import type { MeasurementRun, QualifiedCompletion, ReportingAuthorization, ReportingPorts, SaveBody, SaveOperation, ScopedResponse, Summary } from '../../src/features/result-reporting/contracts.ts'
+import type { MeasurementRun, QualifiedCompletion, ReportingBinding, ReportingCredential, ReportingPorts, SaveBody, SaveOperation, ScopedResponse, Summary } from '../../src/features/result-reporting/contracts.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { isSaveBody } from '../../src/features/result-reporting/contracts.ts'
@@ -32,7 +32,16 @@ function deferred<T>() {
 
 function harness(options: Partial<ReportingPorts> = {}) {
   let now = STARTED_AT
-  const authorization: ReportingAuthorization = {
+  // 夹具同时给出身份与凭证：绑定在起测捕获，凭证在提交解析。
+  const binding: ReportingBinding = {
+    deployment: 'fixture',
+    apiTarget: 'fixture-target',
+    appId: '00000000-0000-4000-8000-000000000001',
+    subjectKind: 'guest',
+    subjectId: 'A',
+    policy: { maxSubmitAgeMs: POLICY.maxSubmitAgeMs, receiptWindowMs: POLICY.receiptWindowMs },
+  }
+  const authorization: ReportingCredential = {
     scope: {
       deployment: 'fixture',
       apiTarget: 'fixture-target',
@@ -43,7 +52,6 @@ function harness(options: Partial<ReportingPorts> = {}) {
       continuity: {},
     },
     credentialExpiresAtMs: POLICY.expiresAtMs,
-    policy: POLICY,
   }
   const fact = (generation: QualifiedCompletion['generation']): QualifiedCompletion => ({
     kind: 'qualified',
@@ -69,7 +77,10 @@ function harness(options: Partial<ReportingPorts> = {}) {
   }
   const reporter = createOriginalRoundReporting({
     now: () => now,
-    readAuthorization: () => authorization,
+    readBinding: () => binding,
+    async resolveCredential() {
+      return now < authorization.credentialExpiresAtMs ? authorization : undefined
+    },
     createSecureUuidV4: () => ROUND_ID,
     readSaveRegistration: () => REGISTRATION,
     startMeasurement(next): MeasurementRun {
@@ -78,14 +89,14 @@ function harness(options: Partial<ReportingPorts> = {}) {
       return { result: completion.result, cancel() {} }
     },
     async save(operation, body) {
-      if (!operation.authorizeSend(authorization.scope)) {
+      if (!operation.authorizeSend(authorization)) {
         throw new Error('blocked')
       }
       writes.push({ operation, body })
       return response.result
     },
     async readSaveReceipt(operation) {
-      if (!operation.authorizeSend(authorization.scope)) {
+      if (!operation.authorizeSend(authorization)) {
         throw new Error('blocked')
       }
       reads.push(operation)
@@ -127,6 +138,7 @@ test('保存正文只有 summary 与 intent：旧 consentRevision 不再构造�
   assert.deepEqual(await round.localResult, SUMMARY)
   assert.equal(round.status().kind, 'ready')
   const writing = round.dispatch()
+  await Promise.resolve()
   assert.equal(h.writes.length, 1)
   // 测速结束的自动上报固定用 `auto`；`explicit` 只用于历史里手动选择上传。
   assert.deepEqual(h.writes[0]?.body, { summary: SUMMARY, intent: 'auto' })

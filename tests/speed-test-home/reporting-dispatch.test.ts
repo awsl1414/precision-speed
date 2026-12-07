@@ -1,4 +1,4 @@
-import type { ReportingAuthorization, SaveBody, SaveOperation, ScopedResponse } from '../../src/features/result-reporting/contracts.ts'
+import type { ReportingBinding, ReportingCredential, SaveBody, SaveOperation, ScopedResponse } from '../../src/features/result-reporting/contracts.ts'
 import type { SpeedTestDependencies } from '../../src/features/speed-test/contracts.ts'
 import type { V1MeasurementAdapter } from '../../src/features/speed-test/home/v1-round.ts'
 import type { CandidateResponse } from '../../src/platform/speed-test/candidate-source-v1.ts'
@@ -93,28 +93,41 @@ function reportRig(kind: 'guest' | 'member' = 'member') {
     credentialInstance: {},
     continuity: {},
   }
-  const original: ReportingAuthorization = {
+  const binding: ReportingBinding = {
+    deployment: DEPLOYMENT,
+    apiTarget: ORIGIN,
+    appId: APP_ID,
+    subjectKind: kind,
+    subjectId: 'subject-a',
+    policy: { maxSubmitAgeMs: 3_600_000, receiptWindowMs: 604_800_000 },
+  }
+  const credential: ReportingCredential = {
     scope,
     credentialExpiresAtMs: CLOCK_BASE + 86_400_000,
-    policy: { expiresAtMs: CLOCK_BASE + 86_400_000, maxSubmitAgeMs: 3_600_000, receiptWindowMs: 604_800_000 },
   }
+  // 夹具同时给出「身份」与「凭证」两件东西：绑定在起测捕获，凭证在提交解析。
+  const original = { scope, binding, credential }
   const writes: { operation: SaveOperation, body: SaveBody }[] = []
   const reads: string[] = []
   const reply = pending<ScopedResponse>()
   const listeners = new Set<() => void>()
-  let auth: ReportingAuthorization | undefined = original
+  let currentBinding: ReportingBinding | undefined = binding
+  let currentCredential: ReportingCredential | undefined = credential
   const accept = (operation: SaveOperation) => {
-    assert.ok(auth)
-    assert.equal(operation.authorizeSend(auth.scope), true)
+    assert.ok(currentCredential)
+    assert.equal(operation.authorizeSend(currentCredential), true)
     // 同一动作只能经授权一次：重复调用必须被拒。
-    assert.equal(operation.authorizeSend(auth.scope), false)
+    assert.equal(operation.authorizeSend(currentCredential), false)
   }
   return {
     original,
     writes,
     reads,
     reply,
-    setAuth: (next?: ReportingAuthorization) => auth = next,
+    /** 凭证层面的变化：撤销、过期、恢复。身份不变，本轮仍然是同一轮。 */
+    setCredential: (next?: ReportingCredential) => currentCredential = next,
+    /** 身份层面的变化：换号、换主体。起测绑定对不上就必须作废。 */
+    setBinding: (next?: ReportingBinding) => currentBinding = next,
     invalidate() {
       for (const listener of listeners) {
         listener()
@@ -126,12 +139,20 @@ function reportRig(kind: 'guest' | 'member' = 'member') {
         appId: APP_ID,
         deployment: DEPLOYMENT,
         now,
-        readAuthorization: () => auth,
+        readBinding: () => currentBinding,
+        async resolveCredential(target, deadlineMs) {
+          if (!currentBinding || !currentCredential || deadlineMs <= now()) {
+            return undefined
+          }
+          // 解析只按身份：绑定与凭证的主体对不上时由轮次自己拒绝出站。
+          assert.equal(target.subjectId, currentBinding.subjectId)
+          return currentCredential
+        },
         lastReportingFailure: () => undefined,
         createSecureUuidV4: () => ROUND_ID,
         readSaveRegistration: (_, nodeId, methodId) => nodeId === NODE_ID && methodId === METHOD_ID ? REPORTING_READING_LIMITS : undefined,
-        resolveApprovedMethod(scopeValue, fact) {
-          assert.equal(scopeValue.subjectId, original.scope.subjectId)
+        resolveApprovedMethod(bindingValue, fact) {
+          assert.equal(bindingValue.subjectId, original.binding.subjectId)
           assert.equal(fact.nodeId, NODE_ID)
           assert.equal(fact.endpointFingerprint, FINGERPRINT)
           assert.equal(fact.measurementRound, 'hub-local-1')
@@ -144,14 +165,20 @@ function reportRig(kind: 'guest' | 'member' = 'member') {
           }
         },
         async save(operation, body) {
+          if (!currentCredential) {
+            throw new Error('reporting credential unavailable')
+          }
           accept(operation)
           writes.push({ operation, body })
           return reply.result
         },
         async readSaveReceipt(operation) {
+          if (!currentCredential) {
+            throw new Error('reporting credential unavailable')
+          }
           accept(operation)
           reads.push(operation.roundId)
-          return { scope: operation.scope, status: 200, body: appliedReceipt }
+          return { scope: currentCredential.scope, status: 200, body: appliedReceipt }
         },
       }
     },
@@ -339,7 +366,7 @@ test('R02: 换号触发失效，迟到的原轮回执不被采用', async () => 
   assert.equal(report.listenerCount(), 1)
 
   // 换号：会话广播失效，上报工厂同步作废本轮。
-  report.setAuth({ ...report.original, scope: { ...report.original.scope, subjectId: 'subject-b', credentialInstance: {} } })
+  report.setBinding({ ...report.original.binding, subjectId: 'subject-b' })
   report.invalidate()
   assert.equal(r.reporting.status(), 'local-only')
 
