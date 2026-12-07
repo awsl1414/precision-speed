@@ -278,6 +278,58 @@ test('空档超过 2 倍节拍才回落待测占位', async () => {
   assert.equal(seen.filter(state => state.phase === 'download' && state.reading === null).length, 2)
 })
 
+test('段间隙内有在途传输时读数不回待测占位', async () => {
+  const r = rig()
+  const { seen } = await throughLatency(r)
+  const phase = downloadPhase(r)
+
+  // 段 1 在 300 ms 内交付 64 KiB：宿主对带 `Content-Length` 的响应不回调分块，
+  // 字节只在段完成时到达一次。
+  r.advance(300)
+  phase.limits.onProgress?.(65_536, 300)
+  const first = 65_536 * 8 / (300 * 1_000)
+  assert.equal(liveReading(r), first)
+
+  // 段 2 已发出：2.5 秒内没有任何样本，但本方向一直在传输。
+  phase.limits.onTransfer?.(true)
+  for (let index = 0; index < 5; index++) {
+    r.advance(500)
+    assert.equal(liveReading(r), first, `传输中的第 ${index + 1} 个 500 ms 不得回待测占位`)
+  }
+
+  // 段 2 完成：样本到达后按「本拍样本 − 上次发布点」的真实窗口发布，
+  // 分母含段间隙（段间等待本来就在该方向的真实耗时里）。
+  phase.limits.onProgress?.(720_896, 2_800)
+  assert.equal(liveReading(r), first)
+  r.advance(1_000)
+  assert.equal(liveReading(r), (720_896 - 65_536) * 8 / (2_500 * 1_000))
+
+  // 整个下载阶段只在进入阶段时出现过一次占位。
+  assert.equal(seen.filter(state => state.phase === 'download' && state.reading === null).length, 1)
+})
+
+test('确认无在途传输的空档超过保持期仍回待测占位', async () => {
+  const r = rig()
+  const { seen } = await throughLatency(r)
+  const phase = downloadPhase(r)
+
+  r.advance(300)
+  phase.limits.onProgress?.(65_536, 300)
+  const first = 65_536 * 8 / (300 * 1_000)
+  assert.equal(liveReading(r), first)
+
+  // 传输中：1.5 秒没有样本也保留读数。
+  phase.limits.onTransfer?.(true)
+  r.advance(1_500)
+  assert.equal(liveReading(r), first)
+
+  // 本方向已无在途请求（例如链路停了、段也没有续发）：空档回到「距上次发布」的判据。
+  phase.limits.onTransfer?.(false)
+  r.advance(3_000)
+  assert.equal(liveReading(r), null)
+  assert.equal(seen.filter(state => state.phase === 'download' && state.reading === null).length, 2)
+})
+
 test('注入 500 ms 节拍：拍点与保持期都按它换算', async () => {
   const r = rig({ readingIntervalMs: 500 })
   await throughLatency(r)

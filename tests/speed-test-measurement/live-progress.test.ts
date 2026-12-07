@@ -288,6 +288,137 @@ test('分块回调与段完成回调在同一字节与耗时下产出同一读�
   assert.deepEqual(buffered.progress, [{ bytes: 4_096, elapsedMs: 400 }])
 })
 
+// 传输状态是「读数是否仍然有效」的唯一依据：宿主对带 `Content-Length` 的响应不回调分块时，
+// 一整段传输期间没有任何字节样本。这里钉住宿主看到的状态序列：请求发出即在途，
+// 段与段之间是同步续发的，不得出现「无传输」的假边沿，方向结算时必须回到无在途。
+test('适配器按方向上报在途传输状态，段间不产生无传输的假边沿', async () => {
+  const clock = fakeClock(1_000)
+  const requester = fakeRequester({ chunked: false })
+  const instance = createWechatMeasurementAdapter({ clock, request: requester.request, random: () => 0.5 })
+  const segment = 10 * 1024 * 1024
+  const events: string[] = []
+  const limits = {
+    deadlineMs: 41_000,
+    maxBytes: 2 * segment,
+    onProgress: (bytes: number) => events.push(`progress:${bytes}`),
+    onTransfer: (transferring: boolean) => events.push(`transfer:${transferring}`),
+  }
+  const operation = instance.open(
+    candidate(),
+    { ...identity, download: nodeBatchSource(), candidateDownload: candidateDownload() },
+    limits,
+  ).download(limits)
+  // 首段发出即进入在途。
+  assert.deepEqual(events, ['transfer:true'])
+
+  clock.advance(800)
+  requester.calls[0]!.options.success({ statusCode: 200, data: zeros(segment), header: {} })
+  // 段完成先报字节，再同步续发下一段：中间没有「无传输」边沿。
+  assert.deepEqual(events, ['transfer:true', `progress:${segment}`])
+
+  clock.advance(1_000)
+  requester.calls[1]!.options.success({ statusCode: 200, data: zeros(segment), header: {} })
+  await operation.result
+  assert.deepEqual(events, ['transfer:true', `progress:${segment}`, `progress:${2 * segment}`, 'transfer:false'])
+})
+
+// 全链路：真实适配器 + 候选层 + 轮次层。宿主对带 `Content-Length` 的响应不回调分块，
+// 字节只在段完成时到达一次；段长按剩余窗口估，常跑 2 秒以上。用户报的「速度 → — → 速度」
+// 就是这段间隙被当成读数失效造成的：在途期间读数必须留在仪表盘上。
+test('全链路：宿主整段不回调分块时，段间隙不把读数刷成占位', { timeout: TIMEOUT }, async () => {
+  const inner = fakeClock(1_000)
+  const clock: SpeedTestClock & { advance: (ms: number) => void } = {
+    now: inner.now,
+    calendarNow: () => 1_700_000_000_000 + inner.now(),
+    schedule: inner.schedule,
+    advance: inner.advance,
+  }
+  const requester = fakeRequester({ chunked: false })
+  const sockets = fakeConnectSocket()
+  const adapter = createWechatMeasurementAdapter({ clock, request: requester.request, connectSocket: sockets.connectSocket, random: () => 0.5, uploadSegmentBytes: 4_096 })
+  const segment = 10 * 1024 * 1024
+  const base = candidate()
+  const station: RoundCandidate = candidate({
+    budget: { ...base.budget, downloadMaxMs: 10_000, downloadMaxBytes: 8 * segment, totalMaxBytes: 8 * segment + base.budget.uploadMaxBytes },
+  })
+  const batch = { download: downloadSource(), snapshotVersion: 'fixture-release-1', measurementRound: 'gap-round', deadlineMs: 41_000, candidates: [station] }
+  const session = createV1RoundSession({
+    clock,
+    createRoundId: () => 'gap-round',
+    readIpHintConsent: () => false,
+    readConnection: async () => 'wifi',
+    subscribeConnection: () => () => {},
+    readCandidates: () => ({ result: Promise.resolve({ kind: 'ready' as const, batch }), cancel() {} }),
+    adapterFor: id => id === station.adapterId ? adapter : undefined,
+  })
+  const readings: (number | null)[] = []
+  session.subscribe((state) => {
+    if (state.status === 'running' && state.phase === 'download') {
+      readings.push(state.reading)
+    }
+  })
+  async function control(index: number, elapsedMs: number) {
+    sockets.open(index)
+    clock.advance(elapsedMs)
+    sockets.message(index, sockets.calls[index]!.sent[0]!)
+    await flush()
+  }
+  const handle = session.startRound()
+  assert.ok(handle)
+  await flush()
+  // 选点探测 + 三次延迟采样。
+  await control(0, 23)
+  for (const index of [1, 2, 3]) {
+    await control(index, 23)
+  }
+  assert.equal(session.getState().status === 'running' ? session.getState().phase : undefined, 'download')
+
+  // 稳定期预热（1.5 秒，只耗流量、不产读数）先跑完，calls[0] 是预热段。
+  for (let step = 0; step < 15; step++) {
+    clock.advance(100)
+  }
+  await flush()
+  assert.equal(requester.calls.length, 2, '预热之后应发出正式窗口的首段')
+  const probe = requester.calls[1]!
+  assert.equal(probe.options.method, 'GET')
+  assert.equal(requester.calls[1]!.listeners.length, 0, '宿主根本没有注册分块回调')
+
+  // 段 1（探测段）在 300 ms 内交付 1 MiB：首条样本立即发布。
+  clock.advance(300)
+  probe.options.success({ statusCode: 206, data: zeros(1_024 * 1_024), header: {} })
+  await flush()
+  const first = readings.at(-1)
+  assert.ok(typeof first === 'number' && first > 0, '探测段完成就应出现读数')
+  const firstAt = clock.now()
+
+  // 段 2 已发出：2.5 秒内没有任何样本，但本方向一直在传输。
+  for (let step = 0; step < 25; step++) {
+    clock.advance(100)
+    assert.equal(readings.at(-1), first, `段间隙第 ${step + 1} 个 100 ms 不得回待测占位`)
+  }
+
+  // 段 2 完成：字节按请求的区间长度交付。
+  const segmentTwo = requester.calls[2]!
+  const range = /^bytes=(\d+)-(\d+)$/.exec(segmentTwo.options.header.range ?? '')
+  assert.ok(range, `段 2 应带 Range 区间，实际 ${segmentTwo.options.header.range}`)
+  const delivered = Number(range[2]) - Number(range[1]) + 1
+  assert.ok(delivered > 0)
+  segmentTwo.options.success({ statusCode: 206, data: zeros(delivered), header: {} })
+  await flush()
+  const secondAt = clock.now()
+
+  // 下一个拍点按「本拍样本 − 上次发布点」发布，分母含段间隙。
+  for (let step = 0; step < 10; step++) {
+    clock.advance(100)
+  }
+  assert.equal(readings.at(-1), delivered * 8 / ((secondAt - firstAt) * 1_000))
+  // 整个下载阶段只在进入阶段时出现过一次占位，之后再没有占位。
+  assert.equal(readings.filter(reading => reading === null).length, 1)
+
+  handle.cancel()
+  await handle.result
+})
+
 // 宿主对带 `Content-Length` 的响应不回调分块时，段完成是唯一的字节到达信号，
 // 实时读数必须由它推进，而不是整段显示零直到方向结束。
 test('宿主不注册分块回调时，段完成仍推进实时读数且字节单调不减', async () => {

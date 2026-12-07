@@ -107,6 +107,9 @@ interface Run {
   readingTick?: () => void
   // 本阶段还没发布过读数：首条样本立即发布，同时启动节拍。
   readingFirst?: boolean
+  // 适配器报告本方向仍有请求在途。宿主对带 `Content-Length` 的响应不回调分块时，一整段
+  // 传输期间没有任何字节样本，读数是否有效只能看这个状态，不能看「多久没发布」。
+  transferring?: boolean
   // 本轮最近一次从宿主时钟读到的时间。注入时钟未必单调，所有读点都要经过 readNow。
   lastNow: number
 }
@@ -152,7 +155,8 @@ function batchBudget(candidates: readonly RoundCandidate[]): { readonly download
 
 export function createV1RoundSession(deps: Dependencies, options: ReadingOptions = {}) {
   const { clock } = deps
-  // 节拍与保持期在本轮会话内固定：每拍 `intervalMs`，空档超过 `holdMs` 回占位。
+  // 节拍与保持期在本轮会话内固定：每拍 `intervalMs` 结算一次；空档超过 `holdMs` 且本方向
+  // 已无在途请求时回待测占位（判据见 `readingLapsed`）。
   // 用例用 `options.readingIntervalMs` 注入不同配置，生产走构建期生效值。
   const intervalMs = options.readingIntervalMs === undefined
     ? CONFIGURED_READING_INTERVAL_MS
@@ -274,12 +278,19 @@ export function createV1RoundSession(deps: Dependencies, options: ReadingOptions
     run.pendingBytes = undefined
     run.pendingAt = undefined
     run.pendingLatency = undefined
+    run.transferring = undefined
     run.readingFirst = true
     progress(run, phase)
   }
 
   // 上一读数已超出保持期：空档太久，仪表盘上的值不再代表「当前速率」。
+  // 本方向仍有请求在途时不算空档：那段间隔里链路一直在传输，只是宿主没交付中间样本
+  // （带 `Content-Length` 的响应不回调分块），把这段算成空档就是用户报的读数断续。
+  // 保留多久由本方向的窗口兜底：到点结算后阶段就推进，读数不会停在一个已结束的方向上。
   function readingLapsed(run: Run, at: number): boolean {
+    if (run.transferring === true) {
+      return false
+    }
     return run.reading !== null && run.readingPublishedAt !== undefined && at - run.readingPublishedAt > holdMs
   }
 
@@ -299,21 +310,16 @@ export function createV1RoundSession(deps: Dependencies, options: ReadingOptions
       const anchorAt = run.readingAt
       const windowMs = anchorAt === undefined ? 0 : pendingAt - anchorAt
       const rate = anchorBytes === undefined ? Number.NaN : (pendingBytes - anchorBytes) * 8 / (windowMs * 1000)
-      const lapsed = readingLapsed(run, pendingAt)
       // 锚点无条件前移到本拍样本：空档里适配器仍在累计字节，把锚点留在远处会让下一拍的窗口
-      // 反复放大，读数虚高。未能结算时只前移锚点、不发布。
+      // 反复放大，读数虚高。
       run.readingBytes = pendingBytes
       run.readingAt = pendingAt
-      if (windowMs > 0 && Number.isFinite(rate) && rate > 0 && !lapsed) {
+      // 样本是刚到达的真实字节，窗口又是从锚点到它的真实耗时，所以它总能发布：
+      // 拿「距上次发布多久」把它判成失效，正是用户报的断续——段间隙里样本只在段完成时
+      // 到达一次，那一拍既丢样本又回占位。
+      if (windowMs > 0 && Number.isFinite(rate) && rate > 0) {
         run.reading = rate
         run.readingPublishedAt = pendingAt
-        publishRunning(run, phase)
-        return
-      }
-      if (lapsed) {
-        // 空档已越过保持期：本拍先回占位，样本只用来重新立锚点，下一拍才发布。
-        run.reading = null
-        run.readingPublishedAt = undefined
         publishRunning(run, phase)
       }
       return
@@ -411,6 +417,16 @@ export function createV1RoundSession(deps: Dependencies, options: ReadingOptions
     if (!run.readingTick) {
       armReadingTick(run, direction)
     }
+  }
+
+  // 适配器上报本方向是否有请求在途。它不产生读数，只决定空档判据要不要生效：
+  // 传输中的长间隔是宿主的交付方式，不是「当前速率」失效。
+  function reportTransfer(run: Run, direction: Direction, transferring: boolean) {
+    // 方向对不上说明上报来自已结束的方向，不能改写当前阶段的判定依据。
+    if (active !== run || run.phase !== direction) {
+      return
+    }
+    run.transferring = transferring
   }
 
   // 延迟阶段与吞吐阶段同一口径：首条采样立即发布，之后每拍最多刷新一次。三次采样的聚合
@@ -573,6 +589,7 @@ export function createV1RoundSession(deps: Dependencies, options: ReadingOptions
         enter(run, 'upload')
       },
       onProgress: (direction, bytes, elapsedMs) => report(run, direction, bytes, elapsedMs),
+      onTransfer: (direction, transferring) => reportTransfer(run, direction, transferring),
     }))
     if (active !== run) {
       return
