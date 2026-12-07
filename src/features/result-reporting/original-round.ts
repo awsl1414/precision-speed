@@ -140,6 +140,8 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
     // 已在途的保存在凭证到期时放弃：没有这个截止，`sending` 会一直停在「发送中」。
     let sendEnd = 0
     let state: ReportingStatus = { kind: 'local-only' }
+    // 会话被作废过（退出/换号/401/凭证刷新）。只作信号，不当作放弃本轮的理由。
+    let invalidated = false
 
     /**
      * 放弃本轮上报。
@@ -186,12 +188,19 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
           : { kind: 'session-renewed', stage: 'authorization' })
         return
       }
-      if (!binding || !current || capturedEpoch !== authorizationEpoch) {
-        // `current` 缺失时端口已在 `readBinding` 里记过更具体的原因（未登录、无出口等），
-        // 这里不覆盖它，只补「同一主体但代次变了」这一类。
-        abandonReporting(current === undefined ? undefined : { kind: 'session-renewed', stage: 'authorization' })
+      if (!binding || !current) {
+        // 身份已经读不出来。端口通常在 `readBinding` 里记过更具体的原因（未登录、无出口等），
+        // 此时不覆盖；只有「本轮被作废过、端口却没留下任何原因」才补 `session-renewed`，
+        // 否则这条路径又一次变成「没有回执也没有原因」。
+        abandonReporting(invalidated && ports.readFailure() === undefined
+          ? { kind: 'session-renewed', stage: 'authorization' }
+          : undefined)
         return
       }
+      // 走到这里主体与起测时一致，只可能差在会话代次。代次变化（重新登录、凭证刷新）
+      // **不再作废本轮**：成绩本来就属于同一个人，登录态刷新不该让一轮读数白测。
+      // 出站用当前凭证（`resolveCredential` 会按捕获的绑定重新解析），归属仍按捕获的绑定核，
+      // 所以迟到的响应不会落到别的主体上。
       return at
     }
 
@@ -342,10 +351,13 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
       recheck()
     }
     stopPrevious = cancel
-    // 会话作废（退出、换号、401、凭证刷新）必须留下分类：这里原先直接 `abandonReporting()`
-    // 不带原因，于是丢掉了唯一能告诉用户「为什么这轮没保存」的信息。
-    // 记 `session-renewed` 而不是 `scope-mismatch`：作废不等于换了主体。
-    invalidateActive = () => abandonReporting({ kind: 'session-renewed', stage: 'authorization' })
+    // 会话作废（退出、换号、401、凭证刷新）不再当场放弃本轮：
+    // 作废本身分不清「同一账号换了张凭证」与「真的换了人」，当场放弃会把前者也一起丢掉。
+    // 改为只标记，由 `recheck()` 在完成时按捕获的绑定重新判定归属：
+    // 主体仍一致就照常保存（B1），主体变了才放弃并记分类。
+    invalidateActive = () => {
+      invalidated = true
+    }
     run = tryRead(() => ports.startMeasurement(generation, () => recheck() === undefined ? undefined : binding))
     const localResult = (async () => {
       try {

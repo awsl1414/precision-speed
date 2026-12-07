@@ -260,16 +260,58 @@ test('测速期间换成另一个成员：记 scope-mismatch', async () => {
   assert.equal(switched.writes.length, 0)
 })
 
-test('会话作废（退出、401、凭证刷新）时留下分类，不再静默放弃', async () => {
-  const h = harness()
+test('会话作废且身份真的读不回来时，记 session-renewed 而非静默放弃', async () => {
+  // 退出/401 之后 `readBinding` 已经拿不到身份，端口也没留下具体原因：
+  // 这时必须补一个分类，否则用户只看到「没有保存回执」。
+  let available = true
+  const h = harness({ readBinding: () => (available ? h.binding : undefined) })
   const round = h.reporter.startRound()
-  // 会话内核在退出/换号/401 时同步广播；这条路径原先不带原因，用户只看到「没有保存回执」。
+  available = false
   h.reporter.invalidateAuthorization()
   h.complete()
   await round.localResult
   await round.dispatch()
   assert.deepEqual(h.failures, [{ kind: 'session-renewed', stage: 'authorization' }])
   assert.equal(h.writes.length, 0)
+})
+
+/*
+ * B1：同一成员的会话换代（重新登录、凭证刷新）不再作废本轮。
+ * 成绩本来就属于同一个人，登录态刷新不该让一轮读数白测；归属仍按起测捕获的绑定核。
+ * B2（游客起测→途中登录）不在此列：`subjectKind` 变了，仍必须放弃——否则用户会拿到
+ * 一张认领不了的成绩（`claim: false` 的结构性原因）。
+ */
+test('B1：同一成员途中重新登录，按捕获的绑定继续保存', async () => {
+  const h = harness()
+  const round = h.reporter.startRound()
+  h.reporter.invalidateAuthorization()
+  h.complete()
+  assert.ok(await round.localResult, '本机读数仍要保住')
+  const writing = round.dispatch()
+  await Promise.resolve()
+  assert.equal(h.writes.length, 1, '会话换代不应阻止出站')
+  // 归属仍按起测捕获的绑定：主体是 'A'，不是任何事后身份。
+  assert.equal(h.writes[0]?.operation.binding.subjectId, h.binding.subjectId)
+  h.response.resolve({ scope: h.authorization.scope, status: 201, body: h.receipt })
+  await writing
+  assert.equal(round.status().kind, 'confirmed')
+  assert.deepEqual(h.failures, [])
+})
+
+test('B2：游客起测途中登录仍放弃，并记 session-renewed', async () => {
+  // 基础绑定取默认装配的那份，避免臆造字段。
+  const base = harness().binding
+  let kind: 'guest' | 'member' = 'guest'
+  const h = harness({
+    readBinding: () => ({ ...base, subjectKind: kind, subjectId: kind === 'guest' ? 'GUEST' : 'A' }),
+  })
+  const round = h.reporter.startRound()
+  kind = 'member'
+  h.complete()
+  await round.localResult
+  await round.dispatch()
+  assert.deepEqual(h.failures, [{ kind: 'session-renewed', stage: 'authorization' }])
+  assert.equal(h.writes.length, 0, '游客→成员不能偷偷按 B1 处理')
 })
 
 test('请求没被端口放行发出且端口没记原因时，兜底记 outbound/unavailable', async () => {
