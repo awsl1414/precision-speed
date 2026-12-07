@@ -17,6 +17,12 @@ export interface SpeedTestRequest<T> {
 // 结束时的结算产出，两条路径互不写入对方的字段。
 export type SpeedTestProgressReporter = (bytes: number, elapsedMs: number) => void
 
+// 本方向的传输状态：有请求在途即为 true，全部在途请求结束即为 false。只在状态变化时回调。
+// 它存在的原因是宿主对带 `Content-Length`、无 `Transfer-Encoding: chunked` 的响应不回调分块，
+// 一整段传输期间没有任何字节样本。消费方只有拿到这个状态，才能区分「宿主没回调」与
+// 「真的没有传输」，而不是靠「多久没收到样本」推断读数是否失效。
+export type SpeedTestTransferReporter = (transferring: boolean) => void
+
 export interface SpeedTestRequestContext {
   readonly roundId: string
   readonly seq: number

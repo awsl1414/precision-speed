@@ -193,6 +193,20 @@ function ascii(body: ArrayBuffer): string {
   return text
 }
 
+// 传输状态只在翻转时上报：段与段之间是同步续发的（上一段的 `success` 里直接发下一段），
+// 中间不存在「无传输」的间隙，所以消费方拿到的是一条干净的状态序列。每个终止路径都必须报
+// false，否则仪表盘会停在本方向的最后读数上不再失效。
+function transferReporter(limits: PhaseLimits): (active: boolean) => void {
+  let transferring = false
+  return (active) => {
+    if (transferring === active) {
+      return
+    }
+    transferring = active
+    limits.onTransfer?.(active)
+  }
+}
+
 function fact(
   identity: RoundIdentity,
   direction: 'download' | 'upload',
@@ -416,6 +430,9 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       }
     }
 
+    // 本方向是否有请求在途。
+    const transfer = transferReporter(limits)
+
     const stop = (abort: boolean) => {
       const cancel = cancelWatchdog
       cancelWatchdog = undefined
@@ -435,6 +452,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       }
       settled = true
       stop(true)
+      transfer(false)
       reject(new Error('download failed'))
     }
     // 字节从本方向开始传输算起，与本轮候选层的 elapsedMs 口径一致（外层还会再核一次截止）。
@@ -450,6 +468,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       }
       settled = true
       stop(true)
+      transfer(false)
       resolve(fact(identity, 'download', { effectiveBytes: bytes, elapsedMs }))
     }
     // 到点或传输中断：用已收字节结算（直链含在途段），要有正字节和正耗时才算读数。
@@ -582,6 +601,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
           fail: settle,
           complete() {},
         })
+        transfer(true)
         task.onChunkReceived?.((chunk: { readonly data: ArrayBuffer }) => {
           if (settled) {
             return
@@ -709,6 +729,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
           fail: settle,
           complete() {},
         })
+        transfer(true)
         task.onChunkReceived?.((chunk: { readonly data: ArrayBuffer }) => {
           if (settled) {
             return
@@ -753,6 +774,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
         }
         settled = true
         stop(true)
+        transfer(false)
         reject(new Error('download cancelled'))
       },
     }
@@ -804,12 +826,16 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
         }
       }
     }
+    // 上传同样按「有回执在途」上报：慢上行下单段可能跑好几拍，这段期间没有任何回执，
+    // 读数只有靠这个状态才能不回落待测占位。
+    const transfer = transferReporter(limits)
     const fail = () => {
       if (settled) {
         return
       }
       settled = true
       stop(true)
+      transfer(false)
       reject(new Error('upload failed'))
     }
     const succeed = (finishedAt: number) => {
@@ -824,6 +850,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
       }
       settled = true
       stop(true)
+      transfer(false)
       resolve(fact(identity, 'upload', {
         serverReceivedBytes: confirmed,
         elapsedMs,
@@ -920,6 +947,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
           fail,
           complete() {},
         })
+        transfer(true)
       }
       catch {
         fail()
@@ -939,6 +967,7 @@ export function createWechatMeasurementAdapter(options: WechatMeasurementAdapter
         }
         settled = true
         stop(true)
+        transfer(false)
         reject(new Error('upload cancelled'))
       },
     }

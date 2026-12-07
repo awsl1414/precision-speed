@@ -1,5 +1,5 @@
 import type { CandidateBatch, RoundBinding, RoundCandidate, RoundClock, RoundIdentity, RoundOperation } from './candidate-round-contract.ts'
-import type { SpeedTestProgressReporter } from './contracts.ts'
+import type { SpeedTestProgressReporter, SpeedTestTransferReporter } from './contracts.ts'
 import { CONFIGURED_WARMUP_MS, WARMUP_MIN_BUDGET_BYTES, WARMUP_MIN_MS, warmupCapBytes } from './candidate-round-contract.ts'
 import { runTimedOperation } from './round-timed-operation.ts'
 
@@ -8,6 +8,9 @@ export interface PhaseLimits {
   readonly maxBytes: number
   // 适配器在收到数据块或回执时按累计字节回调；缺省表示调用方不需要实时读数。
   readonly onProgress?: SpeedTestProgressReporter
+  // 本方向是否有请求在途。宿主整段不回调分块时，它是「本方向仍在传输」的唯一信号；
+  // 缺省表示调用方不关心。
+  readonly onTransfer?: SpeedTestTransferReporter
 }
 
 export interface MeasurementConnection {
@@ -43,6 +46,8 @@ interface MeasurementInput {
   readonly onDownload?: (reading: DirectionReading) => void
   // 方向在前，适配器只报本方向的累计量；实时读数不参与 outcome 里的方向读数。
   readonly onProgress?: (direction: 'download' | 'upload', bytes: number, elapsedMs: number) => void
+  // 传输状态同样按方向补全：轮次层用它判定读数是否仍然有效，不能跨方向混用。
+  readonly onTransfer?: (direction: 'download' | 'upload', transferring: boolean) => void
 }
 
 // 适配器在自己的截止时间（limits.deadlineMs）用已观测字节结算一个方向；宿主回调可能晚于
@@ -130,6 +135,7 @@ export function measureCandidate(input: MeasurementInput): RoundOperation<Measur
         maxBytes,
         // 始终提供上报入口：本层没有实时消费方时由这一层丢弃，适配器不需要知道自己是不是被观察。
         onProgress: (bytes: number, elapsedMs: number) => input.onProgress?.(direction, bytes, elapsedMs),
+        onTransfer: (transferring: boolean) => input.onTransfer?.(direction, transferring),
       })
       const operation = runTimedOperation(clock, deadlineMs + HOST_SETTLE_GRACE_MS, () => {
         if (!isCurrent()) {
