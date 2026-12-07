@@ -8,6 +8,7 @@ import { authorDetail, postDetail, postSummary } from '../../src/features/commun
 
 const appPath = '/api/v1/apps/precision-speed'
 const community = '/precision-speed/community'
+const APP_PATH = '/api/v1/apps/precision-speed'
 const now = 1000
 
 const summary = {
@@ -49,17 +50,17 @@ test('预留回包按请求顺序对回本地图，已封存槽不带表单', ()
     imageId: 'image-a',
     expiresAtMs: 2000,
     uploaded: false,
-    uploadUrl: '/platform/files/u1',
+    uploadUrl: '/api/v1/apps/precision-speed/platform/files/u1',
     formFields: { uploadGrant: 'grant-1' },
   }
-  const slots = readImageSlots({ slots: [pending] }, [{ localImageId: 'a' }], now)
+  const slots = readImageSlots({ slots: [pending] }, [{ localImageId: 'a' }], now, APP_PATH)
   assert.equal(slots.length, 1)
   assert.equal(slots[0]!.imageId, 'image-a')
-  assert.deepEqual(readImageSlots({ slots: [{ ...pending, localImageId: 'b' }] }, [{ localImageId: 'a' }], now), [])
-  assert.deepEqual(readImageSlots({ slots: [{ ...pending, expiresAtMs: now }] }, [{ localImageId: 'a' }], now), [])
+  assert.deepEqual(readImageSlots({ slots: [{ ...pending, localImageId: 'b' }] }, [{ localImageId: 'a' }], now, APP_PATH), [])
+  assert.deepEqual(readImageSlots({ slots: [{ ...pending, expiresAtMs: now }] }, [{ localImageId: 'a' }], now, APP_PATH), [])
   // 已封存的槽只复用，不允许再签表单。
-  assert.deepEqual(readImageSlots({ slots: [{ ...pending, uploaded: true }] }, [{ localImageId: 'a' }], now), [])
-  assert.equal(readImageSlots({ slots: [{ ...pending, uploaded: true, formFields: undefined, uploadUrl: undefined }] }, [{ localImageId: 'a' }], now).length, 1)
+  assert.deepEqual(readImageSlots({ slots: [{ ...pending, uploaded: true }] }, [{ localImageId: 'a' }], now, APP_PATH), [])
+  assert.equal(readImageSlots({ slots: [{ ...pending, uploaded: true, formFields: undefined, uploadUrl: undefined }] }, [{ localImageId: 'a' }], now, APP_PATH).length, 1)
 })
 
 test('取消回包只能是被请求集合的子集，图票地址必须是应用根下的规范字节路径', () => {

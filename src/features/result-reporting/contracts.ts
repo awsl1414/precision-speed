@@ -24,6 +24,21 @@ export type ReportingFailureKind
     | 'guest-credential'
     /** 已授权但出站请求失败（网络、超时、服务端拒绝）。 */
     | 'network'
+  /**
+   * 起测时没能拿到本轮上报标识（时钟不可用或随机池为空）。
+   * 与 `signed-out` 区分：那种情况 `readBinding` 已经给出更具体的分类，
+   * 这里只覆盖「身份没被读取过 / 读到了但生不出轮次 id」这一剩余缺口。
+   */
+    | 'uuid-unavailable'
+  /** 读数已产生，但提交窗或查证窗已关闭，本轮不再出站。 */
+    | 'out-of-window'
+  /** 读数未通过本端口登记：口径未核准或超出部署读数上限。 */
+    | 'not-registered'
+  /**
+   * 同一主体的会话在测速期间换代（重新登录、凭证被刷新、401 后重签）。
+   * 与 `scope-mismatch` 分开：主体没变时让用户「切回原账号」是告诉他一件事没发生。
+   */
+    | 'session-renewed'
 
 export interface ReportingScope {
   readonly deployment: string
@@ -204,6 +219,22 @@ export interface ReportingPorts {
   readonly startMeasurement: (generation: MeasurementGeneration, readOriginalBinding: () => ReportingBinding | undefined) => MeasurementRun
   readonly save: (operation: SaveOperation, body: SaveBody) => Promise<ScopedResponse>
   readonly readSaveReceipt: (operation: SaveOperation) => Promise<ScopedResponse>
+  /**
+   * 记录「本轮没能上报」的原因分类。
+   *
+   * 授权与出站失败由端口自己记账（`readBinding`、`save` 等内部路径），但那几条**放弃路径**
+   * 发生在成绩核心里：拿不到轮次 id、读数未登记、窗口已过。没有这个入口，这些轮次只会
+   * 停在 `local-only`，页面便退回「没有保存回执」的通用文案，用户无从判断下一步。
+   */
+  readonly recordFailure: (kind: ReportingFailureKind, stage: 'authorization' | 'outbound') => void
+  /**
+   * 读出端口当前记着的失败分类（没有则 undefined）。
+   *
+   * 成绩核心在「请求根本没被放行发出」这类兜底路径上要补一个分类，但端口在
+   * `authorizeSend` / `readBinding` 里往往已经记过更具体的原因。先读再写，
+   * 避免用一个粗分类盖掉「未登录」「凭证过期」这类用户真正需要的信息。
+   */
+  readonly readFailure: () => ReportingFailureKind | undefined
 }
 
 export type ReportingStatus

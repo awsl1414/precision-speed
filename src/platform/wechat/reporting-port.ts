@@ -257,6 +257,21 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
     recordedFailure = { kind: reason, stage: 'outbound' }
   }
 
+  /**
+   * 成绩核心放弃本轮上报时把原因交回来。
+   *
+   * 授权阶段的原因走 `refuseAuthorization`，与端口自己记账的路径共用同一条清除规则：
+   * 后续一次成功的授权读取（`granted`）会把它消掉。出站阶段的原因不受 `granted` 影响，
+   * 因为提交后还会再读一次授权，那次成功不能抹掉刚发生的放弃。
+   */
+  function recordFailure(reason: ReportingFailureKind, stage: 'authorization' | 'outbound'): void {
+    if (stage === 'authorization') {
+      refuseAuthorization(reason)
+      return
+    }
+    recordOutboundFailure(reason)
+  }
+
   function granted<T>(value: T): T {
     if (recordedFailure?.stage === 'authorization') {
       recordedFailure = undefined
@@ -625,6 +640,10 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
     },
     resolveCredential,
     lastReportingFailure() {
+      return recordedFailure?.kind
+    },
+    recordFailure,
+    readFailure() {
       return recordedFailure?.kind
     },
     readSaveRegistration(binding: ReportingBinding, nodeId: string, methodId: string) {

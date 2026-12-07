@@ -17,6 +17,19 @@ export interface HubCommunityPort {
     request: HubHttpRequest,
     onTermination?: (reason: HubCommunityTermination) => void,
   ) => HubTask<HubHttpResponse>
+  /**
+   * 当前会话的出站授权头（唯一 Bearer）；无会话或正在切换时 undefined。
+   *
+   * 只为「绕开 `requestOnce` 的宿主上传 API」而存在：`wx.uploadFile` 由小程序宿主直接发
+   * 请求，不经过这里，因此拿不到内核注入的 Authorization，Hub 的私有上传入口要求
+   * `security: sessionBearer` 时就会 401。令牌仍然只在平台层流转，不给业务层持有。
+   *
+   * **这不是通用令牌出口。** 任何能走 `requestOnce` 的请求都必须走它——它负责 scoped 校验、
+   * 会话代次核对、3xx/超长响应拒绝和 401 终止。只有像 `wx.uploadFile` 这种宿主自己发请求、
+   * 无法套用 `requestOnce` 的通道才允许取这里的头，且取用方必须留在平台层。
+   * 在别处调用会把「令牌不出平台层」这条边界一点点磨掉。
+   */
+  readonly authorizationHeaders?: () => Readonly<Record<string, string>> | undefined
 }
 
 export interface HubCommunityBinding {
@@ -31,8 +44,9 @@ export interface HubCommunityBinding {
   /**
    * 该路由是否需要动作键 `Idempotency-Key`。省略时所有 POST 都必须带；
    * 当前只有 POST（预留、发帖、修订、回复、举报、图票签发）需要动作键。
-   * PUT/DELETE 不以动作键幂等：PUT 与部分 DELETE 用路径上的资源 ID，
-   * 其余 DELETE 以 `X-Expected-Revision` 前置条件取代。
+   * PUT 不以动作键幂等，用路径上的资源 ID。DELETE 分两类：`posts/{postId}`、
+   * `replies/{replyId}` 与 `me/images/{imageId}` 契约要求 `Idempotency-Key`；
+   * 草稿图片取消以路径上的 `imageId` 为准。帖子删除另需 `X-Expected-Revision`。
    * 契约已删除客户端动作时间头，这里不再校验或转发 `X-Mutation-Started-At-Ms`。
    */
   readonly requiresAction?: (route: {
@@ -222,13 +236,36 @@ export function scopedRequest(
       output['Idempotency-Key'] = key
     }
   }
-  if (method === 'DELETE' && binding.requiresRevision?.({ method, path: route.path })) {
-    // 无正文 DELETE 把版本前置条件放请求头；缺头或缺动作键都拒绝出站。
-    const revision = supplied['X-Expected-Revision']
-    if (!isPrintableActionKey(revision)) {
-      return
+  if (method === 'DELETE') {
+    // 删除的前置条件按路由定义，不能一概而论。契约逐条列明（`api-design.yaml` / `openapi.json`）：
+    //
+    //   DELETE posts/{postId}                         Idempotency-Key 必需 + X-Expected-Revision 必需
+    //   DELETE replies/{replyId}                      Idempotency-Key 必需，无版本前置条件
+    //   DELETE me/images/{imageId}                    Idempotency-Key 必需，无版本前置条件
+    //   DELETE me/drafts/{draftId}/images/{imageId}   两者都不要，以路径上的 imageId 为幂等键
+    //
+    // 所以「无正文 DELETE 走版本头、不要动作键」是错的前提：只有草稿图片取消符合它。
+    // 这里按调用方提供的转发；缺键的路由由 Hub 判 422，不在此处强制，否则会误杀取消。
+    const actionKey = supplied['Idempotency-Key']
+    if (actionKey !== undefined) {
+      if (kind !== 'member' || !isPrintableActionKey(actionKey)) {
+        return
+      }
+      output['Idempotency-Key'] = actionKey
     }
-    output['X-Expected-Revision'] = revision
+    if (binding.requiresRevision?.({ method, path: route.path })) {
+      // 无正文 DELETE 把版本前置条件放请求头；动作键与版本是独立前置条件，不能互相代替。
+      // 契约对这类路由同时要求 `Idempotency-Key`，缺键就本地拦下：放它出站只会换回
+      // 一个 422，页面只能显示「暂时无法完成操作」，既查不到原因也白跑一趟。
+      if (actionKey === undefined) {
+        return
+      }
+      const revision = supplied['X-Expected-Revision']
+      if (!isPrintableActionKey(revision)) {
+        return
+      }
+      output['X-Expected-Revision'] = revision
+    }
   }
   let json: HubHttpRequest['body']
   if (method === 'POST' || method === 'PUT') {

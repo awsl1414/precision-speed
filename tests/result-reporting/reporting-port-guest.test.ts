@@ -333,6 +333,8 @@ function roundReporting(
     },
     save: (operation, body) => r.port.save(operation, body),
     readSaveReceipt: operation => r.port.readSaveReceipt(operation),
+    recordFailure: (kind, stage) => r.port.recordFailure(kind, stage),
+    readFailure: () => r.port.readFailure(),
   })
 }
 

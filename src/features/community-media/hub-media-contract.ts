@@ -136,7 +136,7 @@ function readFormFields(value: unknown): Readonly<Record<string, string>> | unde
 }
 
 /** 预留回包的 `slots[]` 必须与请求输入同序、同 `localImageId`，否则无法把槽对回本机图片。 */
-export function readImageSlots(value: unknown, expected: readonly { readonly localImageId: string }[], now: number): readonly CommunityImageSlot[] {
+export function readImageSlots(value: unknown, expected: readonly { readonly localImageId: string }[], now: number, appPath: string): readonly CommunityImageSlot[] {
   if (!isRecord(value) || !hasExactKeys(value, ['slots']) || !Array.isArray(value.slots)
     || value.slots.length !== expected.length) {
     return []
@@ -158,8 +158,16 @@ export function readImageSlots(value: unknown, expected: readonly { readonly loc
       slots.push({ localImageId: order.localImageId, imageId, expiresAtMs, uploaded: true })
       continue
     }
-    // 上传地址只允许应用根相对的私有入口：不带主机名、查询、片段或重复斜线。
-    if (!isText(raw.uploadUrl) || !raw.uploadUrl.startsWith(privateUploadsPrefix)
+    // 上传地址只允许**本应用根下**的私有入口：不带主机名、查询、片段或重复斜线。
+    // Hub 签发的是 `/api/v1/apps/{app}/platform/files/{uploadId}`（含应用根，见 Hub
+    // `src/platform/storage/mod.rs`），所以必须连应用根一起匹配：只认裸 `/platform/files/`
+    // 会把合法地址全部判成坏回包（配图永远传不上去）；只认后缀又会放行跨应用地址。
+    // 前缀之后必须正好一段 uploadId，多出的路径段可能把字节写到别的入口。
+    const uploadPrefix = `${appPath}${privateUploadsPrefix}`
+    if (!isText(raw.uploadUrl) || !appPath.startsWith('/api/v1/apps/')
+      || !raw.uploadUrl.startsWith(uploadPrefix)
+      || raw.uploadUrl.length === uploadPrefix.length
+      || raw.uploadUrl.slice(uploadPrefix.length).includes('/')
       || /[?#\\]|\/\//.test(raw.uploadUrl)) {
       return []
     }

@@ -8,3 +8,8 @@
 .env.local
 # 微信 AppID 与测试凭据；真机/DevTools 联调时需要。
 .env.secrets.local
+# DevTools 私有项目设置：域名校验开关、基础库版本、projectname。
+# 缺它时 wv dev 只新建含 `setting.compileHotReLoad` 的最小文件，DevTools 回落到默认
+# 基础库并可能开启合法域名校验，联调表现与主工作树不一致。
+# wv dev 只改写该开关并保留其余字段，因此复制完整配置是安全的。
+project.private.config.json

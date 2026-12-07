@@ -376,6 +376,11 @@ export function createHubSessionClient(
       appBase: root,
       environment: binding.environment,
       current: snapshotNow,
+      authorizationHeaders() {
+        // 与 `requestOnce` 用同一份 `current`：字节上传必须和普通配图请求属于同一个会话，
+        // 否则「预留成功但上传 401」这种半截状态会重演。
+        return available && !transitioning && current ? { Authorization: `Bearer ${current.token}` } : undefined
+      },
       onChange(listener) {
         listeners.add(listener)
         return () => {

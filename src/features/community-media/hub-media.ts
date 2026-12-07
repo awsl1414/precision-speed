@@ -2,7 +2,6 @@ import type { HubCommunityPort } from '../../platform/hub/community-port.ts'
 import type { HubTask } from '../../platform/hub/transport.ts'
 import type { CommunityMediaRequest } from './contracts.ts'
 import type { HubMediaHttpRequest, HubMediaHttpResponse, HubMediaSend } from './platform.ts'
-import { communityPathPrefix } from './hub-media-contract.ts'
 
 /**
  * 配图路由的访问策略与传输桥。
@@ -85,18 +84,20 @@ export function communityMediaRequiresAction({ method }: { method: string, path:
  */
 export function createHubMediaSend(input: {
   readonly base: string
-  readonly pathPrefix?: string
   readonly port: HubCommunityPort
 }): HubMediaSend {
+  // 调用方传入的 `request.path` 已是应用根相对的全路径（由 `communityMediaPath` 拼出，
+  // 含 `/precision-speed/community`），与 `communityMediaUrl` 的范式一致。
+  // 这里不能再补一次社区前缀：补过之后是 `…/precision-speed/community/precision-speed/community/…`，
+  // Hub 按未知路径返回 404 not_found，图片预留/完成/取消全部失败。
   const { base, port } = input
-  const pathPrefix = input.pathPrefix ?? communityPathPrefix
   return (request: HubMediaHttpRequest): CommunityMediaRequest<HubMediaHttpResponse> => {
     let task: HubTask<{ status: number, headers: Readonly<Record<string, string>>, body?: unknown }> | undefined
     const promise = new Promise<HubMediaHttpResponse>((resolve, reject) => {
       const snapshot = port.current()
       try {
         task = port.requestOnce(snapshot, {
-          url: `${base}${pathPrefix}${request.path}`,
+          url: `${base}${request.path}`,
           method: request.method,
           headers: { ...request.headers },
           ...(request.body ? { body: request.body as never } : {}),

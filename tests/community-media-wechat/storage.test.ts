@@ -17,7 +17,9 @@ type PendingLease = Extract<CommunityImageLease, { uploaded: false }>
 const target = { origin: 'https://hub.example', appPath: '/api/v1/apps/precision-speed' }
 const context = { draftId: 'fixture-draft', sessionToken: 'fixture-session' }
 const reservation = { localImageId: 'local-a', sizeBytes: 70, mime: 'image/png' } as const
-const uploadPath = '/platform/files/01890f2c-0000-4000-8000-000000000001'
+// Hub 在 `ReservedSlot.uploadUrl` 里签发的是**含应用根**的私有上传入口
+// （`/api/v1/apps/{app}/platform/files/{uploadId}`），不是裸 `/platform/files/...`。
+const uploadPath = '/api/v1/apps/precision-speed/platform/files/01890f2c-0000-4000-8000-000000000001'
 const fields = { uploadGrant: 'grant-1' }
 const offered = {
   localImageId: reservation.localImageId,
@@ -89,9 +91,12 @@ function setup(options: WechatCommunityMediaStorageOptions = {}, synchronousStat
       },
     }
   }
+  // 字节上传不走 `send`（宿主直接发请求），授权头由装配层单独交给上传 API。
+  const egress = { Authorization: 'Bearer fixture-token' }
   const defaults: WechatCommunityMediaStorageOptions = {
     target,
     send,
+    authorization: () => egress,
     createActionKey: () => `action-${++sequence}`,
     now: () => now,
   }
@@ -129,16 +134,18 @@ test('预留 → 写字节到签发地址 → 完成三步都走 Hub，动作头
 
   const transfer = storage.upload(lease, 'wxfile://tmp_image')
   const [upload] = uploads
-  const { url, filePath, name, formData } = upload.options
+  const { url, filePath, name, formData, header } = upload.options
   // 传图是唯一覆盖默认网络超时的路径：Hub 给精确上传 60 秒、单图上限 20 MiB，
   // 用默认的 31 秒会把今天能传完的图片截在本地。取值见 `HUB_UPLOAD_TIMEOUT_MS`。
   assert.equal(upload.options.timeout, 61_000)
-  assert.deepEqual({ url, filePath, name, formData }, {
+  assert.deepEqual({ url, filePath, name, formData, header }, {
     // 上传地址是应用根相对路径，只与可信 origin 拼接，不改写路径。
     url: `${target.origin}${uploadPath}`,
     filePath: 'wxfile://tmp_image',
     name: 'file',
     formData: fields,
+    // 宿主上传 API 不经过会话内核，必须自带 Authorization，否则 Hub 回 401。
+    header: { Authorization: 'Bearer fixture-token' },
   })
   assert.equal(upload.listener, undefined)
   await assert.rejects(storage.complete(context, lease.imageId).promise, { reason: 'upload-unconfirmed' })
@@ -215,6 +222,12 @@ test('拒绝越界的签发地址与表单，过期预留不得再写字节', as
     `${uploadPath}?next=outside.invalid`,
     `${uploadPath}#fragment`,
     '/v1/community/upload',
+    // 裸 `/platform/files/...` 少了应用根：Hub 不会签发这种形态，接受它等于放宽到任意应用。
+    '/platform/files/01890f2c-0000-4000-8000-000000000001',
+    // 跨应用地址必须拒绝，否则配图会被写到别的应用。
+    '/api/v1/apps/other-app/platform/files/01890f2c-0000-4000-8000-000000000001',
+    // 前缀之后多出路径段可绕过应用根判定。
+    `${uploadPath}/../other-app/platform/files/01890f2c-0000-4000-8000-000000000001`,
   ]) {
     const reserve = storage.reserve(context, reservation)
     sent.at(-1)!.respond(200, { slots: [{ ...offered, uploadUrl }] })
@@ -339,4 +352,30 @@ test('草稿取消后保持本机图片，重试直到确认完成才交接图�
   assert.deepEqual(await retry, { status: 'ready', imageIds: [replacement.imageId] })
   assert.equal(draft.getSnapshot().uploadedCount, 1)
   assert.deepEqual(handoff, [[replacement.imageId]])
+})
+
+test('没有会话授权头时字节上传不匿名发送，按未授权失败', async () => {
+  // Hub 的私有上传入口要求 sessionBearer；匿名发只会换回 401 并浪费一次传输，
+  // 所以本地就按未授权失败交回页面，让用户去登录。
+  const { storage, sent, uploads } = setup({ authorization: () => undefined })
+  const reserve = storage.reserve(context, reservation)
+  sent[0].respond(200, { slots: [{ ...offered, formFields: fields }] })
+  const lease = await reserve.promise
+  const upload = storage.upload(lease, 'wxfile://tmp_image')
+  await assert.rejects(upload.promise, { reason: 'auth-required' })
+  assert.equal(uploads.length, 0, '没有授权头时不应发起宿主上传')
+})
+
+test('预留首次签发返回 201 视为成功，不能当失败丢掉槽位', async () => {
+  // 契约里预留有两个成功码：首签 201、同键重放 200。只认 200 会把「服务端已经落库并
+  // 签发槽位」当成失败，页面显示「上传失败」而 Hub 侧看到 201——正是用户遇到的现象。
+  const { storage, sent, uploads } = setup()
+  const pending = storage.reserve(context, reservation)
+  sent[0].respond(201, { slots: [{ ...offered, formFields: fields }] })
+  const lease = await pending.promise
+  assert.equal(lease.uploaded, false)
+  const upload = storage.upload(lease, 'wxfile://tmp_image')
+  assert.equal(uploads.length, 1)
+  uploads[0]!.options.success({ statusCode: 204 })
+  await upload.promise
 })

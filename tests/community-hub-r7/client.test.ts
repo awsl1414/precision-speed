@@ -225,10 +225,12 @@ test('五项写操作只发送锁定形状；两种作者重提分别发保存�
     ['POST', '/posts/p1/revisions', 'retry', { mode: 'retryUnchanged', expectedRevision: 1 }],
     ['POST', '/posts/p1/revisions', 'revise', { mode: 'revise', expectedRevision: 2, body: '修订正文' }],
     ['POST', '/posts/p1/replies', 'reply', { body: '回复' }],
-    ['DELETE', '/posts/p1', undefined, undefined],
-    ['DELETE', '/replies/r1', undefined, undefined],
+    ['DELETE', '/posts/p1', 'remove-post', undefined],
+    ['DELETE', '/replies/r1', 'remove-reply', undefined],
   ])
-  // 删除帖子用无正文 DELETE，版本前置条件改放 `X-Expected-Revision` 头。
+  // 删除同样必须带动作键：契约里 `posts/{postId}` 与 `replies/{replyId}` 的 DELETE 都把
+  // `Idempotency-Key` 列为 required，缺它就只会换来 Hub 的 422 invalid_input。
+  // 帖子删除另需版本前置条件，走 `X-Expected-Revision`；两者独立。
   const removePost = writes.find(w => w.url.endsWith('/posts/p1'))!
   assert.equal(removePost.headers['X-Expected-Revision'], '3')
   for (const write of writes) {

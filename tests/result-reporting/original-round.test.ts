@@ -1,5 +1,5 @@
 import type { TestOptions } from 'node:test'
-import type { MeasurementGeneration, QualifiedCompletion, ReportingBinding, ReportingCredential, ReportingPorts, SaveBody, SaveOperation, ScopedResponse } from '../../src/features/result-reporting/contracts.ts'
+import type { MeasurementGeneration, QualifiedCompletion, ReportingBinding, ReportingCredential, ReportingFailureKind, ReportingPorts, SaveBody, SaveOperation, ScopedResponse } from '../../src/features/result-reporting/contracts.ts'
 import type { CandidateDtoV1 } from '../../src/platform/speed-test/candidate-dto-v1.ts'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -98,6 +98,8 @@ function harness(options: Partial<ReportingPorts> = {}) {
   const response = deferred<ScopedResponse>()
   const writes: { operation: SaveOperation, body: SaveBody }[] = []
   const reads: SaveOperation[] = []
+  // 成绩核心放弃本轮时交回的原因分类：结果区文案直接取自它，所以夹具必须能观测。
+  const failures: { kind: ReportingFailureKind, stage: 'authorization' | 'outbound' }[] = []
   let readBody: unknown = { action: 'save', key: roundId, outcome: 'unresolved' }
   let readStatus = 200
   const receipt = {
@@ -153,6 +155,9 @@ function harness(options: Partial<ReportingPorts> = {}) {
       reads.push(operation)
       return { scope: currentCredential.scope, status: readStatus, body: readBody }
     },
+    recordFailure(kind, stage) {
+      failures.push({ kind, stage })
+    },
     ...options,
   })
   return {
@@ -163,6 +168,7 @@ function harness(options: Partial<ReportingPorts> = {}) {
     response,
     writes,
     reads,
+    failures,
     /** 凭证层面的变化：撤销、过期、恢复。 */
     setCredential: (next?: ReportingCredential) => currentCredential = next,
     /** 身份层面的变化：换号、换主体。 */
@@ -530,5 +536,51 @@ it('old measurement callback, superseded round and cancel before completion neve
   assert.ok(c)
   c.pending.resolve(h.fact(c.generation))
   assert.equal(await cancelled.localResult, undefined)
+  assert.equal(h.writes.length, 0)
+})
+
+/*
+ * 放弃本轮上报必须留下可执行的原因分类。四个用例分别盯住四条静默路径：
+ * 没有轮次 id、读数未登记、超出提交窗、身份在测速中途变化。
+ * 它们都是「结果区为什么没有保存回执」的真实来源；不记分类，用户只能看到通用文案。
+ */
+it('F01: 起测时拿不到轮次 id 时记 uuid-unavailable，且不出站', skipNeedsFixture, async () => {
+  const h = harness({ createSecureUuidV4: () => undefined })
+  const round = h.startRound()
+  assert.equal(await round.localResult, undefined)
+  await round.dispatch()
+  assert.deepEqual(h.failures, [{ kind: 'uuid-unavailable', stage: 'authorization' }])
+  assert.equal(h.writes.length, 0)
+  assert.deepEqual(round.status(), { kind: 'local-only' })
+})
+
+it('F02: 读数未通过登记时记 not-registered，且不出站', skipNeedsFixture, async () => {
+  const h = harness({ readSaveRegistration: () => undefined })
+  const round = h.startRound()
+  assert.equal(await round.localResult, undefined)
+  await round.dispatch()
+  assert.deepEqual(h.failures, [{ kind: 'not-registered', stage: 'outbound' }])
+  assert.equal(h.writes.length, 0)
+})
+
+it('F03: 超出提交窗时记 out-of-window，且不出站', skipNeedsFixture, async () => {
+  const h = harness()
+  const round = h.startRound()
+  // 把时钟推到提交窗之外：完成后超过 maxSubmitAgeMs 就不再上报。
+  h.setNow(save.summary.completedAtMs + fixturePolicy.maxSubmitAgeMs + 1)
+  assert.equal(await round.localResult, undefined)
+  await round.dispatch()
+  assert.deepEqual(h.failures, [{ kind: 'out-of-window', stage: 'outbound' }])
+  assert.equal(h.writes.length, 0)
+})
+
+it('F04: 测速中途换主体时记 scope-mismatch，且不出站', skipNeedsFixture, async () => {
+  const h = harness()
+  const round = h.startRound()
+  // 换号：绑定读到的主体不再是起测时捕获的那一个。
+  h.setBinding({ ...h.original.binding, subjectId: 'B' })
+  assert.equal(await round.localResult, undefined)
+  await round.dispatch()
+  assert.deepEqual(h.failures, [{ kind: 'scope-mismatch', stage: 'authorization' }])
   assert.equal(h.writes.length, 0)
 })

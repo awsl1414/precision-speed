@@ -92,6 +92,8 @@ export function composeV1SpeedTest(input: HomeInputs) {
     resolveCredential: (binding, deadlineMs) => port.resolveCredential(binding, deadlineMs),
     save: (...args) => port.save(...args),
     readSaveReceipt: operation => port.readSaveReceipt(operation),
+    recordFailure: (kind, stage) => port.recordFailure(kind, stage),
+    readFailure: () => port.readFailure(),
     readBinding() {
       const binding = port.readBinding()
       return binding && binding.apiTarget === origin && binding.appId === port.appId && binding.deployment === port.deployment
