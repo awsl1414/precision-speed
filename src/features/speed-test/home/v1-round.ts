@@ -2,7 +2,7 @@ import type { MeasurementAdapter } from '../candidate-measurement.ts'
 import type { CandidateBatch, CandidateRead, RoundBinding, RoundCandidate, RoundIdentity, RoundOperation } from '../candidate-round-contract.ts'
 import type { SpeedTestClock, SpeedTestDependencies, SpeedTestMetrics, SpeedTestNetworkType, SpeedTestRunningState, SpeedTestStopped, SpeedTestStopReason } from '../contracts.ts'
 import { measureCandidate } from '../candidate-measurement.ts'
-import { CONFIGURED_WARMUP_MS, LATENCY_SAMPLE_COUNT, PRE_MEASUREMENT_LIMIT_MS, probeCandidateLimit, roundBudgetMs, selectionDeadlineMs } from '../candidate-round-contract.ts'
+import { CONFIGURED_READING_INTERVAL_MS, CONFIGURED_WARMUP_MS, LATENCY_SAMPLE_COUNT, PRE_MEASUREMENT_LIMIT_MS, probeCandidateLimit, readReadingIntervalMs, roundBudgetMs, selectionDeadlineMs } from '../candidate-round-contract.ts'
 import { CONNECTION_LIMIT_MS, latencyMin, PING_LIMIT_MS, SpeedTestError } from '../measurement.ts'
 import { runTimedOperation } from '../round-timed-operation.ts'
 
@@ -21,6 +21,8 @@ export interface V1MeasurementAdapter extends MeasurementAdapter {
 }
 
 type Direction = 'download' | 'upload'
+// 仪表盘读数覆盖的三个阶段：延迟读数与两个吞吐方向的读数走同一套节拍。
+type ReadingPhase = Exclude<SpeedTestRunningState['phase'], 'connecting'>
 
 export interface V1DisplayResult extends SpeedTestMetrics {
   readonly nodeLabel: string
@@ -88,24 +90,34 @@ interface Run {
   controlKind?: RoundCandidate['control']['kind']
   // 仪表盘实时读数；只服务运行态展示，不进入 completed 与最终成绩。
   reading: number | null
-  // 上一个实时样本点（累计字节 + 时钟）。窗口速率由相邻两个样本的增量算出，
-  // 不用适配器给的耗时：宿主会在同一帧集中派发多个分块，那段耗时可能只有几毫秒，
-  // 用它换算会把后续窗口放大一个数量级。两个字段只在当前方向上有效，换阶段时重置。
+  // 上一次发布出去的样本点（累计字节 + 时钟）。节拍到点用它与本拍样本算窗口增量，不用
+  // 适配器给的耗时：宿主会在同一帧集中派发多个分块，那段耗时可能只有几毫秒，用它换算
+  // 会把后续窗口放大一个数量级。两个字段只在当前方向有效，换阶段时重置。
   readingBytes?: number
   readingAt?: number
-  // 本阶段还没发布过读数：首条样本用适配器自带的窗口换算，不等第二条样本。
+  // 最近一次发布读数的时刻（墙钟），空档判据以它为起点；延迟读数没有字节锚点，只靠它。
+  readingPublishedAt?: number
+  // 本拍还没结算的最新样本。节拍内到达多条样本时只留最后一条：它带的是累计字节，
+  // 前面的样本已经包含在里面，覆盖不会丢字节。
+  pendingBytes?: number
+  pendingAt?: number
+  // 本拍还没结算的最新延迟采样（延迟口径是瞬时值，不做窗口换算）。
+  pendingLatency?: number
+  // 读数节拍定时器的撤销句柄：有有效读数后挂上，每拍结算后重挂，阶段切换与本轮结束时撤掉。
+  readingTick?: () => void
+  // 本阶段还没发布过读数：首条样本立即发布，同时启动节拍。
   readingFirst?: boolean
-  // 读数保持期的定时器撤销句柄：有有效读数后挂上，新读数换掉旧的，阶段切换与本轮结束时撤掉。
-  readingHold?: () => void
   // 本轮最近一次从宿主时钟读到的时间。注入时钟未必单调，所有读点都要经过 readNow。
   lastNow: number
 }
 
-// 仪表盘实时读数的保持期基准：有有效读数后，空档内继续显示该读数，只有空档超过
-// 2 倍这个基准仍没有新样本才回落待测占位。它不再是「最小发布间隔」——新样本晚于锚点就发布，
-// 不再等凑满一个窗口，否则分段之间的间隙会让仪表盘一直停在 `—`。
-const READING_HOLD_BASE_MS = 1_000
-const READING_HOLD_MS = 2 * READING_HOLD_BASE_MS
+// 读数节拍与保持期的口径见 `candidate-round-contract.ts` 的 `READING_INTERVAL_*`：
+// 节拍可在用例里注入，生产走构建期配置 `CONFIGURED_READING_INTERVAL_MS`。
+// 保持期固定为节拍的 2 倍，与节拍共用同一个定时器（见 `armReadingTick`），不单挂保持期定时器。
+interface ReadingOptions {
+  /** 只供用例注入不同节拍；生产传构建期生效值。传非法值时按同一规则解析。 */
+  readonly readingIntervalMs?: number
+}
 
 const candidateFailure: Record<Exclude<CandidateRead['kind'], 'ready'>, V1StopReason> = {
   'cancelled': 'cancelled',
@@ -138,8 +150,14 @@ function batchBudget(candidates: readonly RoundCandidate[]): { readonly download
   return { downloadMaxMs, uploadMaxMs }
 }
 
-export function createV1RoundSession(deps: Dependencies) {
+export function createV1RoundSession(deps: Dependencies, options: ReadingOptions = {}) {
   const { clock } = deps
+  // 节拍与保持期在本轮会话内固定：每拍 `intervalMs`，空档超过 `holdMs` 回占位。
+  // 用例用 `options.readingIntervalMs` 注入不同配置，生产走构建期生效值。
+  const intervalMs = options.readingIntervalMs === undefined
+    ? CONFIGURED_READING_INTERVAL_MS
+    : readReadingIntervalMs(options.readingIntervalMs)
+  const holdMs = 2 * intervalMs
   const listeners = new Set<(state: V1State) => void>()
   let state: V1State = { status: 'idle' }
   let active: Run | undefined
@@ -230,11 +248,11 @@ export function createV1RoundSession(deps: Dependencies) {
     publishRunning(run, phase, flags)
   }
 
-  // 读数保持期：用定时器表达「超过」，否则只能在下一个样本到达时才发现空档，
-  // 而那时已经没有读数可保。新读数会换掉旧定时器，阶段切换与本轮结束走 `releases` 撤销。
-  function clearReadingHold(run: Run) {
-    const stop = run.readingHold
-    run.readingHold = undefined
+  // 撤掉当前节拍。阶段切换、本轮结束与重挂下一拍都走这里，句柄同时从 `releases` 摘掉，
+  // 避免被 `finish` 再撤一次。
+  function clearReadingTick(run: Run) {
+    const stop = run.readingTick
+    run.readingTick = undefined
     if (stop) {
       run.releases.delete(stop)
       release(stop)
@@ -242,65 +260,120 @@ export function createV1RoundSession(deps: Dependencies) {
   }
 
   // 进入新阶段：上一阶段的实时读数不能停在仪表盘上冒充本阶段读数，先回到待测占位。
+  // 节拍与拍内样本一并丢掉：它们属于上一阶段，结算出来的窗口不能跨阶段。
   function enter(run: Run, phase: Exclude<SpeedTestRunningState['phase'], 'connecting'>) {
     run.phase = phase
     run.reading = null
-    clearReadingHold(run)
+    clearReadingTick(run)
     // 不在这里立墙钟锚点：进入阶段到真正开口传输之间还夹着该方向的稳定期预热（默认 1.5 秒），
     // 拿进入时刻当锚点会把首条读数按「含预热」的窗口除下去，读低一个量级。首条样本改用
     // 适配器自带的窗口（它的耗时从本方向开始传输算起），见 `report`。
     run.readingBytes = undefined
     run.readingAt = undefined
+    run.readingPublishedAt = undefined
+    run.pendingBytes = undefined
+    run.pendingAt = undefined
+    run.pendingLatency = undefined
     run.readingFirst = true
     progress(run, phase)
   }
 
-  function armReadingHold(run: Run, direction: Direction) {
-    clearReadingHold(run)
+  // 上一读数已超出保持期：空档太久，仪表盘上的值不再代表「当前速率」。
+  function readingLapsed(run: Run, at: number): boolean {
+    return run.reading !== null && run.readingPublishedAt !== undefined && at - run.readingPublishedAt > holdMs
+  }
+
+  // 一拍到点。有本拍样本就按「本拍样本 − 上次发布点」结算并把锚点移过去；没有样本只做
+  // 保持期判定。重挂下一拍由 `armReadingTick` 的回调统一负责，所以这里只管「这一拍算什么」。
+  // 拍内没有新样本时**保持上一读数**：读数不是「过期就清」，而是「超时才清」，清早了会让
+  // 分段间隙重新变成闪动的占位。代价是空档后的第一条读数要等下一拍，与保持期本身的定义
+  // 一致（它本来就是一个以节拍为单位的时长）。
+  function settleReading(run: Run, phase: ReadingPhase, at: number) {
+    const pendingBytes = run.pendingBytes
+    const pendingAt = run.pendingAt
+    run.pendingBytes = undefined
+    run.pendingAt = undefined
+
+    if (pendingBytes !== undefined && pendingAt !== undefined) {
+      const anchorBytes = run.readingBytes
+      const anchorAt = run.readingAt
+      const windowMs = anchorAt === undefined ? 0 : pendingAt - anchorAt
+      const rate = anchorBytes === undefined ? Number.NaN : (pendingBytes - anchorBytes) * 8 / (windowMs * 1000)
+      const lapsed = readingLapsed(run, pendingAt)
+      // 锚点无条件前移到本拍样本：空档里适配器仍在累计字节，把锚点留在远处会让下一拍的窗口
+      // 反复放大，读数虚高。未能结算时只前移锚点、不发布。
+      run.readingBytes = pendingBytes
+      run.readingAt = pendingAt
+      if (windowMs > 0 && Number.isFinite(rate) && rate > 0 && !lapsed) {
+        run.reading = rate
+        run.readingPublishedAt = pendingAt
+        publishRunning(run, phase)
+        return
+      }
+      if (lapsed) {
+        // 空档已越过保持期：本拍先回占位，样本只用来重新立锚点，下一拍才发布。
+        run.reading = null
+        run.readingPublishedAt = undefined
+        publishRunning(run, phase)
+      }
+      return
+    }
+
+    const pendingLatency = run.pendingLatency
+    run.pendingLatency = undefined
+    if (pendingLatency !== undefined) {
+      // 延迟读数是瞬时值，不需要窗口换算，也不会把空档字节摊进分子，所以直接发布。
+      run.reading = pendingLatency
+      run.readingPublishedAt = at
+      publishRunning(run, phase)
+      return
+    }
+
+    // 本拍没有新样本：保持期内继续显示上一读数。超过保持期就回待测占位，并把字节锚点一并
+    // 丢掉而不是归 0：空档里适配器仍在累计字节，把锚点置 0 会让缝隙后首个样本把整段方向的
+    // 字节都除进一个小窗口，读数虚高。丢掉锚点后，下一条样本重新立锚点，再下一条才发布。
+    if (readingLapsed(run, at)) {
+      run.reading = null
+      run.readingPublishedAt = undefined
+      run.readingBytes = undefined
+      run.readingAt = undefined
+      publishRunning(run, phase)
+    }
+  }
+
+  // 读数节拍：同一个定时器同时是发布节拍与空档到期（回占位）的唯一观察点，所以不另挂
+  // 保持期定时器——停掉节拍就再也看不到空档，除非再挂第二个定时器。
+  function armReadingTick(run: Run, phase: ReadingPhase) {
+    clearReadingTick(run)
     let cancel: (() => void) | undefined
-    const armed = clock.schedule(READING_HOLD_MS, () => {
-      run.readingHold = undefined
+    const armed = clock.schedule(intervalMs, () => {
+      run.readingTick = undefined
       if (cancel) {
         run.releases.delete(cancel)
       }
-      if (active !== run || run.phase !== direction) {
+      // 阶段已经换了或本轮已结束：不结算、也不再重挂，旧阶段不能写进新阶段的读数。
+      if (active !== run || run.phase !== phase) {
         return
       }
+      let at: number
       try {
-        readNow(run)
+        at = readNow(run)
       }
       catch {
         return
       }
-      // 空档已超过保持期：回到待测占位。字节锚点一并丢掉而不是归 0：空档里适配器仍在
-      // 累计字节，把锚点置 0 会让缝隙后首个样本把整段方向的字节都除进一个小窗口，读数
-      // 虚高。丢掉锚点后，下一条样本重新立锚点，再下一条样本才发布——只贵一条样本的间隔。
-      run.reading = null
-      run.readingBytes = undefined
-      run.readingAt = undefined
-      publishRunning(run, direction)
+      settleReading(run, phase, at)
+      // 节拍是唯一的时间源：每拍结算后无条件重挂下一拍，不论本拍有没有样本。
+      if (active === run && run.phase === phase) {
+        armReadingTick(run, phase)
+      }
     })
     cancel = armed
-    run.readingHold = armed
+    run.readingTick = armed
     run.releases.add(armed)
   }
 
-  // 只有速率是有限正数时才发布：窗口内没有新增字节（例如只在途中重传）或计时异常时，
-  // 保留上一个有效读数，锚点也不前移。
-  function publishReading(run: Run, direction: Direction, bytes: number, at: number, rate: number) {
-    if (!Number.isFinite(rate) || rate <= 0) {
-      return
-    }
-    run.readingBytes = bytes
-    run.readingAt = at
-    run.reading = rate
-    armReadingHold(run, direction)
-    publishRunning(run, direction)
-  }
-
-  // 实时读数用相邻样本的增量换算：新样本时间晚于锚点即发布，不再要求凑满一个间隔。
-  // 首条样本没有前一个点，改用适配器自带的耗时做窗口（它的起点就是本方向开始传输的时刻），
-  // 因此首个读数不必等第二条样本，也不会把稳定期预热的耗时摊进来。
+  // 实时上报：字节与耗时同源（都来自适配器对累计量的回调），速率按锚点间的真实增量换算。
   function report(run: Run, direction: Direction, bytes: number, elapsedMs: number) {
     // 方向对不上说明上报来自已结束的方向，不能写进当前阶段的读数。
     if (active !== run || run.phase !== direction) {
@@ -314,40 +387,57 @@ export function createV1RoundSession(deps: Dependencies) {
     catch {
       return
     }
-    // 适配器给的耗时只用于判断样本是否有效（非正耗时或非正字节不采信），速率的窗口除首条外
-    // 都按墙钟增量算。
+    // 适配器给的耗时只在首条样本里用作窗口起点，之后都走墙钟增量；非正耗时或非正字节不采信。
     if (!Number.isFinite(elapsedMs) || elapsedMs <= 0 || !Number.isFinite(bytes) || bytes <= 0) {
       return
     }
+    // 首条样本立即发布并启动节拍：它自带窗口（适配器从本方向开始传输起算耗时），不必先攒满
+    // 一拍，否则分段间隙又会让仪表盘停在占位上。之后到达的样本只更新 pending，由节拍统一结算。
     if (run.readingFirst) {
-      run.readingFirst = false
-      publishReading(run, direction, bytes, at, bytes * 8 / (elapsedMs * 1000))
-      return
+      const rate = bytes * 8 / (elapsedMs * 1000)
+      if (Number.isFinite(rate) && rate > 0) {
+        run.readingFirst = false
+        run.readingBytes = bytes
+        run.readingAt = at
+        run.reading = rate
+        run.readingPublishedAt = at
+        publishRunning(run, direction)
+        armReadingTick(run, direction)
+        return
+      }
     }
-    const anchorBytes = run.readingBytes
-    const anchorAt = run.readingAt
-    if (anchorBytes === undefined || anchorAt === undefined) {
-      // 空档后重新立锚点：下一条样本才发布，避免把空档里累计的字节除进一个小窗口。
-      run.readingBytes = bytes
-      run.readingAt = at
-      return
+    run.pendingBytes = bytes
+    run.pendingAt = at
+    if (!run.readingTick) {
+      armReadingTick(run, direction)
     }
-    const windowMs = at - anchorAt
-    // 同一毫秒内到达的多个分块构不成窗口：锚点不前移，字节也不会丢，交给下一个样本一并换算。
-    if (windowMs <= 0) {
-      return
-    }
-    publishReading(run, direction, bytes, at, (bytes - anchorBytes) * 8 / (windowMs * 1000))
   }
 
-  // 延迟阶段每次采样完成即更新仪表盘。三次采样的聚合方式（中位数或最小值）由测量口径
-  // 决定，这里只暴露已经测到的那一个值，不在展示层参与聚合。
+  // 延迟阶段与吞吐阶段同一口径：首条采样立即发布，之后每拍最多刷新一次。三次采样的聚合
+  // 方式（中位数或最小值）由测量口径决定，这里只暴露已经测到的那一个值。
   function publishSample(run: Run, elapsedMs: number) {
     if (active !== run) {
       return
     }
-    run.reading = elapsedMs
-    progress(run, 'latency')
+    let at: number
+    try {
+      at = readNow(run)
+    }
+    catch {
+      return
+    }
+    if (run.readingFirst) {
+      run.readingFirst = false
+      run.reading = elapsedMs
+      run.readingPublishedAt = at
+      publishRunning(run, 'latency')
+      armReadingTick(run, 'latency')
+      return
+    }
+    run.pendingLatency = elapsedMs
+    if (!run.readingTick) {
+      armReadingTick(run, 'latency')
+    }
   }
 
   function track<T>(run: Run, create: () => RoundOperation<T>): Promise<T> {

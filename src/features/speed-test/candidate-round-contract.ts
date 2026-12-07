@@ -188,6 +188,41 @@ const warmupEnv: unknown = typeof import.meta.env === 'undefined'
 
 export const CONFIGURED_WARMUP_MS: number = readWarmupMs(warmupEnv)
 
+// ── 仪表盘读数的刷新节拍 ──────────────────────────────────────────────────
+// 读数是展示值，刷新频率必须由节拍决定而不是由适配器回调频率决定：直链分块模式下
+// `onChunkReceived` 每秒可达数十次，按样本发布等于每秒重写数十次仪表盘数字，真机上就是
+// 肉眼可见的闪动。节拍把「每拍最多更新一次」变成硬约束，而拍内样本只保留最新一条、
+// 字节按累计量相减计入，所以降频不丢数据、也不改变任何一个读数本身的真实性。
+
+/** 读数节拍默认值，也是配置缺失或非法时的回落值。 */
+export const READING_INTERVAL_DEFAULT_MS = 1_000
+// 下限 250 ms：直链分块每秒数十次回调，更短的节拍几乎等于不节流，仪表盘照样高频重写。
+// 上限 5 000 ms：再长的节拍就不是「实时」读数，用户看到的是每秒都在变的数字被定格。
+// 保持期取节拍的 2 倍，因此这个区间同时把「空档多久回占位」限定在 [500, 10 000] ms。
+export const READING_INTERVAL_MIN_MS = 250
+export const READING_INTERVAL_MAX_MS = 5_000
+
+/**
+ * 读数刷新节拍配置。规则与 `readWarmupMs` 一致：只认正整数，缺失、非数字、零与负数一律回落
+ * `READING_INTERVAL_DEFAULT_MS`；越界值夹到 `[READING_INTERVAL_MIN_MS, READING_INTERVAL_MAX_MS]`
+ * 边界而不报错——节拍只影响刷新频率，不影响读数正确性，夹边比让构建失败有用。
+ */
+export function readReadingIntervalMs(raw: unknown): number {
+  const value = warmupNumber(raw)
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    return READING_INTERVAL_DEFAULT_MS
+  }
+  return Math.min(READING_INTERVAL_MAX_MS, Math.max(READING_INTERVAL_MIN_MS, value))
+}
+
+// 生效的读数节拍。构建期由 `VITE_PRECISION_SPEED_READING_INTERVAL_MS` 注入；宿主测试以纯
+// Node 加载时没有 `import.meta.env`，与预热配置同一写法：先探测再读。
+const readingEnv: unknown = typeof import.meta.env === 'undefined'
+  ? undefined
+  : import.meta.env.VITE_PRECISION_SPEED_READING_INTERVAL_MS
+
+export const CONFIGURED_READING_INTERVAL_MS: number = readReadingIntervalMs(readingEnv)
+
 export const PRE_MEASUREMENT_BUDGET_MS = CONNECTION_LIMIT_MS + CANDIDATE_REQUEST_LIMIT_MS
   + SELECTION_WINDOW_MS + LATENCY_SAMPLE_COUNT * PING_LIMIT_MS
 

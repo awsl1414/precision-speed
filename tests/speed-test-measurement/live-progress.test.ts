@@ -211,10 +211,11 @@ test('全链路：下载读数在首块即出现，且每个窗口只含该窗�
   const downloading = r.session.getState()
   assert.equal(downloading.status === 'running' ? downloading.phase : undefined, 'download')
   assert.equal(downloading.status === 'running' ? downloading.reading : undefined, null)
-  assert.deepEqual(seen, [23, 23, 23])
+  // 三次延迟采样各花 23 ms，全落在同一个 1 秒节拍内：首条立即发布，后两条只更新拍内
+  // 待结算点，所以仪表盘只刷新一次。修复前这里是 [23, 23, 23]——那正是用户报的闪动。
+  assert.deepEqual(seen, [23])
 
-  // 下载：每 100 ms 一块。窗口从该方向开始传输算起，首块就有可换算的读数；
-  // 锚点在进入阶段时就立好（字节 0 + 进入时刻），所以第一条样本到达即发布，不用再等满一秒。
+  // 下载：每 100 ms 一块。首块自带窗口（适配器从该方向开始传输算起），到达即发布，不用等拍点。
   const download = r.requester.calls[0]!
   assert.equal(download.options.method, 'GET')
   const beforeDownload = seen.length
@@ -230,8 +231,9 @@ test('全链路：下载读数在首块即出现，且每个窗口只含该窗�
   // 不会把首块之前已传的字节摊进一个小窗口，因此不会出现真机上那种开局十倍虚高。
   const perWindow = 4_096 * 8 / (100 * 1_000)
   assert.ok(Math.abs(published - perWindow) < 1e-9, `读数 ${published} 应等于该窗口的真实增量 ${perWindow}`)
-  // 每条样本都发布一次：14 块即 14 条读数，不再按整秒节流。
-  assert.equal(seen.length - beforeDownload, 14)
+  // 1 400 ms 的 14 块只发布两次：首块一次，首块后第一个拍点一次。修复前是 14 次——
+  // 发布频率不再等于适配器回调频率，这正是本次修复的目标。
+  assert.equal(seen.length - beforeDownload, 2)
   handle.cancel()
   await handle.result
 })
