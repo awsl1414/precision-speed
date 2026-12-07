@@ -1,7 +1,7 @@
 {
   "name": "precision-speed",
   "type": "module",
-  "version": "1.0.8",
+  "version": "1.0.0",
   "private": true,
   "description": "基于 weapp-vite 和 Wevu 的微信网络测速小程序",
   "license": "MIT",
