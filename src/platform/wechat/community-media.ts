@@ -8,6 +8,7 @@ import type {
 import type { CommunityImageCompletion, CommunityImageSlot, HubMediaTarget } from '../../features/community-media/hub-media-contract.ts'
 import type { MediaFailureEvent } from '../../features/community-media/media-diagnostics.ts'
 import type { CommunityMediaUploadProgress, HubMediaSend } from '../../features/community-media/platform.ts'
+import type { MediaUploadErrorReason } from './community-media-cause.ts'
 import { communityMediaPath, communityMediaRoutes, readCancelledImages, readImageCompletion, readImageSlots } from '../../features/community-media/hub-media-contract.ts'
 import { readErrorDetails, reportMediaFailure, reportResponseShape } from '../../features/community-media/media-diagnostics.ts'
 import { COMMUNITY_MAX_IMAGE_BYTES, COMMUNITY_MAX_IMAGES } from '../../features/community-media/selection.ts'
@@ -22,9 +23,8 @@ type WriteDiagnostics = Pick<MediaFailureEvent, 'stage' | 'image'>
 type PendingLease = Extract<CommunityImageLease, { uploaded: false }>
 type UploadProgress = WechatMiniprogram.UploadTaskOnProgressUpdateListenerResult
 type ProgressListener = (progress: UploadProgress) => void
-type ErrorReason = 'not-configured' | 'invalid-request' | 'invalid-response'
-  | 'upload-unconfirmed' | 'transport' | 'unexpected-status' | 'aborted'
-  | 'conflict' | 'expired' | 'auth-required'
+// 原因枚举的唯一来源；用户可行动分类由 `causeOf` 在同一处映射，避免两套词表漂移。
+type ErrorReason = MediaUploadErrorReason
 
 export interface WechatCommunityMediaUploadHost {
   uploadFile?: (options: {
