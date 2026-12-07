@@ -3,7 +3,7 @@ import type { HostFailure } from './host-call.ts'
 /** 需要排查的宿主能力。新增调用点时在此登记，输出按能力名区分责任来源。 */
 export type HostOperation = 'getNetworkType' | 'startWifi' | 'getConnectedWifi' | 'getLocalIPAddress' | 'setClipboardData' | 'getSetting' | 'authorize'
 
-// 宿主回执的失败原因只存在于 `fail` 回调里，页面只会显示「暂不可用」或「读取失败」。
+// 宿主回执的失败原因只存在于 `fail` 回调里，页面只会显示「暂不可用」「读取失败」或「系统未提供」。
 // 默认跟随构建类型：开发构建（`wv dev` / 开发者工具）直接输出，正式构建不输出，
 // 用户设备上不留调试输出。显式设置 `VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS=1` 或 `=0`
 // 可以覆盖默认值（体验版排障时用 `=1` 构建）。

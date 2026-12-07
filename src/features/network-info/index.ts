@@ -15,8 +15,8 @@ export interface SignalStrength {
 /**
  * 信号强度读不到时的原因分类。页面按分类给出可执行的下一步：
  * `permission-denied` 需要用户授权，`location-off` / `wifi-off` 需要打开系统开关，
- * `incomplete` 只是本次没取到完整信息，可以刷新重试。四者都不能塌成一句「暂不可用」，
- * 否则用户会反复刷新一个本就不会通过的接口。
+ * `incomplete` 是 Wi-Fi 已连接但系统没给强度（`errCode: 12010` 或成功回执里没有可用值）。
+ * 四者都不能塌成一句「暂不可用」，否则用户会反复刷新一个本就不会通过的接口。
  */
 export type SignalFailureReason = 'permission-denied' | 'location-off' | 'wifi-off' | 'incomplete'
 
@@ -482,7 +482,9 @@ const signalFailureLabels: Record<SignalFailureReason, string> = {
   'permission-denied': '未授权',
   'location-off': '定位未开',
   'wifi-off': 'Wi-Fi 未开',
-  'incomplete': '读取失败',
+  // 不写「读取失败」：`incomplete` 既可能是宿主 fail（12010），也可能是调用成功但回执里没有
+  // 可用强度，两种情形下 Wi-Fi 都是连着的。说成「失败」会让用户以为要修网络。
+  'incomplete': '系统未提供',
 }
 
 /**
@@ -503,7 +505,9 @@ const signalFailureHints: Record<SignalFailureReason, string> = {
   'permission-denied': '需要允许使用位置信息才能读取 Wi-Fi 信号强度：在微信的小程序设置里打开「位置信息」后点「刷新」。',
   'location-off': '系统定位没有打开，读不到 Wi-Fi 信号强度：在手机设置里打开定位后点「刷新」。',
   'wifi-off': 'Wi-Fi 没有打开，读不到 Wi-Fi 信号强度：打开 Wi-Fi 后点「刷新」。',
-  'incomplete': '本次没有取到完整的 Wi-Fi 信息，可以点「刷新」重试。',
+  // 两种来源（12010 与成功回执无可用值）共用一句：对用户是同一件事，Wi-Fi 已连接、系统不给强度。
+  // 第二步针对 Android 的常见限制：位置权限为「模糊位置」时系统不返回 Wi-Fi 详情，改成精确位置再刷新。
+  'incomplete': 'Wi-Fi 已连接，但系统没有提供信号强度。可以点「刷新」重试；Android 上还可在系统设置里把微信的位置权限改为「精确位置」后刷新。',
 }
 
 /** 信号强度的可执行提示；没有原因分类时不编造一句「请重试」。 */

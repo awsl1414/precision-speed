@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { LocalIpField } from '../../features/network-info'
 import { computed, onHide, onResize, onShow, onUnload, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
 import { formatLocalIpField, formatNetworkSummary, formatPublicIpField, formatSignalFailureHint, initialNetworkDetails } from '../../features/network-info'
@@ -42,6 +43,20 @@ const loading = computed(() => {
 })
 const showSignalHelp = computed(() => details.value.summary.signal.status === 'unavailable')
 const signalHint = computed(() => formatSignalFailureHint(details.value.summary.signalReason))
+
+/** 局域网地址读不到时的页面提示；能重试与不能重试分开说，避免用户反复刷新一个本就不会通过的接口。 */
+function localIpNotice(field: LocalIpField): string | undefined {
+  if (field.status === 'unsupported') {
+    return '当前设备不支持读取局域网 IP。'
+  }
+  if (field.status === 'failed') {
+    return '局域网 IP 读取失败，刷新后可重试。'
+  }
+  if (field.status === 'unavailable') {
+    return '局域网 IP 暂不可用，刷新后可重试。'
+  }
+}
+
 const notice = computed(() => {
   if (feedback.value) {
     return feedback.value
@@ -50,20 +65,18 @@ const notice = computed(() => {
   if (connection.status === 'available' && connection.value === 'offline') {
     return { text: '网络连接恢复后，可以刷新当前信息。', warning: false }
   }
-  if (localIp.status === 'unsupported') {
-    return { text: '当前设备不支持读取局域网 IP。', warning: false }
+  // 两个字段同时读不到时都要给结论：只留一条会让另一个字段没有下一步。
+  // 真机上「信号强度：系统未提供」与「局域网 IP：读取失败」正是同时出现的组合。
+  const messages = [
+    localIpNotice(localIp),
+    // 信号读不到时给可执行的下一步（去授权、开定位、开 Wi-Fi 或刷新重试），不再只给一句笼统说明。
+    signalHint.value ?? (showSignalHelp.value ? '部分设备暂时无法读取实测信号强度。' : undefined),
+  ].filter(message => message !== undefined)
+  if (!messages.length) {
+    return undefined
   }
-  if (localIp.status === 'failed') {
-    return { text: '局域网 IP 读取失败，刷新后可重试。', warning: false }
-  }
-  if (localIp.status === 'unavailable') {
-    return { text: '局域网 IP 暂不可用，刷新后可重试。', warning: false }
-  }
-  // 信号读不到时给可执行的下一步（去授权、开定位、开 Wi-Fi 或刷新重试），不再只给一句笼统说明。
-  if (signalHint.value) {
-    return { text: signalHint.value, warning: true }
-  }
-  return showSignalHelp.value ? { text: '部分设备暂时无法读取实测信号强度。', warning: false } : undefined
+  // 只有信号强度那条带可执行动作，因此它决定是否用警告样式。
+  return { text: messages.join(' '), warning: signalHint.value !== undefined }
 })
 
 function stopUpdates() {

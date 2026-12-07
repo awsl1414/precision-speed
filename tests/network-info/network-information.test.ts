@@ -452,3 +452,21 @@ test('信号读不到时按原因分类给可执行提示，不与「暂不可�
   assert.equal(formatNetworkSummary(available.details().summary).signal, '82%')
   assert.equal(available.details().summary.signalReason, undefined)
 })
+
+test('「系统未提供」说明 Wi-Fi 已连接但系统不给强度，与其它三个分类各给一个结论', async () => {
+  const session = fixture({ readSignal: async () => ({ status: 'unavailable', reason: 'incomplete' }) })
+  session.openDetails()
+  await settled()
+  const summary = session.details().summary
+  // `incomplete` 的两个来源（`errCode: 12010` 与成功回执没有可用强度）对用户是同一件事：
+  // Wi-Fi 连着，系统不给强度。说成「读取失败」会让用户去修一个没坏的网络。
+  assert.equal(formatNetworkSummary(summary).signal, '系统未提供')
+  const hint = formatSignalFailureHint(summary.signalReason)
+  assert.match(hint ?? '', /Wi-Fi 已连接/)
+  assert.match(hint ?? '', /刷新/, '先给可自己重试的一步')
+  assert.match(hint ?? '', /精确位置/, '再给 Android 上可执行的权限一步')
+
+  const labels = (['permission-denied', 'location-off', 'wifi-off'] as const)
+    .map(reason => formatNetworkSummary({ ...summary, signalReason: reason }).signal)
+  assert.deepEqual(labels, ['未授权', '定位未开', 'Wi-Fi 未开'])
+})

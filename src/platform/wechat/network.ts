@@ -49,6 +49,28 @@ function wifiFailureReason(failure: HostFailure): SignalFailureReason | undefine
   }
 }
 
+/**
+ * 真机平台上的 Wi-Fi 强度判读：Android 0–100 原样为百分比，iOS (0, 1] 乘 100。
+ *
+ * 读不到可解释的值（缺失、非有限、为负、超出该平台量程）统一给 `incomplete`，不落到无原因的
+ * 「暂不可用」：真机上调用已经成功却拿不到强度，就是「Wi-Fi 已连接，系统不提供强度」，
+ * 与 `errCode: 12010`（取不到完整 WifiInfo）对用户是同一件事。
+ * 非真机平台（开发者工具等）不经过这里：那里没有实测强度，也没有用户能执行的动作。
+ */
+function wifiStrengthReading(platform: 'android' | 'ios', strength: unknown): SignalReading {
+  if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0) {
+    return unavailableSignal('incomplete')
+  }
+  if (platform === 'ios') {
+    return strength > 0 && strength <= 1
+      ? { status: 'available', strength: { value: strength * 100, unit: '%' } }
+      : unavailableSignal('incomplete')
+  }
+  return strength <= 100
+    ? { status: 'available', strength: { value: strength, unit: '%' } }
+    : unavailableSignal('incomplete')
+}
+
 function normalizeConnection(type: unknown): ConnectionType {
   switch (type) {
     case 'wifi':
@@ -233,6 +255,10 @@ export function createWechatNetwork(
     if (observedRevision !== connectionRevision || latestRead !== wifiRead) {
       return unavailableSignal()
     }
+    // `partialInfo` 固定为 `false`：只有完整 WifiInfo 带 `signalStrength`。官方 WifiInfo 注释写明
+    // `partialInfo: true` 时 Android 只返回 SSID、iOS 只返回 SSID 与 BSSID，因此部分信息永远读不到强度。
+    // 文档建议用部分信息规避 `12010`，但本字段要的就是强度，换过去等于把「失败」变成「永远没有强度」，
+    // 所以宁可保留完整请求并如实分类，也不要改成部分信息或加一轮重试。
     const reply = await callHost<WechatMiniprogram.GetConnectedWifiSuccessCallbackResult>(
       host.getConnectedWifi,
       handlers => host.getConnectedWifi?.({ partialInfo: false, success: handlers.success, fail: handlers.fail }),
@@ -256,18 +282,12 @@ export function createWechatNetwork(
       }
     }
     const platform = host.getDeviceInfo?.().platform
-    const strength = wifi?.signalStrength
-    if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0) {
+    // 平台不是真机（开发者工具等）就没有实测强度可言，保持无原因的「暂不可用」：
+    // 那里没有用户能执行的动作，给分类会把环境限制说成设备问题。
+    if (platform !== 'android' && platform !== 'ios') {
       return unavailableSignal()
     }
-    if (platform === 'ios') {
-      return strength > 0 && strength <= 1
-        ? { status: 'available', strength: { value: strength * 100, unit: '%' } }
-        : unavailableSignal()
-    }
-    return platform === 'android' && strength <= 100
-      ? { status: 'available', strength: { value: strength, unit: '%' } }
-      : unavailableSignal()
+    return wifiStrengthReading(platform, wifi?.signalStrength)
   }
 
   async function readSignal(type: ConnectionType): Promise<SignalReading> {
@@ -319,15 +339,11 @@ export function createWechatNetwork(
   // 此前一律塌成 null，真机失败时无法从回执区分是哪一种。地址是否可用仍由
   // features/network-info 的 `readIpAddress` 判定，这里只如实转达宿主结果。
   async function readLocalIp(): Promise<LocalIpReading> {
-    let sample = await readLocalIpSample()
-    if (sample.status === 'failed' || sample.status === 'empty') {
-      // 真机上 `getLocalIPAddress` 可能偶发 fail 或空串（模块未就绪、系统限制、时序）。
-      // 单次失败直接判能力缺失会让偶发失败看起来像真的不可用，因此同一接口最多重试一次；
-      // 重试仍只转达宿主回执，不构造或推测地址。
-      // 两次都失败时上报的是**第二次**回执：用户看到的「读取失败」由它解释。首轮的错误码
-      // 随之丢弃；若首轮与次轮码不同（例如 12000 后转 12010），只看得到后者，这是已知缺口。
-      sample = await readLocalIpSample()
-    }
+    // 每次读取只调用一次宿主接口，不做自动重试：
+    // 1) 本能力规格要求失败后保持结论、不产生自动重试，重试由页面「刷新」或切网触发；
+    // 2) 只上报第二次回执会丢掉最接近真实原因的首轮 `errCode`（例如首轮 12006 后转 12010），
+    //    真机排障看到的将是被替换过的结论。
+    const sample = await readLocalIpSample()
     if (sample.status !== 'available') {
       reportFailure('getLocalIPAddress', sample)
     }
