@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CommunityMediaSnapshot } from './contracts.ts'
+import type { CommunityMediaSnapshot, MediaUploadCause } from './contracts.ts'
 import { computed } from 'wevu'
 import { COMMUNITY_MAX_IMAGES } from './selection.ts'
 
@@ -21,6 +21,28 @@ const rows = computed(() => props.snapshot.images.map((image, index) => ({
     : image.status === 'failed' ? '上传失败' : image.status === 'uploading' ? '上传中' : image.status === 'uploaded' ? '已上传' : '',
 })))
 const failed = computed(() => rows.value.filter(image => image.status === 'failed'))
+
+// 失败提示按「用户能不能行动」分开写：对不可行动的失败给「重试」是虚假建议。
+// 分类由平台层在抛错时定下；缺失（未映射）按可重试处理，不凭猜收走恢复手段。
+const FAILURE_NOTES: Record<MediaUploadCause, string> = {
+  'not-signed-in': '请先登录后再上传图片。',
+  'retryable': '可以重试失败的图片，或在预览中移除。',
+  'rejected': '这张图无法上传（格式或大小不合适），可更换或移除。',
+  'unavailable': '当前版本未开启配图功能。',
+  'fault': '上传失败，请反馈。',
+}
+// 按分类去重，同一原因只说一次；不可重试的原因不并入「重试」那句。
+const failureNotes = computed(() => {
+  const notes: string[] = []
+  for (const row of failed.value) {
+    const cause: MediaUploadCause = row.status === 'failed' && row.cause !== undefined ? row.cause : 'retryable'
+    const note = FAILURE_NOTES[cause]
+    if (!notes.includes(note)) {
+      notes.push(note)
+    }
+  }
+  return notes
+})
 const rejected = computed(() => rows.value.filter(image => image.status === 'bound' && image.issue))
 </script>
 
@@ -62,7 +84,7 @@ const rejected = computed(() => rows.value.filter(image => image.status === 'bou
         <text v-for="row in failed" :key="row.localImageId" class="compose-images__notice-line">
           第 {{ row.position }} 张图上传失败，草稿已保留。
         </text>
-        <text class="compose-images__notice-line">可以重试失败的图片，或在预览中移除。</text>
+        <text v-for="note in failureNotes" :key="note" class="compose-images__notice-line">{{ note }}</text>
       </view>
       <view v-if="rejected.length" class="compose-images__notice" role="alert">
         <text v-for="row in rejected" :key="row.localImageId" class="compose-images__notice-line">

@@ -24,6 +24,7 @@ import { topicIdFromRoute } from '../../features/community-hashtags/topic-routin
 import { createComposeImages } from '../../features/community-media/compose-runtime'
 import ComposeImagePreview from '../../features/community-media/ComposeImagePreview.vue'
 import ComposeImages from '../../features/community-media/ComposeImages.vue'
+import { retryableImageFailure } from '../../features/community-media/contracts.ts'
 import { useCommunityImageGroup } from '../../features/community-media/read-runtime'
 import { categoryLabels } from '../../features/community/index'
 import { bindCommunityOwnership } from '../../features/community/ownership'
@@ -84,6 +85,9 @@ const scrollTarget = ref('')
 const uploading = computed(() => imageSnapshot.value?.status === 'uploading')
 const selectingImages = computed(() => imageSnapshot.value?.status === 'selecting')
 const failedImages = computed(() => imageSnapshot.value?.images.some(image => image.status === 'failed'))
+// 「重试上传」是恢复手段，只能给还能重试的失败：版本未开启、自身缺陷、图被拒、未登录
+// 都不是重试能解决的。只按「有失败」就让主按钮变成重试，等于先骗用户点一次。
+const retryableImages = computed(() => imageSnapshot.value?.images.some(image => retryableImageFailure(image)) === true)
 const imageOverlay = computed(() => imageSourceOpen.value || !!imagePermission.value || imagePreviewIndex.value >= 0)
 const progressLabel = computed(() => `正在上传 ${imageSnapshot.value?.uploadedCount ?? 0} / ${imageSnapshot.value?.images.length ?? 0}`)
 const alternateSource = computed(() => imagePermission.value === 'album' ? 'camera' : 'album')
@@ -1020,7 +1024,7 @@ async function back() {
         <button class="community-more compose-upload-actions__stop" @tap="stopUploadOpen = true">停止上传</button>
       </view>
       <button v-else class="community-primary compose-action" :disabled="publishDisabled" @tap="prepare">
-        {{ busy && !confirmationOpen ? '正在提交…' : recovering ? '确认提交状态' : retryingReview ? '原样重提' : failedImages ? '重试上传' : currentPost ? '重新提交' : '发布' }}
+        {{ busy && !confirmationOpen ? '正在提交…' : recovering ? '确认提交状态' : retryingReview ? '原样重提' : retryableImages ? '重试上传' : currentPost ? '重新提交' : '发布' }}
       </button>
       <AuthorDeleteAction
         v-if="currentPost"

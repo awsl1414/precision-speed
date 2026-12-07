@@ -8,10 +8,12 @@ import type {
 import type { CommunityImageCompletion, CommunityImageSlot, HubMediaTarget } from '../../features/community-media/hub-media-contract.ts'
 import type { MediaFailureEvent } from '../../features/community-media/media-diagnostics.ts'
 import type { CommunityMediaUploadProgress, HubMediaSend } from '../../features/community-media/platform.ts'
+import type { MediaUploadCause, MediaUploadErrorReason } from './community-media-cause.ts'
 import { communityMediaPath, communityMediaRoutes, readCancelledImages, readImageCompletion, readImageSlots } from '../../features/community-media/hub-media-contract.ts'
 import { readErrorDetails, reportMediaFailure, reportResponseShape } from '../../features/community-media/media-diagnostics.ts'
 import { COMMUNITY_MAX_IMAGE_BYTES, COMMUNITY_MAX_IMAGES } from '../../features/community-media/selection.ts'
 import { readHttpsOrigin } from '../hub/origin.ts'
+import { causeOf } from './community-media-cause.ts'
 import { isWechatLocalMediaPath } from './community-media-source.ts'
 import { HUB_UPLOAD_TIMEOUT_MS } from './hub-timeout.ts'
 
@@ -22,9 +24,8 @@ type WriteDiagnostics = Pick<MediaFailureEvent, 'stage' | 'image'>
 type PendingLease = Extract<CommunityImageLease, { uploaded: false }>
 type UploadProgress = WechatMiniprogram.UploadTaskOnProgressUpdateListenerResult
 type ProgressListener = (progress: UploadProgress) => void
-type ErrorReason = 'not-configured' | 'invalid-request' | 'invalid-response'
-  | 'upload-unconfirmed' | 'transport' | 'unexpected-status' | 'aborted'
-  | 'conflict' | 'expired' | 'auth-required'
+// 原因枚举的唯一来源；用户可行动分类由 `causeOf` 在同一处映射，避免两套词表漂移。
+type ErrorReason = MediaUploadErrorReason
 
 export interface WechatCommunityMediaUploadHost {
   uploadFile?: (options: {
@@ -61,11 +62,18 @@ export interface WechatCommunityMediaStorageOptions {
 
 export class WechatCommunityMediaError extends Error {
   readonly reason: ErrorReason
+  /**
+   * 用户可行动的分类，与 `reason` 同时给出。业务层只认它来决定「要不要给重试入口」，
+   * 因此分类必须在抛错处就定下来，不能让页面自己从原因字符串推断。
+   * 用户主动取消（`aborted`）没有分类。
+   */
+  readonly uploadCause: MediaUploadCause | undefined
 
   constructor(reason: ErrorReason) {
     super(reason)
     this.name = 'WechatCommunityMediaError'
     this.reason = reason
+    this.uploadCause = causeOf(reason)
   }
 }
 

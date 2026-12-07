@@ -77,12 +77,30 @@ export type CommunityMediaSelection
 
 export type CommunityMediaUploadFailure = 'reserve' | 'upload' | 'complete' | 'expired'
 
+/**
+ * 失败的「用户能否行动」分类，与阶段名（`reason`）并存：阶段说在哪一步失败，分类说为什么。
+ *
+ * 分开的原因是页面上不能对所有失败都给「重试」：同一张图被格式/大小拒掉，重试必然同样失败；
+ * 版本未开启与自身缺陷更是用户做什么都没用。给虚假的操作建议比不给建议更糟。
+ */
+export type MediaUploadCause = 'not-signed-in' | 'retryable' | 'rejected' | 'unavailable' | 'fault'
+
+/**
+ * 这一张图是否值得提供「重试」入口。
+ *
+ * 分类缺失（旧记录或未映射的原因）按可重试处理：宁可多给一次机会，也不要凭不确定就收走
+ * 用户唯一的恢复手段。只有明确判定不可行动的（未开启、自身缺陷、图被拒、未登录）才不给。
+ */
+export function retryableImageFailure(image: { readonly status: string, readonly cause?: MediaUploadCause }): boolean {
+  return image.status === 'failed' && (image.cause === undefined || image.cause === 'retryable')
+}
+
 export type CommunityDraftImage = CommunityImageReservation & { readonly path: string } & {
   // 服务端按有序 `imageIds` 的零基 `index` 指出某张图不合格时只标记该图，其余就绪项保留。
   readonly issue?: true
 } & (
   | { readonly status: 'local' | 'uploading' | 'uploaded' }
-  | { readonly status: 'failed', readonly reason: CommunityMediaUploadFailure }
+  | { readonly status: 'failed', readonly reason: CommunityMediaUploadFailure, readonly cause?: MediaUploadCause }
 )
 
 export interface CommunityBoundDraftImage {
