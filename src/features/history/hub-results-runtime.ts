@@ -148,7 +148,18 @@ export const hubHistoryResults = {
     return withBinding((binding, scope) => binding.client.withdraw(scope, resultId, expected))
   },
   claimPreviews(resultId: string): OwnResultsTask<OwnClaimPreview> {
-    return withBinding((binding, scope) => binding.client.claimPreviews(scope, resultId))
+    // 认领预览的 POST 必须带规范动作键；池空时不发请求，显式不可用。
+    let key: string | undefined
+    try {
+      key = active?.createActionKey()
+    }
+    catch {
+      key = undefined
+    }
+    if (!isActionKey(key)) {
+      return delivered(failure('UNAVAILABLE'))
+    }
+    return withBinding((binding, scope) => binding.client.claimPreviews(scope, resultId, key))
   },
   claim(resultId: string, expected: { readonly claimToken: string, readonly actionKey: string }): OwnResultsTask<OwnClaimApplied> {
     return withBinding((binding, scope) => binding.client.claim(scope, resultId, expected))

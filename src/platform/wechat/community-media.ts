@@ -173,14 +173,22 @@ export function createWechatCommunityMediaStorage(
     return { key, startedAtMs }
   }
 
-  function writeHeaders(): Readonly<Record<string, string>> {
-    // 契约已删除客户端动作时间头；动作窗口由服务端时钟与 `receipt_ttl_ms` 决定。
+  function postHeaders(): Readonly<Record<string, string>> {
+    // POST（预留、图票）必须带动作键；PUT/DELETE 用路径上的 imageId 作幂等键。
     const { key } = action()
     return Object.freeze({
       'Cache-Control': 'no-store',
       'Content-Type': 'application/json',
       'Idempotency-Key': key,
     })
+  }
+
+  function jsonHeaders(): Readonly<Record<string, string>> {
+    return Object.freeze({ 'Cache-Control': 'no-store', 'Content-Type': 'application/json' })
+  }
+
+  function noBodyHeaders(): Readonly<Record<string, string>> {
+    return Object.freeze({ 'Cache-Control': 'no-store' })
   }
 
   function contextOf(context: CommunityMediaContext): Record<string, unknown> {
@@ -246,9 +254,9 @@ export function createWechatCommunityMediaStorage(
           ...extra,
         }
         return write(pending, {
-          path: communityMediaPath(communityMediaRoutes.imageReservations(draftId)),
+          path: communityMediaPath(communityMediaRoutes.imageReserve(draftId)),
           method: 'POST',
-          headers: writeHeaders(),
+          headers: postHeaders(),
           body: input,
         }, 200, (body) => {
           const slots = readImageSlots(body, [image], now())
@@ -370,9 +378,9 @@ export function createWechatCommunityMediaStorage(
           throw new WechatCommunityMediaError('upload-unconfirmed')
         }
         return write(pending, {
-          path: communityMediaPath(communityMediaRoutes.imageCompletion(context.draftId, imageId)),
-          method: 'POST',
-          headers: writeHeaders(),
+          path: communityMediaPath(communityMediaRoutes.imageComplete(context.draftId, imageId)),
+          method: 'PUT',
+          headers: jsonHeaders(),
           // 合同要求正文必须是 `{}`：空正文与带成员的正文分别对应 400 与 422。
           body: {},
         }, 200, (body) => {
@@ -385,32 +393,60 @@ export function createWechatCommunityMediaStorage(
       })
     },
     cancel(context, imageIds) {
-      return openRequest<CommunityImageCancellation>((pending) => {
+      // 设计文件把取消定位到单图 DELETE（`/images/{imageId}`）；无正文、无动作键。
+      // 调用方一次传入多张时逐张发出并把实际关闭的集合合并回包。
+      const ids = Array.from(new Set(imageIds))
+      const invalid = (): boolean => !ids.length || ids.length > COMMUNITY_MAX_IMAGES || ids.length !== imageIds.length
+        || !ids.every(id => /^[\w-]{1,128}$/.test(id))
+      let aborted = false
+      let task: { abort: () => void } | undefined
+      const promise = (async (): Promise<CommunityImageCancellation> => {
         if (!configured()) {
           throw new WechatCommunityMediaError('not-configured')
         }
         contextOf(context)
-        const ids = Array.from(new Set(imageIds))
-        if (!ids.length || ids.length > COMMUNITY_MAX_IMAGES || ids.length !== imageIds.length
-          || !ids.every(id => /^[\w-]{1,128}$/.test(id))) {
+        if (invalid()) {
           throw new WechatCommunityMediaError('invalid-request')
         }
-        return write(pending, {
-          path: communityMediaPath(communityMediaRoutes.imageCancellations(context.draftId)),
-          method: 'POST',
-          headers: writeHeaders(),
-          body: { imageIds: ids },
-        }, 200, (body) => {
-          const cancelled = readCancelledImages(body, ids)
-          if (!cancelled) {
-            return
+        const cancelled: string[] = []
+        for (const id of ids) {
+          if (aborted) {
+            throw new WechatCommunityMediaError('aborted')
           }
-          for (const id of cancelled) {
-            receipts.delete(id)
+          const current = send!({
+            path: communityMediaPath(communityMediaRoutes.imageCancel(context.draftId, id)),
+            method: 'DELETE',
+            headers: noBodyHeaders(),
+          })
+          task = current
+          const response = await current.promise
+          task = undefined
+          if (aborted) {
+            throw new WechatCommunityMediaError('aborted')
           }
-          return { cancelledImageIds: cancelled }
-        })
-      })
+          if (response.status !== 200) {
+            throw new WechatCommunityMediaError(rejectStatus(response))
+          }
+          const closed = readCancelledImages(response.body, [id])
+          if (!closed) {
+            throw new WechatCommunityMediaError('invalid-response')
+          }
+          for (const closedId of closed) {
+            receipts.delete(closedId)
+            if (!cancelled.includes(closedId)) {
+              cancelled.push(closedId)
+            }
+          }
+        }
+        return { cancelledImageIds: cancelled }
+      })()
+      return {
+        promise,
+        abort() {
+          aborted = true
+          safely(() => task?.abort())
+        },
+      }
     },
   }
 }

@@ -93,7 +93,7 @@ export interface OwnResultsClient {
   readonly publicationPreview: (scope: OwnResultsScope, resultId: string) => OwnResultsTask<OwnPublicationPreview>
   readonly publish: (scope: OwnResultsScope, resultId: string, expected: { readonly publicationRevision: string, readonly actionKey: string }) => OwnResultsTask<OwnPublicationChange>
   readonly withdraw: (scope: OwnResultsScope, resultId: string, expected: { readonly publicationRevision: string, readonly actionKey: string }) => OwnResultsTask<OwnPublicationChange>
-  readonly claimPreviews: (scope: OwnResultsScope, resultId: string) => OwnResultsTask<OwnClaimPreview>
+  readonly claimPreviews: (scope: OwnResultsScope, resultId: string, actionKey: string) => OwnResultsTask<OwnClaimPreview>
   readonly claim: (scope: OwnResultsScope, resultId: string, expected: { readonly claimToken: string, readonly actionKey: string }) => OwnResultsTask<OwnClaimApplied>
   readonly receipt: (scope: OwnResultsScope, action: OwnReceiptAction, key: string) => OwnResultsTask<OwnResultReceipt>
   readonly dispose: () => void
@@ -360,15 +360,20 @@ export function createOwnResultsClient(options: OwnResultsClientOptions): OwnRes
     }, expected.actionKey)
   }
 
-  function claimPreviews(scope: OwnResultsScope, resultId: string): OwnResultsTask<OwnClaimPreview> {
-    if (!isUuidV4(resultId)) {
+  function claimPreviews(scope: OwnResultsScope, resultId: string, actionKey: string): OwnResultsTask<OwnClaimPreview> {
+    if (!isUuidV4(resultId) || !isUuidV4(actionKey)) {
       return delivered(failure('INVALID'))
     }
     // 认领只在当前账号与原游客双证同时成立时可用；缺一证不改用单证重试。
     if (scope.claim !== true) {
       return delivered(failure('AUTH_REQUIRED'))
     }
-    return send(scope, { method: 'POST', path: resultsPath(`/${resultId}/claim-previews`) }, [201], body => readClaimPreview(body, resultId, now()))
+    // 认领预览是必须带 `Idempotency-Key` 的空正文 POST。
+    return send(scope, {
+      method: 'POST',
+      path: resultsPath(`/${resultId}/claim-preview`),
+      headers: { 'Idempotency-Key': actionKey },
+    }, [201], body => readClaimPreview(body, resultId, now()), actionKey)
   }
 
   function claim(scope: OwnResultsScope, resultId: string, expected: { readonly claimToken: string, readonly actionKey: string }): OwnResultsTask<OwnClaimApplied> {

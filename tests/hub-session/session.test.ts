@@ -12,6 +12,8 @@ const secondUser = '3eaa211f-713e-4647-ad6a-ee446c70a042'
 const token = 'A'.repeat(43)
 const otherToken = 'B'.repeat(43)
 const expires = '2031-01-01T00:00:00.012+00:00'
+// 创建会话必须带规范 `Idempotency-Key`；测试注入固定键，断言出站头。
+const SESSION_ACTION_KEY = '11111111-1111-4111-8111-111111111111'
 let codeSequence = 0
 
 function controlled<T>() {
@@ -53,7 +55,7 @@ function fixture(binding?: HubCommunityBinding) {
       return response.task
     },
   }
-  const connect = (configuration = target) => createHubSessionClient(configuration, host, () => now, binding)
+  const connect = (configuration = target) => createHubSessionClient(configuration, host, () => now, binding, undefined, { create: async () => SESSION_ACTION_KEY })
   const client = connect()
   return {
     calls,
@@ -114,10 +116,10 @@ test('仅构建正式路由，启动和匿名查询不触发登录，凭据不�
   const task = f.client.loginFromIntent()
   const code = await startCode(f)
   assert.deepEqual(f.calls[0].request, {
-    url: `${base}/sessions`,
+    url: `${base}/platform/auth/sessions`,
     method: 'POST',
     body: { code },
-    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Idempotency-Key': SESSION_ACTION_KEY },
     cache: 'no-store',
     redirect: 'error',
     retries: 0,
@@ -130,7 +132,7 @@ test('仅构建正式路由，启动和匿名查询不触发登录，凭据不�
   }
   const read = f.client.getMe()
   assert.deepEqual(f.calls[1].request, {
-    url: `${base}/me`,
+    url: `${base}/platform/auth/me`,
     method: 'GET',
     headers: { 'Authorization': `Bearer ${token}`, 'Cache-Control': 'no-store' },
     cache: 'no-store',
@@ -141,7 +143,7 @@ test('仅构建正式路由，启动和匿名查询不触发登录，凭据不�
   f.calls[1].response.resolve(response(200, { user: { id: firstUser } }))
   assert.deepEqual(success(await read.result), { userId: firstUser })
   const revoke = f.client.revokeCurrent()
-  assert.deepEqual(f.calls[2].request, { ...f.calls[1].request, url: `${base}/sessions/current`, method: 'DELETE' })
+  assert.deepEqual(f.calls[2].request, { ...f.calls[1].request, url: `${base}/platform/auth/sessions/current`, method: 'DELETE' })
   f.calls[2].response.resolve(response(204))
   assert.equal(success(await revoke.result), undefined)
   assert.deepEqual(await f.client.getMe().result, fails('signed-out'))
@@ -369,7 +371,7 @@ const binding: HubCommunityBinding = {
     }
     if (method === 'POST' && !query) {
       if ((path === '/posts' && fields('draftId', 'category', 'title', 'body'))
-        || (/^\/posts\/[^/]+\/submissions$/.test(path) && fields('mode', 'expectedRevision', 'category', 'title', 'body'))
+        || (/^\/posts\/[^/]+\/revisions$/.test(path) && fields('mode', 'expectedRevision', 'category', 'title', 'body'))
         || (/^\/posts\/[^/]+\/replies$/.test(path) && fields('body'))) {
         return 'member'
       }
@@ -553,7 +555,7 @@ test('登录、待确认、换号、退出、宿主未知与过期等号同步�
   assert.equal(f.port.current(), fresh)
   const revoke = f.client.revokeCurrent()
   assert.equal(f.port.current().kind, 'unavailable')
-  assert.equal(last(f.calls).request.url, `${base}/sessions/current`)
+  assert.equal(last(f.calls).request.url, `${base}/platform/auth/sessions/current`)
   last(f.calls).response.resolve(response(204))
   success(await revoke.result)
   await login(f, issued(secondUser, otherToken))

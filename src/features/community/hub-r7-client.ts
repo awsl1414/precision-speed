@@ -82,7 +82,7 @@ export function createHubR7Community(options: CommunityOptions) {
     const latest = current()
     return !!latest && latest.kind !== 'unavailable' && sameSession(latest, session)
   }
-  function send<T>(session: CommunitySession, method: CommunityHttpRequest['method'], path: string, statuses: readonly number[], guard: Guard<T>, write?: { readonly action: ActionHeaders, readonly body?: CommunityHttpRequest['body'], readonly submission: boolean }) {
+  function send<T>(session: CommunitySession, method: CommunityHttpRequest['method'], path: string, statuses: readonly number[], guard: Guard<T>, write?: { readonly action: ActionHeaders, readonly body?: CommunityHttpRequest['body'], readonly headers?: Readonly<Record<string, string>>, readonly submission: boolean }) {
     if (!enabledPort) {
       return delivered(fail('UNAVAILABLE'))
     }
@@ -94,7 +94,13 @@ export function createHubR7Community(options: CommunityOptions) {
     const body = write?.body
     if (write) {
       // 契约已删除客户端动作时间头；动作窗口由服务端时钟与 `receipt_ttl_ms` 决定。
-      headers['Idempotency-Key'] = write.action.key
+      // POST 必须带动作键；无正文 DELETE 的前置条件走 `X-Expected-Revision`。
+      if (method !== 'DELETE') {
+        headers['Idempotency-Key'] = write.action.key
+      }
+      if (write.headers) {
+        Object.assign(headers, write.headers)
+      }
     }
     if (body) {
       headers['Content-Type'] = 'application/json'
@@ -263,6 +269,7 @@ export function createHubR7Community(options: CommunityOptions) {
     send: (session, spec, action) => send(session, spec.method, spec.path, spec.statuses, spec.guard, {
       action,
       ...(spec.body && { body: spec.body }),
+      ...(spec.headers && { headers: spec.headers }),
       submission: spec.family === 'submit',
     }),
   })

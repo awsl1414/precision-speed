@@ -29,11 +29,18 @@ export interface HubCommunityBinding {
     readonly body?: HubHttpRequest['body']
   }) => 'public' | 'member' | undefined
   /**
-   * 该路由是否需要动作键 `Idempotency-Key`。省略时所有非 GET 都必须带；
-   * 图票签发是唯一无动作键的写入口（每次都是新签发）。
+   * 该路由是否需要动作键 `Idempotency-Key`。省略时所有 POST 都必须带；
+   * 当前只有 POST（预留、发帖、修订、回复、举报、图票签发）需要动作键。
+   * PUT/DELETE 不以动作键幂等：PUT 与部分 DELETE 用路径上的资源 ID，
+   * 其余 DELETE 以 `X-Expected-Revision` 前置条件取代。
    * 契约已删除客户端动作时间头，这里不再校验或转发 `X-Mutation-Started-At-Ms`。
    */
   readonly requiresAction?: (route: {
+    readonly method: HubHttpRequest['method']
+    readonly path: string
+  }) => boolean
+  /** 无正文 DELETE 是否必须带 `X-Expected-Revision`（帖子与回复删除）。 */
+  readonly requiresRevision?: (route: {
     readonly method: HubHttpRequest['method']
     readonly path: string
   }) => boolean
@@ -176,7 +183,7 @@ function requestPath(tail: string): { path: string, query: string } | undefined 
 export function scopedRequest(
   base: string,
   prefix: string,
-  binding: Pick<HubCommunityBinding, 'access' | 'requiresAction'>,
+  binding: Pick<HubCommunityBinding, 'access' | 'requiresAction' | 'requiresRevision'>,
   kind: 'guest' | 'member',
   input: HubHttpRequest,
 ): HubHttpRequest | undefined {
@@ -184,7 +191,7 @@ export function scopedRequest(
   const { url, method, headers, body, cache, redirect, retries, credentials } = input
   const root = `${base}${prefix}`
   if (typeof url !== 'string' || !url.startsWith(`${root}/`)
-    || (method !== 'GET' && method !== 'POST' && method !== 'DELETE')
+    || (method !== 'GET' && method !== 'POST' && method !== 'PUT' && method !== 'DELETE')
     || cache !== requestPolicy.cache || redirect !== requestPolicy.redirect
     || retries !== requestPolicy.retries || credentials !== requestPolicy.credentials) {
     return
@@ -199,10 +206,10 @@ export function scopedRequest(
     return
   }
   const output: Record<string, string> = { 'Cache-Control': 'no-store' }
-  if (method !== 'GET') {
+  if (method === 'POST') {
     const key = supplied['Idempotency-Key']
     if (binding.requiresAction?.({ method, path: route.path }) === false) {
-      // 图票签发不带动作键，每次调用都是新签发；带了反而说明调用方弄错了路由。
+      // 不需要动作键的 POST：带了反而说明调用方弄错了路由。
       if (key !== undefined) {
         return
       }
@@ -215,8 +222,17 @@ export function scopedRequest(
       output['Idempotency-Key'] = key
     }
   }
+  if (method === 'DELETE' && binding.requiresRevision?.({ method, path: route.path })) {
+    // 无正文 DELETE 把版本前置条件放请求头；缺头或缺动作键都拒绝出站。
+    const revision = supplied['X-Expected-Revision']
+    if (!isPrintableActionKey(revision)) {
+      return
+    }
+    output['X-Expected-Revision'] = revision
+  }
   let json: HubHttpRequest['body']
-  if (method === 'POST') {
+  if (method === 'POST' || method === 'PUT') {
+    // PUT（配图就绪、预留完成）用路径 ID 作幂等键，只接受 JSON 正文。
     const data = snapshotBody(body)
     if (supplied['Content-Type'] !== 'application/json' || !data) {
       return

@@ -30,7 +30,7 @@ function transport(next: HubHttpResponse | Error) {
 test('游客凭证请求是匿名 POST、无正文、无账号头', () => {
   const request = guestCredentialRequest(BASE)
   assert.equal(request.method, 'POST')
-  assert.equal(request.url, `${BASE}/precision-speed/results/guest-credentials`)
+  assert.equal(request.url, `${BASE}/precision-speed/guest-credentials`)
   assert.deepEqual(request.headers, { 'Cache-Control': 'no-store' })
   assert.equal(request.body, undefined)
   assert.deepEqual([request.cache, request.redirect, request.retries, request.credentials], ['no-store', 'error', 0, 'omit'])

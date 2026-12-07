@@ -23,22 +23,23 @@ const summary = {
 test('社区配图五条路由的凭据级别与动作头由同一处判定', () => {
   const draft = 'draft-1'
   const routes: [HubHttpRequest['method'], string, Readonly<Record<string, unknown>> | undefined, string][] = [
-    ['POST', communityMediaRoutes.imageReservations(draft), { images: [{ localImageId: 'a', sizeBytes: 1, mime: 'image/png' }] }, 'member'],
-    ['POST', communityMediaRoutes.imageCompletion(draft, 'image-a'), {}, 'member'],
-    ['POST', communityMediaRoutes.imageCancellations(draft), { imageIds: ['image-a'] }, 'member'],
+    ['POST', communityMediaRoutes.imageReserve(draft), { images: [{ localImageId: 'a', sizeBytes: 1, mime: 'image/png' }] }, 'member'],
+    ['PUT', communityMediaRoutes.imageComplete(draft, 'image-a'), {}, 'member'],
+    ['DELETE', communityMediaRoutes.imageCancel(draft, 'image-a'), undefined, 'member'],
     ['POST', communityMediaRoutes.imageGrants('p1'), { imageIds: ['image-a'], variant: 'thumb', view: 'public' }, 'public'],
     ['POST', communityMediaRoutes.imageGrants('p1'), { imageIds: ['image-a'], variant: 'thumb', view: 'mine' }, 'member'],
     ['POST', communityMediaRoutes.imageGrants('p1'), { imageIds: ['image-a'], variant: 'thumb', view: 'report', reportId: 'r1' }, 'member'],
   ]
   for (const [method, path, body, access] of routes) {
     assert.equal(communityMediaAccess({ method, path, query: '', body }), access, `${method} ${path}`)
-    // 图票签发不带动作头，其余三条写入必须带；字节出口由下载器直接取。
-    assert.equal(communityMediaRequiresAction({ method, path }), !path.endsWith('/image-grants'), path)
+    // 设计文件把所有 POST（预留、图票）标为必须带动作键；PUT/DELETE 用路径 imageId。
+    assert.equal(communityMediaRequiresAction({ method, path }), method === 'POST', path)
   }
   // 契约禁止这些入口带查询参数或多余成员。
   assert.equal(communityMediaAccess({ method: 'POST', path: communityMediaRoutes.imageGrants('p1'), query: 'limit=1', body: { imageIds: ['a'], variant: 'thumb', view: 'public' } }), undefined)
-  assert.equal(communityMediaAccess({ method: 'POST', path: communityMediaRoutes.imageCancellations(draft), query: '', body: { imageIds: ['a'], extra: 1 } }), undefined)
-  assert.equal(communityMediaAccess({ method: 'POST', path: communityMediaRoutes.imageCompletion(draft, 'image-a'), query: '', body: { notEmpty: 1 } }), undefined)
+  assert.equal(communityMediaAccess({ method: 'POST', path: communityMediaRoutes.imageReserve(draft), query: '', body: { images: [{ localImageId: 'a', sizeBytes: 1, mime: 'image/png', extra: 1 }] } }), undefined)
+  assert.equal(communityMediaAccess({ method: 'PUT', path: communityMediaRoutes.imageComplete(draft, 'image-a'), query: '', body: { notEmpty: 1 } }), undefined)
+  assert.equal(communityMediaAccess({ method: 'DELETE', path: communityMediaRoutes.imageCancel(draft, 'image-a'), query: '', body: { imageIds: ['a'] } }), undefined)
   assert.equal(communityMediaAccess({ method: 'GET', path: communityMediaRoutes.imageBytes('image-a', 'thumb'), query: '' }), undefined)
 })
 
@@ -48,7 +49,7 @@ test('预留回包按请求顺序对回本地图，已封存槽不带表单', ()
     imageId: 'image-a',
     expiresAtMs: 2000,
     uploaded: false,
-    uploadUrl: '/private-file-uploads/u1',
+    uploadUrl: '/platform/files/u1',
     formFields: { uploadGrant: 'grant-1' },
   }
   const slots = readImageSlots({ slots: [pending] }, [{ localImageId: 'a' }], now)

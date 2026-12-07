@@ -49,6 +49,7 @@ function fixture(
       }
     },
     now: () => now,
+    createActionKey: () => 'action-read',
   }, {
     downloadFile(options) {
       downloads.push(options)
@@ -78,7 +79,7 @@ function fixture(
   }
 }
 
-test('先取图票再取字节：请求自带图票 Bearer，视图按范围分级且不带动作头', async () => {
+test('先取图票再取字节：请求自带图票 Bearer，视图按范围分级且带动作键', async () => {
   const f = fixture()
   for (const [index, scope] of [publicScope, mine, report].entries()) {
     const file = f.read(scope)
@@ -86,8 +87,8 @@ test('先取图票再取字节：请求自带图票 Bearer，视图按范围分�
     assert.deepEqual(f.calls[index].request, {
       path: communityMediaPath(communityMediaRoutes.imageGrants(postId)),
       method: 'POST',
-      // 图票签发不带动作头：每次调用都是新签发。
-      headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' },
+      // 设计文件把图票签发标为必须带 `Idempotency-Key` 的 POST。
+      headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'Idempotency-Key': 'action-read' },
       body: {
         imageIds: [imageId],
         variant: 'thumb',

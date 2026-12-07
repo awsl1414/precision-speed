@@ -25,7 +25,7 @@ export type ReadComparisonEvidence = (record: Readonly<SpeedHistoryRecord>, scop
 export interface ComparisonRequest {
   readonly url: string
   readonly method: 'POST'
-  readonly headers: Readonly<{ 'Accept': 'application/json', 'Cache-Control': 'no-store', 'Content-Type': 'application/json' }>
+  readonly headers: Readonly<{ 'Accept': 'application/json', 'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'Idempotency-Key'?: string }>
   readonly bodyText: string
   readonly credentials: 'omit'
   readonly redirect: 'error'
@@ -116,13 +116,15 @@ function localReading(record: SpeedHistoryRecord): LocalReading {
   }
 }
 
-export function createAnonymousComparison({ endpoint, transport, clock, skew, readEvidence, readHistory }: {
+export function createAnonymousComparison({ endpoint, transport, clock, skew, readEvidence, readHistory, createActionKey }: {
   readonly endpoint?: string
   readonly transport?: ComparisonTransport
   readonly clock: PublicBoardClock
   readonly skew: number
   readonly readEvidence?: (record: Readonly<SpeedHistoryRecord>) => ComparisonEvidence | undefined
   readonly readHistory: () => { readonly status: 'ready', readonly value: readonly SpeedHistoryRecord[] } | { readonly status: 'read-failed' }
+  /** 比较是必须带 `Idempotency-Key` 的 POST；缺安全随机键时不发请求。 */
+  readonly createActionKey?: () => string | undefined
 }) {
   let active: ActiveComparison | undefined
   let target: Target | undefined
@@ -242,10 +244,16 @@ export function createAnonymousComparison({ endpoint, transport, clock, skew, re
     }
     const startedAt = now
     const deadline = Math.min(startedAt + HUB_REQUEST_TIMEOUT_MS, target.expiresAtMs)
+    // 匿名比较必须是带规范动作键的 POST；池空时不发请求，显式失败并等待用户重试。
+    const actionKey = createActionKey?.()
+    if (!actionKey) {
+      failure = true
+      return Promise.resolve()
+    }
     const request: ComparisonRequest = Object.freeze({
-      url: `${endpoint}/comparisons`,
+      url: endpoint,
       method: 'POST',
-      headers: Object.freeze({ 'Accept': 'application/json', 'Cache-Control': 'no-store', 'Content-Type': 'application/json' }),
+      headers: Object.freeze({ 'Accept': 'application/json', 'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'Idempotency-Key': actionKey }),
       bodyText: target.bodyText,
       credentials: 'omit',
       redirect: 'error',

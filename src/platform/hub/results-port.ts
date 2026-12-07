@@ -163,7 +163,7 @@ function validSaveBody(body: unknown): body is Readonly<Record<string, HubResult
     || (typeof value === 'number' && Number.isFinite(value)))
 }
 
-type RouteKind = 'list' | 'item' | 'save' | 'publication-preview' | 'publication' | 'claim-previews' | 'claim' | 'receipt'
+type RouteKind = 'list' | 'item' | 'save' | 'publication-preview' | 'publication' | 'claim-preview' | 'claim' | 'receipt'
 
 // 契约 1.3：成绩路由分两档认证。`A/G` 档同时接受 `Authorization: Bearer` 与
 // `Authorization: PrecisionGuest`；`A` 档（公开预览、发布/撤回、认领预览与认领）只接受成员会话。
@@ -205,8 +205,8 @@ function resultRoute(path: string, method: HubResultsRequest['method']): RouteKi
       return method === 'GET' ? 'publication-preview' : undefined
     case 'publication':
       return method === 'PUT' || method === 'DELETE' ? 'publication' : undefined
-    case 'claim-previews':
-      return method === 'POST' ? 'claim-previews' : undefined
+    case 'claim-preview':
+      return method === 'POST' ? 'claim-preview' : undefined
     case 'claim':
       return method === 'PUT' ? 'claim' : undefined
     default:
@@ -296,26 +296,29 @@ export function scopedResultsRequest(
     json = Object.freeze({ ...body })
     output['Content-Type'] = 'application/json'
   }
+  else if (route === 'claim-preview') {
+    // 设计文件把认领预览列为「必须带 `Idempotency-Key`」的 POST，正文仍为空。
+    const key = supplied['Idempotency-Key']
+    if (!isCanonicalIdempotencyKey(key)) {
+      return
+    }
+    output['Idempotency-Key'] = key
+    if (body !== undefined || supplied['Content-Type'] !== undefined) {
+      return
+    }
+  }
   else if (method === 'POST' || method === 'PUT') {
-    // 契约 1.6：只签发能力令牌的 POST（认领预览）是安全动作，
-    // 不得携带 `Idempotency-Key`；其余写动作必须带。
-    if (route === 'claim-previews') {
-      if (body !== undefined || supplied['Content-Type'] !== undefined || supplied['Idempotency-Key'] !== undefined) {
-        return
-      }
+    // 其余写动作（发布、确认认领）必须带动作键与 JSON 正文。
+    const key = supplied['Idempotency-Key']
+    if (!isCanonicalIdempotencyKey(key)) {
+      return
     }
-    else {
-      const key = supplied['Idempotency-Key']
-      if (!isCanonicalIdempotencyKey(key)) {
-        return
-      }
-      output['Idempotency-Key'] = key
-      if (supplied['Content-Type'] !== 'application/json' || !validBody(body)) {
-        return
-      }
-      json = Object.freeze({ ...body })
-      output['Content-Type'] = 'application/json'
+    output['Idempotency-Key'] = key
+    if (supplied['Content-Type'] !== 'application/json' || !validBody(body)) {
+      return
     }
+    json = Object.freeze({ ...body })
+    output['Content-Type'] = 'application/json'
   }
   else if (body !== undefined) {
     return

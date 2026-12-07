@@ -44,7 +44,7 @@ function loadFixture() {
   response = parsed.candidate.response
   completion = parsed.candidate.completion
   node = response.candidates[0]
-  candidateUrl = `${origin}/api/v1/apps/${apps.a.key}/precision-speed/speed-tests/candidates`
+  candidateUrl = `${origin}/api/v1/apps/${apps.a.key}/precision-speed/candidates`
 }
 
 if (fixturePath) {
@@ -242,7 +242,7 @@ test('N01/N05/N06: 已配置的匿名候选、原轮隐私快照、固定站点�
   r.connections[0].done('wifi')
   await setImmediate()
   assert.equal(r.reads, 1)
-  assert.deepEqual(r.requests.map(({ url, limit, deadline }) => ({ url, limit, deadline })), [{ url: `${candidateUrl}?use_ip_hint=false`, limit: 32768, deadline: 2000 }])
+  assert.deepEqual(r.requests.map(({ url, limit, deadline }) => ({ url, limit, deadline })), [{ url: `${candidateUrl}?useIpHint=false`, limit: 32768, deadline: 2000 }])
   assert.equal(r.home.getSnapshot().display?.state.status, 'idle')
   stop()
   r.requests[0].task.done(json(response))
@@ -294,7 +294,7 @@ test('N01/N05/N06: 已配置的匿名候选、原轮隐私快照、固定站点�
   const retry = r.home.start()
   r.connections[1].done('4g')
   await setImmediate()
-  assert.equal(r.requests[1].url, `${candidateUrl}?use_ip_hint=true`)
+  assert.equal(r.requests[1].url, `${candidateUrl}?useIpHint=true`)
   assert.equal(r.home.getSnapshot().display?.state.status, 'succeeded')
   r.home.cancel()
   await retry

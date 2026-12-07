@@ -419,9 +419,10 @@ test('认领只在双证作用域出现，预览与确认分开且不自动上�
   detail.tap('history-publication-sheet', 'confirm')
   assert.equal(f.calls[3].request.method, 'PUT')
   assert.deepEqual(snapshot(f.calls[3].request.body), { claimToken: 'fixture-claim-token-1' })
+  // 动作键来自固定夹具的轮换键池，预览消耗过一枚后不再等于 ACTION_KEY，故从请求头取实际值。
   f.calls[3].reply({
     action: 'claim',
-    key: ACTION_KEY,
+    key: String(f.calls[3].request.headers['Idempotency-Key']),
     outcome: 'applied',
     appliedAtMs: NOW,
     result: { resultId: RESULT_ID, resultRevision: 'fixture-result-rev-claimed', retainedUntilMs: COMPLETED_AT + 1209600000, comparisonKey: 'fixture-comparison-key' },

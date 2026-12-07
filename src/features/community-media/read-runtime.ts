@@ -12,7 +12,7 @@ const media = hubCommunityRuntime?.media
 const identity = hubCommunityRuntime?.identity
 
 const imageReader = createWechatCommunityImageReader(
-  media ? { target: media.target, send: media.send } : {},
+  media ? { target: media.target, send: media.send, createActionKey: media.createActionKey } : {},
   undefined,
   () => {
     // 图票绑定当前会话代次：换号、退出或过期后旧票据不能再取新字节。

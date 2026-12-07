@@ -26,7 +26,7 @@
 - `GET /me/results`、`GET /me/results/{resultId}` 只读本人私存。DTO 严格核对 `resultId`、`roundId`、不透明 `revision`、`summary` 与 `retainedUntilMs`；到期等号立即断读，视为协议异常而不继续展示。
 - 上榜分两步：`preparePublish` 只调 `GET .../publication-preview`，确认 `publish` 才用 `expectedPublicationRevision` 与动作键 `PUT .../publication`；撤回同样先预览，确认后用 `X-Expected-Publication-Revision` `DELETE .../publication`。预览与确认是两种独立事实，确认函数只接受本模块签发、尚未使用且仍在 168 小时窗口内的原审阅对象；页面重新渲染也不影响该记账。
 - 远端删除先重新读取当前私存版本，用户明确确认后才用 `X-Expected-Revision` 与动作键 `DELETE /me/results/{resultId}`；成功只返回原 `resultId`，不连带本机历史、其他设备或社区帖子。
-- 认领只在当前账号与原游客双证同时成立时可用：先 `POST .../claim-previews`（201），再 `PUT .../claim`（`claimToken` 与动作键）。不批量、不重传、不自动上榜。
+- 认领只在当前账号与原游客双证同时成立时可用：先 `POST .../claim-preview`（201，空正文，必须带 `Idempotency-Key`），再 `PUT .../claim`（`claimToken` 与动作键）。不批量、不重传、不自动上榜。
 - 结果未知（`503`、协议异常、取消或限流）时保留原状态并记下原动作与原键，只通过 `GET /me/results/receipts/{action}/{key}` 查证。`unresolved` 与普通 `404` 都不推断未写。换号、退出或换部署立即丢弃这些待核项。
 - `publicationActions(view, { pending, now })` 是页面唯一的操作判断入口：已上榜只能撤回，未上榜且未过期才能预览上榜，待核时只显示核对，过期不再发布。
 

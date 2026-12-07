@@ -51,7 +51,7 @@ interface ActiveRead {
   readonly stop: () => void
 }
 
-export function fixedBoardEndpoint(origin: unknown, app: unknown): string | undefined {
+export function fixedProductScope(origin: unknown, app: unknown): string | undefined {
   if (typeof origin !== 'string' || origin.length > 267 || typeof app !== 'string' || app.length > 63) {
     return
   }
@@ -65,7 +65,19 @@ export function fixedBoardEndpoint(origin: unknown, app: unknown): string | unde
     || labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
     return
   }
-  return `${origin}/api/v1/apps/${app}/precision-speed/leaderboard`
+  return `${origin}/api/v1/apps/${app}/precision-speed`
+}
+
+/** 公开榜单端点：`/precision-speed/leaderboard`（产品根后的固定子资源）。 */
+export function fixedLeaderboardEndpoint(origin: unknown, app: unknown): string | undefined {
+  const root = fixedProductScope(origin, app)
+  return root ? `${root}/leaderboard` : undefined
+}
+
+/** 匿名比较端点：设计文件把比较从榜单子资源提升为 `/precision-speed/comparisons`。 */
+export function fixedComparisonEndpoint(origin: unknown, app: unknown): string | undefined {
+  const root = fixedProductScope(origin, app)
+  return root ? `${root}/comparisons` : undefined
 }
 
 export function createAnonymousBoard({ config, transport, clock }: {
@@ -77,7 +89,7 @@ export function createAnonymousBoard({ config, transport, clock }: {
   const skew = config?.maxClockSkewMs ?? -1
   const endpoint = config && typeof transport === 'function' && Number.isInteger(limit) && limit >= 1 && limit <= 50
     && Number.isInteger(skew) && skew >= 0 && skew <= 60_000
-    ? fixedBoardEndpoint(config.origin, config.app)
+    ? fixedLeaderboardEndpoint(config.origin, config.app)
     : undefined
   let items: readonly PublicBoardItem[] = []
   let firstAsOf: number | null = null

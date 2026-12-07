@@ -274,7 +274,7 @@ const candidateSource = createCandidateSourceV1({
   requestLimitMs: 2_000,
   isSupportedAdapter: id => id === 'speedtest-cn-v3',
   request: ({ deadlineMs }) => {
-    const url = `${HUB_ORIGIN}/api/v1/apps/${APP_KEY}/precision-speed/speed-tests/candidates?use_ip_hint=false`
+    const url = `${HUB_ORIGIN}/api/v1/apps/${APP_KEY}/precision-speed/candidates?useIpHint=false`
     log('candidates', `GET ${url}`)
     return {
       result: delay(EMULATE.hubMs).then(() => fetchHub(url, deadlineMs)).then((value) => {

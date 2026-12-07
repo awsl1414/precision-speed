@@ -53,7 +53,7 @@ export function createPublicEgressSource(input: {
   if (!origin || !isHubAppKey(appKey) || !trusted) {
     return undefined
   }
-  const url = `${origin}/api/v1/apps/${appKey}/precision-speed/network-info/public-egress`
+  const url = `${origin}/api/v1/apps/${appKey}/precision-speed/public-egress`
   let inFlight = false
   return {
     read() {

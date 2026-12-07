@@ -36,16 +36,16 @@
 
 一致，按「谁产生的数据用谁的策略」划分：
 
-| 响应 | 守卫 | 策略 |
-| --- | --- | --- |
-| 列表 / 详情 / 回复 | `postSummary`、`postDetail`、`reply`、`page` | `responseShape` |
-| 作者列表 / 作者详情内容 | `authorSummary`、`authorContent` | `responseShape` |
-| 作者下架详情 | `authorTakenDown`（内部） | 严格 `shape`（裁剪投影） |
-| 写入回执 | `replyReceipt`、`removed`、`publishedSubmission`、`draftStatus` | `responseShape` |
-| 上下文 | `context` | `responseShape` |
-| 错误信封 | `errorBody`、`issueDetails`、`markedReview`、`conflictDetails` | `responseShape` |
-| 客户端请求体 | `firstPost`、`retry`、`revise`、`removePost`、`replyBody`、`topicChoice` | 严格 `shape` / 专用守卫 |
-| 附件快照 | `scoreAttachment` | 严格 `shape`（隐私裁剪） |
+| 响应                    | 守卫                                                                     | 策略                     |
+| ----------------------- | ------------------------------------------------------------------------ | ------------------------ |
+| 列表 / 详情 / 回复      | `postSummary`、`postDetail`、`reply`、`page`                             | `responseShape`          |
+| 作者列表 / 作者详情内容 | `authorSummary`、`authorContent`                                         | `responseShape`          |
+| 作者下架详情            | `authorTakenDown`（内部）                                                | 严格 `shape`（裁剪投影） |
+| 写入回执                | `replyReceipt`、`removed`、`publishedSubmission`、`draftStatus`          | `responseShape`          |
+| 上下文                  | `context`                                                                | `responseShape`          |
+| 错误信封                | `errorBody`、`issueDetails`、`markedReview`、`conflictDetails`           | `responseShape`          |
+| 客户端请求体            | `firstPost`、`retry`、`revise`、`removePost`、`replyBody`、`topicChoice` | 严格 `shape` / 专用守卫  |
+| 附件快照                | `scoreAttachment`                                                        | 严格 `shape`（隐私裁剪） |
 
 ## 同类问题清单（本次不改，见报告）
 

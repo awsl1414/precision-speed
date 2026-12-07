@@ -53,19 +53,26 @@ export type SessionCall = { readonly kind: 'login', readonly code: string }
 
 export const requestPolicy = Object.freeze({ cache: 'no-store', redirect: 'error', retries: 0, credentials: 'omit' } as const)
 
-export function sessionRequest(base: string, call: SessionCall): HubHttpRequest {
+/**
+ * 平台鉴权路由（相对应用根）：`POST /platform/auth/sessions`、「GET `/platform/auth/me`」与
+ * `DELETE /platform/auth/sessions/current`。
+ *
+ * 设计文件把创建会话列为「必须带 `Idempotency-Key`」的 POST，因此登录请求由调用方传入
+ * 规范小写 UUID v4 动作键；缺键时不发请求，调用方据此判定不可用。
+ */
+export function sessionRequest(base: string, call: SessionCall, actionKey?: string): HubHttpRequest {
   if (call.kind === 'login') {
     return {
       ...requestPolicy,
-      url: `${base}/sessions`,
+      url: `${base}/platform/auth/sessions`,
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Idempotency-Key': actionKey ?? '' },
       body: { code: call.code },
     }
   }
   return {
     ...requestPolicy,
-    url: `${base}${call.kind === 'me' ? '/me' : '/sessions/current'}`,
+    url: `${base}/platform/auth/${call.kind === 'me' ? 'me' : 'sessions/current'}`,
     method: call.kind === 'me' ? 'GET' : 'DELETE',
     headers: { 'Authorization': `Bearer ${call.token}`, 'Cache-Control': 'no-store' },
   }

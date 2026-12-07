@@ -1,6 +1,6 @@
 # Hub 传输与会话内核
 
-本模块实现 Hub `miniapp-sessions` 的 `POST /api/v1/apps/{app}/sessions`、`GET /api/v1/apps/{app}/me` 和 `DELETE /api/v1/apps/{app}/sessions/current`，并给内部组合层提供可选的同代社区请求出口。应用、页面及现有云端调用没有引用这里；不新增环境变量、配置开关、持久化或替代认证。产品端点表及 DTO 仍由产品契约负责。
+本模块实现 Hub 的 `POST /api/v1/apps/{app}/platform/auth/sessions`、`GET /api/v1/apps/{app}/platform/auth/me` 和 `DELETE /api/v1/apps/{app}/platform/auth/sessions/current`，并给内部组合层提供可选的同代社区与成绩请求出口。创建会话是设计文件里必须带 `Idempotency-Key` 的 POST，因此调用方须注入 `HubSessionKeys`（宿主安全随机源取键）；缺键时登录判 `unavailable` 且零请求，不伪造键。`src/platform/wechat/hub-trusted.ts` 是这里的唯一装配者，页面与业务模块不直接引用。不新增环境变量、配置开关、持久化或替代认证。产品端点表及 DTO 仍由产品契约负责。
 
 ## 下游接口
 

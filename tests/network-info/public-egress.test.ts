@@ -10,7 +10,7 @@ import { harness, textBytes } from '../speed-test-http/fixture.ts'
 
 const origin = 'https://hub.example.invalid'
 const appKey = 'ps-a'
-const url = `${origin}/api/v1/apps/ps-a/precision-speed/network-info/public-egress`
+const url = `${origin}/api/v1/apps/ps-a/precision-speed/public-egress`
 const ipAddress = '2606:4700:0020:0000:0000:0000:0000:0071'
 const json = JSON.stringify({ ipAddress })
 

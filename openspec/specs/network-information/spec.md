@@ -234,7 +234,7 @@ Android 与 iOS 上 `getConnectedWifi` 调用成功但 `signalStrength` 缺失�
 
 ### Requirement: 默认展示本次连接的公网出口
 
-网络详情 SHALL 在打开时自动查询并展示本次连接的公网出口，无需用户点按。查询从唯一配置的 Hub 匿名 GET /api/v1/apps/{app}/precision-speed/network-info/public-egress 读取当前可信连接所见的公网 IPv4/IPv6，不用独立供应商/旧云。查询前以常驻说明交代第三方可见性；结果只留当前详情内存并可复制，不进历史、成绩、日志或追踪。缺合格 Hub 入站或无可信公网来源显示暂不可用；设备字段不受影响。候选排序独立授权，不借用本机自查结果，也不回填详情。首页 MUST 与详情页展示同一份地址，MUST NOT 只在详情页查询。测速状态 MUST NOT 影响该字段的展示与查询。
+网络详情 SHALL 在打开时自动查询并展示本次连接的公网出口，无需用户点按。查询从唯一配置的 Hub 匿名 GET /api/v1/apps/{app}/precision-speed/public-egress 读取当前可信连接所见的公网 IPv4/IPv6，不用独立供应商/旧云。查询前以常驻说明交代第三方可见性；结果只留当前详情内存并可复制，不进历史、成绩、日志或追踪。缺合格 Hub 入站或无可信公网来源显示暂不可用；设备字段不受影响。候选排序独立授权，不借用本机自查结果，也不回填详情。首页 MUST 与详情页展示同一份地址，MUST NOT 只在详情页查询。测速状态 MUST NOT 影响该字段的展示与查询。
 
 #### Scenario: 未配置 Hub 入站
 

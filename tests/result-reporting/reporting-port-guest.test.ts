@@ -352,7 +352,7 @@ test('G01: 冷启动首轮：绑定立即可得，凭证在提交时才签发，
   const [issued] = r.issues
   assert.ok(issued)
   assert.equal(issued.method, 'POST')
-  assert.equal(issued.url, `${RESULTS_BASE}/precision-speed/results/guest-credentials`)
+  assert.equal(issued.url, `${RESULTS_BASE}/precision-speed/guest-credentials`)
   assert.deepEqual(issued.headers, { 'Cache-Control': 'no-store' })
   assert.equal(issued.body, undefined)
   assert.equal(resolved.credentialExpiresAtMs, NOW + CREDENTIAL_TTL_MS)

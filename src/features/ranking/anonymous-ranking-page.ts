@@ -1,6 +1,6 @@
 import type { PublicBoardClock, PublicBoardTransport } from './anonymous-board.ts'
 import type { ComparisonTransport, ReadComparisonEvidence } from './anonymous-comparison.ts'
-import { createAnonymousBoard, fixedBoardEndpoint } from './anonymous-board.ts'
+import { createAnonymousBoard, fixedComparisonEndpoint, fixedLeaderboardEndpoint } from './anonymous-board.ts'
 import { createAnonymousComparison } from './anonymous-comparison.ts'
 
 type HistoryReader = Parameters<typeof createAnonymousComparison>[0]['readHistory']
@@ -16,13 +16,16 @@ interface RankingPageInputs {
     readonly comparison?: {
       readonly transport: ComparisonTransport
       readonly readEvidence: ReadComparisonEvidence
+      readonly createActionKey: () => string | undefined
     }
   }
 }
 
 export function composeAnonymousRankingPage({ origin, app, clock, readHistory, trusted }: RankingPageInputs) {
   const skew = trusted?.maxClockSkewMs ?? 0
-  const endpoint = Number.isInteger(skew) && skew >= 0 && skew <= 60_000 ? fixedBoardEndpoint(origin, app) : undefined
+  const endpoint = Number.isInteger(skew) && skew >= 0 && skew <= 60_000 ? fixedLeaderboardEndpoint(origin, app) : undefined
+  // 比较不再是榜单子资源：设计文件把它提升为 `/precision-speed/comparisons`。
+  const comparisonEndpoint = Number.isInteger(skew) && skew >= 0 && skew <= 60_000 ? fixedComparisonEndpoint(origin, app) : undefined
   const scope = endpoint && typeof origin === 'string' && typeof app === 'string' ? Object.freeze({ origin, app }) : undefined
   const board = createAnonymousBoard({
     clock,
@@ -30,12 +33,13 @@ export function composeAnonymousRankingPage({ origin, app, clock, readHistory, t
     transport: trusted?.board,
   })
   const comparison = createAnonymousComparison({
-    endpoint,
+    endpoint: comparisonEndpoint,
     clock,
-    skew: endpoint ? skew : 0,
+    skew: comparisonEndpoint ? skew : 0,
     readHistory,
     readEvidence: scope ? record => trusted?.comparison?.readEvidence(record, scope) : undefined,
     transport: trusted?.comparison?.transport,
+    createActionKey: trusted?.comparison?.createActionKey,
   })
   let listener: ((state: ReturnType<typeof getSnapshot>) => void) | undefined
   let wake: (() => void) | undefined

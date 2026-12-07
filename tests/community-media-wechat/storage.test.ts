@@ -17,7 +17,7 @@ type PendingLease = Extract<CommunityImageLease, { uploaded: false }>
 const target = { origin: 'https://hub.example', appPath: '/api/v1/apps/precision-speed' }
 const context = { draftId: 'fixture-draft', sessionToken: 'fixture-session' }
 const reservation = { localImageId: 'local-a', sizeBytes: 70, mime: 'image/png' } as const
-const uploadPath = '/private-file-uploads/01890f2c-0000-4000-8000-000000000001'
+const uploadPath = '/platform/files/01890f2c-0000-4000-8000-000000000001'
 const fields = { uploadGrant: 'grant-1' }
 const offered = {
   localImageId: reservation.localImageId,
@@ -111,7 +111,7 @@ test('预留 → 写字节到签发地址 → 完成三步都走 Hub，动作头
   const pending = storage.reserve(context, reservation)
   assert.deepEqual(sent[0].request, {
     // 会话内核按社区根相对路径白名单校验，请求带完整前缀。
-    path: communityMediaPath(communityMediaRoutes.imageReservations(context.draftId)),
+    path: communityMediaPath(communityMediaRoutes.imageReserve(context.draftId)),
     method: 'POST',
     headers: {
       'Cache-Control': 'no-store',
@@ -149,14 +149,13 @@ test('预留 → 写字节到签发地址 → 完成三步都走 Hub，动作头
   await assert.rejects(storage.complete({ ...context, sessionToken: 'other-session' }, lease.imageId).promise, { reason: 'upload-unconfirmed' })
   const completed = storage.complete(context, lease.imageId)
   assert.deepEqual(sent[1].request, {
-    path: communityMediaPath(communityMediaRoutes.imageCompletion(context.draftId, lease.imageId)),
-    method: 'POST',
+    path: communityMediaPath(communityMediaRoutes.imageComplete(context.draftId, lease.imageId)),
+    method: 'PUT',
     headers: {
       'Cache-Control': 'no-store',
       'Content-Type': 'application/json',
-      'Idempotency-Key': 'action-2',
     },
-    // 合同要求正文必须是 `{}`。
+    // 合同要求正文必须是 `{}`；路径上的 imageId 即幂等键。
     body: {},
   })
   const ready = { imageId: lease.imageId, state: 'ready', expiresAtMs: 2000 }
@@ -164,14 +163,18 @@ test('预留 → 写字节到签发地址 → 完成三步都走 Hub，动作头
   assert.deepEqual(await completed.promise, ready)
 })
 
-test('批量取消回传服务端实际关闭的集合，按清单决定可复用项', async () => {
+test('取消预留按单图 DELETE 回传服务端实际关闭的集合', async () => {
   const { storage, sent } = setup()
   const reserve = storage.reserve(context, reservation)
   sent[0].respond(200, { slots: [offered] })
   await reserve.promise
 
   const cancelled = storage.cancel(context, ['image-a'])
-  assert.deepEqual(sent[1].request.body, { imageIds: ['image-a'] })
+  assert.deepEqual(sent[1].request, {
+    path: communityMediaPath(communityMediaRoutes.imageCancel(context.draftId, 'image-a')),
+    method: 'DELETE',
+    headers: { 'Cache-Control': 'no-store' },
+  })
   sent[1].respond(200, { cancelledImageIds: ['image-a'] })
   assert.deepEqual(await cancelled.promise, { cancelledImageIds: ['image-a'] })
 
@@ -312,8 +315,8 @@ test('草稿取消后保持本机图片，重试直到确认完成才交接图�
   assert.deepEqual(await first, { status: 'cancelled' })
   assert.equal(draft.getSnapshot().images[0].status, 'local')
   assert.equal(sent.length, 2)
-  assert.equal(sent[1].request.path, communityMediaPath(communityMediaRoutes.imageCancellations(context.draftId)))
-  assert.deepEqual(sent[1].request.body, { imageIds: [offered.imageId] })
+  assert.equal(sent[1].request.path, communityMediaPath(communityMediaRoutes.imageCancel(context.draftId, offered.imageId)))
+  assert.equal(sent[1].request.method, 'DELETE')
   assert.deepEqual(handoff, [])
 
   const retry = draft.confirmUpload(login, ids => handoff.push(ids))

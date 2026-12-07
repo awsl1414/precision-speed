@@ -55,7 +55,7 @@ function finished(value: CandidateRead): RoundOperation<CandidateRead> {
 export function createCandidateSourceV1(deps: SourceDependencies) {
   const { appKey, clock, request, isSupportedAdapter } = deps
   const path = appKey.length <= 63 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.exec(appKey)?.[0] === appKey
-    ? `/api/v1/apps/${appKey}/precision-speed/speed-tests/candidates`
+    ? `/api/v1/apps/${appKey}/precision-speed/candidates`
     : null
   let inFlight = false
   let retryAtMs: number | null = null
@@ -78,8 +78,9 @@ export function createCandidateSourceV1(deps: SourceDependencies) {
       || (hasSystemProxy !== undefined && typeof hasSystemProxy !== 'boolean')) {
       return finished({ kind: 'invalid' })
     }
-    const proxy = hasSystemProxy === undefined ? '' : `&has_system_proxy=${hasSystemProxy}`
-    const requestPath = `${path}?use_ip_hint=${useIpHint === true}${proxy}`
+    // 设计文件只接受 `useIpHint` 与 `hasSystemProxy` 两个查询键，各至多一次。
+    const proxy = hasSystemProxy === undefined ? '' : `&hasSystemProxy=${hasSystemProxy}`
+    const requestPath = `${path}?useIpHint=${useIpHint === true}${proxy}`
     const roundDeadline = roundStartedMs + PRE_MEASUREMENT_LIMIT_MS
     const requestDeadline = Math.min(roundDeadline, now + (deps.requestLimitMs ?? CANDIDATE_REQUEST_LIMIT_MS))
     let requestedAtMs = now

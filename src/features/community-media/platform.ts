@@ -10,7 +10,7 @@ import type { CommunityMediaRequest } from './contracts.ts'
 /** 应用根相对的 HTTP 请求；`path` 必须是从 `/` 起的规范路径，不含主机名与查询。 */
 export interface HubMediaHttpRequest {
   readonly path: string
-  readonly method: 'GET' | 'POST'
+  readonly method: 'GET' | 'POST' | 'PUT' | 'DELETE'
   readonly headers: Readonly<Record<string, string>>
   readonly body?: Readonly<Record<string, unknown>>
 }

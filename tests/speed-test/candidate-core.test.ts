@@ -199,7 +199,7 @@ test('N02: once per active read, Retry-After fences user attempts, no automatic 
     request(input) {
       calls++
       assert.deepEqual(input, {
-        path: '/api/v1/apps/ps-a/precision-speed/speed-tests/candidates?use_ip_hint=false',
+        path: '/api/v1/apps/ps-a/precision-speed/candidates?useIpHint=false',
         method: 'GET',
         maxResponseBytes: 32768,
         deadlineMs: 30100,
@@ -219,6 +219,37 @@ test('N02: once per active read, Retry-After fences user attempts, no automatic 
   assert.equal((await read(readRound).result).kind, 'unavailable')
   assert.equal(calls, 2)
   assert.equal(clock.pending(), 0)
+})
+
+test('候选路由与查询键对齐设计文件：只接受 useIpHint 与 hasSystemProxy，各至多一次', async () => {
+  const paths: string[] = []
+  const round = { roundStartedMs: 100, measurementRound: 'round-1' }
+  const read = createCandidateSourceV1({
+    clock: fakeClock(),
+    appKey: 'ps-a',
+    isSupportedAdapter: () => true,
+    request(input) {
+      paths.push(input.path)
+      // 这条用例只看出站路径，回执形状不重要。
+      return operation({ status: 503, headers: {}, body: body({ code: 'service_unavailable', message: '无合格候选', details: null }) })
+    },
+  })
+  // 未读系统代理时不传 hasSystemProxy；已读时按字面布尔出站。
+  await read(round).result
+  await read({ ...round, useIpHint: true }).result
+  await read({ ...round, hasSystemProxy: false }).result
+  await read({ ...round, useIpHint: true, hasSystemProxy: true }).result
+  assert.deepEqual(paths, [
+    '/api/v1/apps/ps-a/precision-speed/candidates?useIpHint=false',
+    '/api/v1/apps/ps-a/precision-speed/candidates?useIpHint=true',
+    '/api/v1/apps/ps-a/precision-speed/candidates?useIpHint=false&hasSystemProxy=false',
+    '/api/v1/apps/ps-a/precision-speed/candidates?useIpHint=true&hasSystemProxy=true',
+  ])
+  // 非布尔代理值不猜：直接判 invalid，且不发请求。`true` 这样的字符串不可能来自装配，只用来探守卫。
+  const bogus = { ...round, hasSystemProxy: 'true' } as unknown as typeof round & { hasSystemProxy?: boolean }
+  const before = paths.length
+  assert.equal((await read(bogus).result).kind, 'invalid')
+  assert.equal(paths.length, before)
 })
 
 test('N02/N04: filter unknown adapters only after whole-batch validation and keep original order', skipNeedsFixture, async () => {

@@ -24,10 +24,10 @@ function keysOnly(body: Readonly<Record<string, unknown>> | undefined, allowed: 
   return !!body && Object.keys(body).every(key => allowed.includes(key))
 }
 
-/** 预留的 `images[]` 每项只允许合同里的四个字段，不允许多传或漏传。 */
+/** 预留的 `images[]` 每项只允许合同里的四个字段，不允许多传或漏传；0–9 项均合法。 */
 function reservationImages(body: Readonly<Record<string, unknown>> | undefined): boolean {
   const images = body?.images
-  return Array.isArray(images) && images.length > 0 && images.length <= 9
+  return Array.isArray(images) && images.length <= 9
     && images.every((item) => {
       if (typeof item !== 'object' || item === null) {
         return false
@@ -49,16 +49,8 @@ export function communityMediaAccess({ method, path, query, body }: MediaRoute):
     return
   }
   if (method === 'POST') {
-    if (/^\/me\/drafts\/[^/]+\/image-reservations$/.test(path)
+    if (/^\/me\/drafts\/[^/]+\/images$/.test(path)
       && keysOnly(body, ['images', 'expectedRevision']) && reservationImages(body)) {
-      return 'member'
-    }
-    if (/^\/me\/drafts\/[^/]+\/image-reservations\/[^/]+\/completion$/.test(path)
-      && keysOnly(body, []) && Object.keys(body ?? {}).length === 0) {
-      return 'member'
-    }
-    if (/^\/me\/drafts\/[^/]+\/image-cancellations$/.test(path)
-      && keysOnly(body, ['imageIds']) && imageIds(body)) {
       return 'member'
     }
     if (/^\/posts\/[^/]+\/image-grants$/.test(path)
@@ -66,12 +58,25 @@ export function communityMediaAccess({ method, path, query, body }: MediaRoute):
       // `public` 图票可匿名；`mine`/`report` 的依据只有成员会话能成立。
       return body?.view === 'public' ? 'public' : 'member'
     }
+    return
+  }
+  if (method === 'PUT') {
+    // 就绪要求空正文，取消不带正文。两者都只对成员开放。
+    if (/^\/me\/drafts\/[^/]+\/images\/[^/]+$/.test(path)
+      && keysOnly(body, []) && Object.keys(body ?? {}).length === 0) {
+      return 'member'
+    }
+  }
+  if (method === 'DELETE') {
+    if (/^\/me\/drafts\/[^/]+\/images\/[^/]+$/.test(path) && body === undefined) {
+      return 'member'
+    }
   }
 }
 
-/** 图票签发是唯一不带动作头的写入口；其余三条写入必须带两个动作头。 */
-export function communityMediaRequiresAction({ method, path }: { method: string, path: string }): boolean {
-  return method !== 'GET' && !/^\/posts\/[^/]+\/image-grants$/.test(path)
+/** 只有 POST（预留与图票签发）需要动作键；就绪/取消以路径上的 imageId 作为幂等键。 */
+export function communityMediaRequiresAction({ method }: { method: string, path: string }): boolean {
+  return method === 'POST'
 }
 
 /**

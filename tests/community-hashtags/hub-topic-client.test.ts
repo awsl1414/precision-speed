@@ -325,7 +325,7 @@ function composition() {
     environment,
     pathPrefix: '/precision-speed/community',
     access: ({ method, path }) => method === 'GET' && (path === '/posts' || path === '/topics/tag%2Fa/posts') ? 'public' : undefined,
-  })
+  }, undefined, { create: async () => '11111111-1111-4111-8111-111111111111' })
   const session = holder.community
   assert.ok(session)
   const { client, searches } = fixture(member, { ...target, session })
@@ -339,7 +339,8 @@ function composition() {
       const task = holder.loginFromIntent()
       await Promise.resolve()
       await Promise.resolve()
-      assert.equal(calls.at(-1)?.input.url, `${appBase}/sessions`)
+      await Promise.resolve()
+      assert.equal(calls.at(-1)?.input.url, `${appBase}/platform/auth/sessions`)
       calls.at(-1)!.reply({ token, token_type: 'Bearer', expires_at: '2031-01-01T00:00:00.012+00:00', user: { id: userId } }, 201)
       const result = await task.result
       assert.ok(result.ok)

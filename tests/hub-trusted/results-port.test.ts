@@ -14,6 +14,7 @@ const TOKEN = 'A'.repeat(43)
 const EXPIRES = '2031-01-01T00:00:00.012+00:00'
 const BASE = `${ORIGIN}/api/v1/apps/${APP}`
 const RESULTS = `${BASE}/precision-speed/me/results`
+const SESSION_ACTION_KEY = '11111111-1111-4111-8111-111111111111'
 
 function controlled<T>() {
   let resolve!: (value: T) => void
@@ -69,6 +70,8 @@ function fixture(options: { resultsBinding?: boolean } = {}) {
     () => now,
     { environment: ENVIRONMENT, pathPrefix: '/precision-speed/community', access: () => 'public' as const },
     resultsBinding,
+    // 创建会话是必须带 `Idempotency-Key` 的 POST；这一组用例验证成绩出口，登录只需能走通。
+    { create: async () => SESSION_ACTION_KEY },
   )
   return {
     calls,
@@ -84,11 +87,18 @@ function fixture(options: { resultsBinding?: boolean } = {}) {
 
 let codeSequence = 0
 
+async function startCode(f: ReturnType<typeof fixture>, code = `fixture-code-${++codeSequence}`) {
+  f.codes.at(-1)!.resolve(code)
+  // 创建会话在发请求前多一步异步取 `Idempotency-Key`，登录请求比旧流程晚一个微任务到达宿主。
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  return code
+}
+
 async function login(f: ReturnType<typeof fixture>, userId = USER) {
   const task = f.client.loginFromIntent()
-  f.codes.at(-1)!.resolve(`fixture-code-${++codeSequence}`)
-  await Promise.resolve()
-  await Promise.resolve()
+  await startCode(f)
   f.calls.at(-1)!.response.resolve(issued(userId))
   return task.result
 }
@@ -180,9 +190,7 @@ test('换号后旧作用域请求被拒绝，迟到结果不落到新代', async
   const pending = results.requestOnce(first, { method: 'GET', path: RESULTS, headers: { 'Cache-Control': 'no-store' } })
   // 触发换号：新登录返回另一主体。
   const swap = f.client.loginFromIntent()
-  f.codes.at(-1)!.resolve(`fixture-code-${++codeSequence}`)
-  await Promise.resolve()
-  await Promise.resolve()
+  await startCode(f)
   f.calls.at(-1)!.response.resolve(issued('aabbccdd-1234-4321-a123-000000000002'))
   const result = await swap.result
   assert.equal(result.ok && result.value.kind, 'confirm-identity')
@@ -251,8 +259,8 @@ test('写路由精确匹配：删除带版本头、发布带 JSON 正文、认�
     { method: 'PUT' as const, path: `${RESULTS}/${resultId}/publication`, headers: { 'Cache-Control': 'no-store', ...key, 'Content-Type': 'application/json' }, body: { expectedPublicationRevision: 'pub-1' } },
     // 保存用路径上的 resultId 作幂等键，正文是 { summary, intent }。
     { method: 'PUT' as const, path: `${RESULTS}/${resultId}`, headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' }, body: { summary: { nodeId: 'a1', methodId: 'm1', completedAtMs: 1730000000000, downloadBps: 100000000, uploadBps: 20000000, latencyMs: 20 }, intent: 'auto' } },
-    // 认领预览是安全动作，不带动作键。
-    { method: 'POST' as const, path: `${RESULTS}/${resultId}/claim-previews`, headers: { 'Cache-Control': 'no-store' } },
+    // 认领预览是必须带动作键的空正文 POST。
+    { method: 'POST' as const, path: `${RESULTS}/${resultId}/claim-preview`, headers: { 'Cache-Control': 'no-store', ...key } },
     { method: 'GET' as const, path: `${RESULTS}/receipts/delete/${actionKey}`, headers: { 'Cache-Control': 'no-store' } },
   ]
   for (const request of accepted) {
@@ -266,8 +274,8 @@ test('写路由精确匹配：删除带版本头、发布带 JSON 正文、认�
     { method: 'DELETE' as const, path: `${RESULTS}/${resultId}/publication`, headers: { 'Cache-Control': 'no-store', ...key, 'X-Expected-Result-Revision': 'rev-1', 'X-Expected-Publication-Revision': 'pub-1' } },
     // 发布缺 JSON 正文。
     { method: 'PUT' as const, path: `${RESULTS}/${resultId}/publication`, headers: { 'Cache-Control': 'no-store', ...key } },
-    // 认领预览携带动作键按 422 拒绝（安全动作不得带动作头）。
-    { method: 'POST' as const, path: `${RESULTS}/${resultId}/claim-previews`, headers: { 'Cache-Control': 'no-store', ...key } },
+    // 认领预览缺动作键。
+    { method: 'POST' as const, path: `${RESULTS}/${resultId}/claim-preview`, headers: { 'Cache-Control': 'no-store' } },
     // 保存不接受 Idempotency-Key。
     { method: 'PUT' as const, path: `${RESULTS}/${resultId}`, headers: { 'Cache-Control': 'no-store', ...key, 'Content-Type': 'application/json' }, body: { summary: { nodeId: 'a1', methodId: 'm1', completedAtMs: 1730000000000, downloadBps: 100000000, uploadBps: 20000000, latencyMs: 20 }, intent: 'auto' } },
     // 回执动作只能是合同枚举。
@@ -323,7 +331,7 @@ test('游客档位只在 guest 快照下出站，按合同绑定 PrecisionGuest 
   const before = f.calls.length
   const refused = [
     { method: 'PUT' as const, path: `${RESULTS}/${APP_ID}/publication`, headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'Idempotency-Key': 'ab'.repeat(16) }, body: { expectedPublicationRevision: 'r' } },
-    { method: 'POST' as const, path: `${RESULTS}/${APP_ID}/claim-previews`, headers: { 'Cache-Control': 'no-store' } },
+    { method: 'POST' as const, path: `${RESULTS}/${APP_ID}/claim-preview`, headers: { 'Cache-Control': 'no-store' } },
   ]
   for (const request of refused) {
     await assert.rejects(results.requestAsGuest!(guestToken, request).result)

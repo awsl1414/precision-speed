@@ -3,6 +3,7 @@ import type { Credential, HubResult } from './protocol.ts'
 import type { HubResultsPort, HubScopedResultsBinding } from './results-port.ts'
 import type { HubHttpResponse, HubSessionHost, HubTask, SessionCall } from './transport.ts'
 import { scopedRequest, validCommunityPrefix } from './community-port.ts'
+import { isCanonicalIdempotencyKey } from './contract.ts'
 import { fail, isUnauthorized, ok, readCredential, readResponse, readUser, validCode } from './protocol.ts'
 import { scopedResultsRequest, validResultsPrefix } from './results-port.ts'
 import { appBase, sessionRequest } from './transport.ts'
@@ -50,6 +51,14 @@ export type GuestConfirmation
   = | { readonly ok: true }
     | { readonly ok: false, readonly reason: GuestConfirmationFailure }
 
+/**
+ * 创建会话是设计文件里「必须带 `Idempotency-Key`」的 POST。键必须来自宿主安全随机源，
+ * 因此调用方注入一个异步取键函数；返回 `undefined` 表示暂时没有可用键，登录据此判不可用。
+ */
+export interface HubSessionKeys {
+  readonly create: () => Promise<string | undefined>
+}
+
 /** 游客令牌只允许无结构的不透明串：无空白、无控制符、无头注入字符。 */
 const GUEST_TOKEN = /^[\w-]{1,1024}$/
 const submittedCodes = new Set<string>()
@@ -72,12 +81,14 @@ export function createHubSessionClient(
   now: () => number = Date.now,
   binding?: HubCommunityBinding,
   resultsBinding?: HubScopedResultsBinding,
+  sessionKeys?: HubSessionKeys,
 ): HubSessionClient {
   const base = appBase(target.origin, target.app)
   const environment = binding?.environment
   const pathPrefix = binding?.pathPrefix
   const access = binding?.access
   const requiresAction = binding?.requiresAction
+  const requiresRevision = binding?.requiresRevision
   const resultsPrefix = resultsBinding?.pathPrefix
   const resultsAccess = resultsBinding?.access
   const requestOnce = host?.requestOnce
@@ -199,11 +210,11 @@ export function createHubSessionClient(
     return { result, cancel }
   }
 
-  function request(call: SessionCall) {
+  function request(call: SessionCall, actionKey?: string) {
     if (!available || !requestOnce || !base) {
       throw new Error('Hub host unavailable')
     }
-    return requestOnce.call(host, sessionRequest(base, call))
+    return requestOnce.call(host, sessionRequest(base, call, actionKey))
   }
 
   function accept(credential: Credential, except?: () => void): HubResult<HubUser> {
@@ -246,7 +257,15 @@ export function createHubSessionClient(
         return fail('unavailable')
       }
       submittedCodes.add(code)
-      const response = await borrow(() => request({ kind: 'login', code }))
+      // 创建会话必须是带规范 `Idempotency-Key` 的 POST；缺安全随机键时不发请求。
+      const actionKey = sessionKeys ? await sessionKeys.create() : undefined
+      if (!isActive()) {
+        return fail('cancelled')
+      }
+      if (!isCanonicalIdempotencyKey(actionKey)) {
+        return fail('unavailable')
+      }
+      const response = await borrow(() => request({ kind: 'login', code }, actionKey))
       if (!isActive()) {
         return fail('cancelled')
       }
@@ -346,7 +365,7 @@ export function createHubSessionClient(
     const binding: HubCommunityBinding | undefined = base && typeof environment === 'string' && environment
       && environment.trim() === environment
       && validCommunityPrefix(pathPrefix) && typeof access === 'function'
-      ? { environment, pathPrefix, access, ...(requiresAction ? { requiresAction } : {}) }
+      ? { environment, pathPrefix, access, ...(requiresAction ? { requiresAction } : {}), ...(requiresRevision ? { requiresRevision } : {}) }
       : undefined
     if (!binding || !base) {
       return

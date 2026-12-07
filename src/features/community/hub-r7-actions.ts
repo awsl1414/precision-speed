@@ -34,6 +34,8 @@ export interface WriteSpec<T> {
   readonly family: 'submit' | 'reply' | 'deletePost' | 'deleteReply'
   readonly method: 'POST' | 'DELETE'
   readonly path: string
+  /** 无正文 DELETE 的前置条件头（`X-Expected-Revision`）；POST 不用它。 */
+  readonly headers?: Readonly<Record<string, string>>
   readonly body?: CommunityRequestBody
   readonly statuses: readonly number[]
   readonly guard: (value: unknown) => value is T
@@ -119,7 +121,7 @@ export function revisionPostSpec(postId: string, input: RevisionPost, originalDr
   return {
     family: 'submit',
     method: 'POST',
-    path: `/posts/${target}/submissions`,
+    path: `/posts/${target}/revisions`,
     body,
     statuses: [201, 200],
     guard: (value): value is PublishedSubmission => publishedSubmission(value) && value.postId === postId && value.revision === expectedRevision + 1,
@@ -147,11 +149,12 @@ type ReturnTypeOfGuard<T> = T extends (value: unknown) => value is infer R ? R :
 export function deletePostSpec(postId: string, input: DeletePost): WriteSpec<ReturnTypeOfGuard<typeof removed>> | undefined {
   const target = pathSegment(postId)
   if (target && removePost(input)) {
-    const condition = input.unpublishedOnly ? '&unpublishedOnly=true' : ''
     return {
       family: 'deletePost',
       method: 'DELETE',
-      path: `/posts/${target}?expectedRevision=${input.expectedRevision}${condition}`,
+      path: `/posts/${target}`,
+      // 版本前置条件放请求头；设计文件的无正文 DELETE 不再接受 `?expectedRevision=`。
+      headers: { 'X-Expected-Revision': String(input.expectedRevision) },
       statuses: [200],
       guard: removed,
       targets: { postId },

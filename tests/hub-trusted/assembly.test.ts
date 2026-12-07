@@ -246,7 +246,7 @@ test('排行传输按精确目标发送匿名 GET，且响应交给控制器判�
   login.resolve('unused')
 })
 
-test('历史写动作在安全随机不可用时显式不可用，不伪造动作键', async () => {
+test('安全随机不可用时登录与历史写动作都显式不可用，不伪造动作键', async () => {
   const fake = fakeRequest()
   const login = controlledLogin()
   const now = Date.parse(EXPIRES) - 60_000
@@ -258,15 +258,21 @@ test('历史写动作在安全随机不可用时显式不可用，不伪造动�
     now: () => now,
   })!
   assembly.bindResults()
-  await signIn(fake, login, assembly)
-  assert.equal(hubHistoryResults.available(), true)
+  // 创建会话也是必须带 `Idempotency-Key` 的 POST，而键只来自这个随机源：
+  // 池空时登录本身判不可用，不发请求，也不会伪造一枚键。
+  const task = assembly.session.loginFromIntent()
+  login.resolve(`fixture-code-${++codeSequence}`)
+  await settle()
+  assert.deepEqual(await task.result, { ok: false, error: { kind: 'unavailable' } })
+  assert.equal(fake.calls.length, 0)
+  assert.equal(hubHistoryResults.available(), false)
   assert.equal(hubHistoryResults.createActionKey(), undefined)
 })
 
 test('公网出口自查随受信装配交付，只对精确目标发一次匿名 GET 并保留响应正文', async () => {
   const { fake, assembly } = assemblyWith()
   assert.ok(assembly)
-  const url = `${BASE}/precision-speed/network-info/public-egress`
+  const url = `${BASE}/precision-speed/public-egress`
   const lookup = assembly.publicEgress.get({ url, maxResponseBytes: 4096, deadlineMs: Date.now() + 1_200 })
   const call = fake.calls.at(-1)!
   assert.equal(call.method, 'GET')

@@ -3,9 +3,9 @@ import { probeCapability, readRetryAfterSeconds } from './contract.ts'
 import { responseHeader } from './protocol.ts'
 import { requestPolicy } from './transport.ts'
 
-// 契约 3.1：`POST /results/guest-credentials` 是匿名安全动作，无正文、无账号头。
-// 当前实现路由不存在（404），按「能力未交付」降级为「游客仅本机保存」，不重试。
-// 后端落地后 404 变成 201，前端不需要改判定。
+// 设计文件：`POST /precision-speed/guest-credentials` 是匿名安全动作，无正文、无账号头，
+// 携带动作头反而按 `422 invalid_input` 拒绝。当前后端仍可能回 404，按「能力未交付」
+// 降级为「游客仅本机保存」，不重试；后端落地后 404 变成 201，前端不需要改判定。
 export interface GuestCredentialTransport {
   readonly requestOnce: (request: HubHttpRequest) => HubTask<HubHttpResponse>
 }
@@ -23,7 +23,7 @@ export type GuestCredentialOutcome
 
 export function guestCredentialRequest(base: string): HubHttpRequest {
   return {
-    url: `${base}/precision-speed/results/guest-credentials`,
+    url: `${base}/precision-speed/guest-credentials`,
     method: 'POST',
     ...requestPolicy,
     headers: { 'Cache-Control': 'no-store' },

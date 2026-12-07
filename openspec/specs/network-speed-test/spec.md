@@ -377,7 +377,7 @@
 
 ### Requirement: 根据当前出网网络选点
 
-仅用户开始/重测、配置有效且未报告离线时，客户端 SHALL 发一次匿名 GET /api/v1/apps/{app}/precision-speed/speed-tests/candidates，不预取、轮间不缓存。用户只在隐私设置允许/撤回归属，默认 use_ip_hint=false；不得自行收集/发送出口 IP、Wi-Fi 身份、位置、SIM 或凭据。未授权、不可用或已知代理时仍消费通用顺序。
+仅用户开始/重测、配置有效且未报告离线时，客户端 SHALL 发一次匿名 GET /api/v1/apps/{app}/precision-speed/candidates，不预取、轮间不缓存。用户只在隐私设置允许/撤回归属，默认 useIpHint=false；不得自行收集/发送出口 IP、Wi-Fi 身份、位置、SIM 或凭据。未授权、不可用或已知代理时仍消费通用顺序。
 
 #### Scenario: 候选错误和超时
 

@@ -65,6 +65,8 @@ export interface RankingTrustedPorts {
   readonly comparison: {
     readonly transport: ComparisonTransport
     readonly readEvidence: ReadComparisonEvidence
+    /** 匿名比较是必须带 `Idempotency-Key` 的 POST，键由宿主安全随机源供给。 */
+    readonly createActionKey: () => string | undefined
   }
 }
 
@@ -347,6 +349,7 @@ function toHubResultsRequest(input: OwnResultsRequest): HubResultsRequest {
 function createActionKeyPool(random: (length: number) => Promise<Uint8Array>) {
   const pool: string[] = []
   let refilling = false
+  let waiters: ((key: string | undefined) => void)[] = []
   function refill() {
     if (refilling) {
       return
@@ -360,21 +363,48 @@ function createActionKeyPool(random: (length: number) => Promise<Uint8Array>) {
       // 随机源不可用时保持空池：写动作会显式不可用。
     }).finally(() => {
       refilling = false
+      // 池空说明这次填充失败，等待方拿到 undefined 后退回不可用，而不是无限等待。
+      const pending = waiters
+      waiters = []
+      for (const settle of pending) {
+        settle(pool.shift())
+      }
+      if (pending.length && pool.length < 2) {
+        refill()
+      }
     })
   }
-  refill()
-
-  return function createActionKey(): string | undefined {
-    if (!pool.length) {
-      refill()
-      return
-    }
+  function take(): string | undefined {
     const key = pool.shift()
-    if (pool.length < 2) {
+    if (key && pool.length < 2) {
       refill()
     }
     return key
   }
+  refill()
+
+  /** 同步取键：池空时触发补池并返回 undefined，调用方据此拒绝写入。 */
+  function createActionKey(): string | undefined {
+    const key = take()
+    if (!key) {
+      refill()
+    }
+    return key
+  }
+
+  /** 登录等必须带键的 POST 用它等待安全随机键；仍拿不到时返回 undefined。 */
+  async function acquireActionKey(): Promise<string | undefined> {
+    const key = take()
+    if (key) {
+      return key
+    }
+    return new Promise<string | undefined>((resolve) => {
+      waiters.push(resolve)
+      refill()
+    })
+  }
+
+  return { createActionKey, acquireActionKey }
 }
 
 /**
@@ -544,7 +574,7 @@ function createCommunityAccess(): HubCommunityBinding['access'] {
       // 话题、图片与测速记录按页面既有字段名放行；Hub 尚未实现图片与附件字段，
       // 由服务端判定未知字段并拒绝，客户端不做预剥离。
       if ((path === '/posts' && body(payload, ['draftId', 'category', 'title', 'body', 'topics', 'imageIds', 'scoreReport']))
-        || (/^\/posts\/[^/]+\/submissions$/.test(path) && body(payload, ['mode', 'expectedRevision', 'category', 'title', 'body', 'topics', 'imageIds', 'scoreReport']))
+        || (/^\/posts\/[^/]+\/revisions$/.test(path) && body(payload, ['mode', 'expectedRevision', 'category', 'title', 'body', 'topics', 'imageIds', 'scoreReport']))
         || (/^\/posts\/[^/]+\/replies$/.test(path) && body(payload, ['body']))
         // 举报按 Hub 的 CreateReport 字段放行；理由与目标由服务端再校验。
         || (path === '/reports' && body(payload, ['targetType', 'targetId', 'reason']))
@@ -554,11 +584,22 @@ function createCommunityAccess(): HubCommunityBinding['access'] {
       return
     }
     if (method === 'DELETE'
-      && ((/^\/posts\/[^/]+$/.test(path) && /^expectedRevision=[1-9]\d*(?:&unpublishedOnly=true)?$/.test(query))
-        || (/^\/replies\/[^/]+$/.test(path) && !query))) {
+      && !query
+      && (/^\/posts\/[^/]+$/.test(path) || /^\/replies\/[^/]+$/.test(path))) {
       return 'member'
     }
   }
+}
+
+/**
+ * 删除帖子用无正文 DELETE，版本前置条件放在 `X-Expected-Revision` 头。
+ *
+ * 回复删除在设计文件里同样要求 `X-Expected-Revision`，但 `Reply` 投影不包含 `revision`，
+ * 客户端没有可发送的来源；在此之前不把回复列入强制头范围，避免本地直接拦死删除。
+ * 这条差异已记入交付报告，待 Hub 补齐回复版本或放宽该要求。
+ */
+function communityRequiresRevision({ method, path }: { method: string, path: string }): boolean {
+  return method === 'DELETE' && /^\/posts\/[^/]+$/.test(path)
 }
 
 function resultsBinding(): HubScopedResultsBinding {
@@ -693,6 +734,9 @@ export function createHubTrustedAssembly(
   // 所以目标、缓存、跳转、超时与取消语义必须来自同一份实现。
   const host = createSessionHost({ request, login })
 
+  const { createActionKey, acquireActionKey } = createActionKeyPool(random)
+  // 创建会话是必须带规范 `Idempotency-Key` 的 POST：登录等待同一条安全随机键池。
+  const sessionKeys = { create: acquireActionKey }
   const client = createHubSessionClient(
     { origin, app },
     host,
@@ -704,11 +748,11 @@ export function createHubTrustedAssembly(
       pathPrefix: communityPathPrefix,
       access: createCommunityAccess(),
       requiresAction: communityMediaRequiresAction,
+      requiresRevision: communityRequiresRevision,
     },
     resultsBinding(),
+    sessionKeys,
   )
-
-  const createActionKey = createActionKeyPool(random)
   const communityAgent = createCommunityAgent({
     client,
     origin,
@@ -787,6 +831,7 @@ export function createHubTrustedAssembly(
       board: createBoardTransport(request),
       comparison: {
         transport: createComparisonTransport(request),
+        createActionKey,
         // 比较资格只读本机记录上的保存回执绑定：作用域、保留截止与完成时刻都要对得上，
         // 否则不提供资格。这里同步读取，不发请求，也不从展示读数反推原始 bps。
         readEvidence: (record, scope) => {

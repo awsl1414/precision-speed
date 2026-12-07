@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createWechatCandidatePort } from '../../src/platform/wechat/candidates.ts'
 
-const URL_BASE = 'https://hub.example.invalid/api/v1/apps/ps-a/precision-speed/speed-tests/candidates'
+const URL_BASE = 'https://hub.example.invalid/api/v1/apps/ps-a/precision-speed/candidates'
 const MAX = 4096
 
 interface Call {
@@ -77,9 +77,9 @@ test('候选请求使用精确目标、禁跳转、无凭据并限体', async ()
 test('开发者工具追加的 _wx_redirect 被移除而不是改写目标', async () => {
   const fake = fakeRequest()
   const port = createWechatCandidatePort({ clock, request: fake.request })
-  const first = port.get({ url: `${URL_BASE}?use_ip_hint=false`, maxResponseBytes: MAX, deadlineMs: 1000 })
+  const first = port.get({ url: `${URL_BASE}?useIpHint=false`, maxResponseBytes: MAX, deadlineMs: 1000 })
 
-  assert.equal(fake.calls[0]!.url, `${URL_BASE}?use_ip_hint=false`)
+  assert.equal(fake.calls[0]!.url, `${URL_BASE}?useIpHint=false`)
   first.cancel()
   await assert.rejects(first.result)
 
@@ -94,10 +94,10 @@ test('开发者工具追加的 _wx_redirect 被移除而不是改写目标', asy
 test('候选人端口在开发者工具下不发 redirect: manual，真机保留并剥离 _wx_redirect', async () => {
   const devtools = fakeRequest()
   const port = createWechatCandidatePort({ clock, request: devtools.request, readPlatform: () => 'devtools' })
-  const onDevtools = port.get({ url: `${URL_BASE}?use_ip_hint=false&_wx_redirect=manual`, maxResponseBytes: MAX, deadlineMs: 1000 })
+  const onDevtools = port.get({ url: `${URL_BASE}?useIpHint=false&_wx_redirect=manual`, maxResponseBytes: MAX, deadlineMs: 1000 })
   const devtoolsCall = devtools.calls[0]!
   assert.equal(devtoolsCall.redirectOptionPresent, false)
-  assert.equal(devtoolsCall.url, `${URL_BASE}?use_ip_hint=false`)
+  assert.equal(devtoolsCall.url, `${URL_BASE}?useIpHint=false`)
   onDevtools.cancel()
   await assert.rejects(onDevtools.result)
 

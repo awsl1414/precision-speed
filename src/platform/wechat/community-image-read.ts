@@ -30,6 +30,8 @@ interface Options {
   /** 可信 Hub 目标；缺任一项则整体关闭。 */
   readonly target?: HubMediaTarget
   readonly send?: HubMediaSend
+  /** 图票签发是必须带 `Idempotency-Key` 的 POST；池空时该次取票不可用。 */
+  readonly createActionKey?: () => string | undefined
   readonly now?: () => number
 }
 
@@ -48,7 +50,7 @@ function isTemporaryPath(path: unknown): path is string {
 }
 
 export function createWechatCommunityImageReader(
-  { target, send, now = Date.now }: Options,
+  { target, send, createActionKey, now = Date.now }: Options,
   host: WechatImageReadHost | undefined = typeof wx === 'undefined' ? undefined : wx,
   /** 由装配层提供的会话判定：`mine`/`report` 要求当前代次仍是同一主体。 */
   hasSession: () => boolean = () => false,
@@ -112,7 +114,12 @@ export function createWechatCommunityImageReader(
       }
       async function fetchTicket(): Promise<{ token: string } | Failure> {
         const request = grant(input)
-        const task = send!({ path: request.path, method: 'POST', headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' }, body: request.body })
+        // 图票签发按设计文件必须带规范动作键；没有键时不发请求，按不可用处理。
+        const actionKey = createActionKey?.()
+        if (!actionKey) {
+          return 'unavailable'
+        }
+        const task = send!({ path: request.path, method: 'POST', headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'Idempotency-Key': actionKey }, body: request.body })
         ticketTask = task
         const response = await task.promise
         ticketTask = undefined

@@ -183,7 +183,7 @@ test('上榜预览只读，不发布；确认上榜用 expectedPublicationRevisi
 test('认领需要双证：缺游客证据时不发请求，也不改用单证重试', async () => {
   const host = createHost()
   const instance = client(host)
-  const preview = await instance.claimPreviews(scopeOf(host), RESULT_ID).result
+  const preview = await instance.claimPreviews(scopeOf(host), RESULT_ID, ACTION_KEY).result
   assert.equal(preview.ok, false)
   assert.equal((preview as { error: { code: string } }).error.code, 'AUTH_REQUIRED')
   assert.deepEqual(host.calls, [])
@@ -196,9 +196,9 @@ test('认领需要双证：缺游客证据时不发请求，也不改用单证�
 test('认领预览与确认分别走 claim-previews 和 claim，且只发一条', async () => {
   const host = createHost({ claim: true })
   const instance = client(host)
-  const preview = instance.claimPreviews(scopeOf(host), RESULT_ID)
+  const preview = instance.claimPreviews(scopeOf(host), RESULT_ID, ACTION_KEY)
   assert.equal(host.calls[0].request.method, 'POST')
-  assert.match(host.calls[0].request.path, /\/claim-previews$/)
+  assert.match(host.calls[0].request.path, /\/claim-preview$/)
   assert.equal(host.calls[0].request.body, undefined)
   host.calls[0].reply(claimPreview(), 201)
   const reviewed = await preview.result

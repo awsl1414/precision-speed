@@ -222,12 +222,15 @@ test('五项写操作只发送锁定形状；两种作者重提分别发保存�
   const writes = requests.filter(r => r.method !== 'GET')
   assert.deepEqual(writes.map(r => [r.method, r.url.slice(root.length), r.headers['Idempotency-Key'], r.body]), [
     ['POST', '/posts', 'first', caption],
-    ['POST', '/posts/p1/submissions', 'retry', { mode: 'retryUnchanged', expectedRevision: 1 }],
-    ['POST', '/posts/p1/submissions', 'revise', { mode: 'revise', expectedRevision: 2, body: '修订正文' }],
+    ['POST', '/posts/p1/revisions', 'retry', { mode: 'retryUnchanged', expectedRevision: 1 }],
+    ['POST', '/posts/p1/revisions', 'revise', { mode: 'revise', expectedRevision: 2, body: '修订正文' }],
     ['POST', '/posts/p1/replies', 'reply', { body: '回复' }],
-    ['DELETE', '/posts/p1?expectedRevision=3', 'remove-post', undefined],
-    ['DELETE', '/replies/r1', 'remove-reply', undefined],
+    ['DELETE', '/posts/p1', undefined, undefined],
+    ['DELETE', '/replies/r1', undefined, undefined],
   ])
+  // 删除帖子用无正文 DELETE，版本前置条件改放 `X-Expected-Revision` 头。
+  const removePost = writes.find(w => w.url.endsWith('/posts/p1'))!
+  assert.equal(removePost.headers['X-Expected-Revision'], '3')
   for (const write of writes) {
     // 契约已删除客户端动作时间头。
     assert.equal(write.headers['X-Mutation-Started-At-Ms'], undefined)
@@ -429,7 +432,8 @@ test('回复和删帖超时只查原目标；坏回包、未标审核 503 与确
   const { author } = success(await client.inspectOriginal(deletion).result)
   assert.ok(author)
   failed(author, 'NOT_FOUND')
-  assert.equal(requests[0].url, `${root}/posts/p1?expectedRevision=1&unpublishedOnly=true`)
+  assert.equal(requests[0].url, `${root}/posts/p1`)
+  assert.equal(requests[0].headers['X-Expected-Revision'], '1')
   const replying = success(client.prepareReply('p1', { body: reply.body }, action('reply')))
   queue.push(fault(503, 'service_unavailable'), response(200, { ...summary, body: caption.body, revision: 1 }), response(200, page([reply])))
   assert.equal((await client.confirm(replying).result).attribution, 'unknown')

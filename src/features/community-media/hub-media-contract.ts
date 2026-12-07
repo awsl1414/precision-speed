@@ -37,12 +37,13 @@ function segment(value: string): string {
 
 export const communityMediaRoutes = {
   /** 预留 0–9 个私有上传槽位（F1 事务签发）。 */
-  imageReservations: (draftId: string) => `/me/drafts/${segment(draftId)}/image-reservations`,
-  /** 声明字节已写完，服务端封存并登记精确代次。 */
-  imageCompletion: (draftId: string, imageId: string) =>
-    `/me/drafts/${segment(draftId)}/image-reservations/${segment(imageId)}/completion`,
-  /** 批量关闭仍可关闭的精确未绑定槽位。 */
-  imageCancellations: (draftId: string) => `/me/drafts/${segment(draftId)}/image-cancellations`,
+  imageReserve: (draftId: string) => `/me/drafts/${segment(draftId)}/images`,
+  /** 声明字节已写完，服务端封存并登记精确代次（PUT）。 */
+  imageComplete: (draftId: string, imageId: string) =>
+    `/me/drafts/${segment(draftId)}/images/${segment(imageId)}`,
+  /** 取消单个未封存槽位（DELETE）。设计文件把路径定位到单图，批量取消由调用方逐张发出。 */
+  imageCancel: (draftId: string, imageId: string) =>
+    `/me/drafts/${segment(draftId)}/images/${segment(imageId)}`,
   /** 签发 300 秒图票；`public` 可匿名，`mine`/`report` 要求会话。 */
   imageGrants: (postId: string) => `/posts/${segment(postId)}/image-grants`,
   /** 字节出口；只接受单值 `Authorization: Bearer <图票>`。 */
@@ -50,7 +51,7 @@ export const communityMediaRoutes = {
 } as const
 
 /** 应用根下的私有上传入口；`uploadUrl` 由服务端签发，客户端只做前缀校验。 */
-export const privateUploadsPrefix = '/private-file-uploads/'
+export const privateUploadsPrefix = '/platform/files/'
 
 /**
  * 可信 Hub 目标。`origin` 只含 HTTPS 源，`appPath` 是 `/api/v1/apps/{app}`。
