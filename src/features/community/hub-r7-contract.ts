@@ -218,6 +218,8 @@ export interface AuthorContent extends AuthorSummary {
   readonly publishedAtMs?: number
   readonly issues?: readonly Issue[]
   readonly revisionDraft?: { readonly draftId: string }
+  /** 作者贴的成绩快照；作者页按它渲染附件区块。 */
+  readonly attachment?: ScoreReportAttachment
 }
 export type AuthorDetail = (AuthorSummary & { readonly state: 'takenDown' }) | AuthorContent
 const authorFields = { postId: id, title: text, revision: positive, submittedAtMs: integer, state }

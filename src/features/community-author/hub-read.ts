@@ -6,10 +6,11 @@ import { toReadError } from '../community/hub-read.ts'
 import { CommunityReadError } from '../community/index.ts'
 
 /**
- * R7 的作者投影没有话题和测速记录，图片按 B3 只对有图版给 `imageIds`（待审与失败版）；
- * 为了让迁移页面继续复用原有展示与草稿逻辑，话题与附件投影为空集合。
+ * R7 的作者投影没有话题；图片按 B3 只对有图版给 `imageIds`（待审与失败版），
+ * 为了让迁移页面继续复用原有展示与草稿逻辑，话题投影为空集合。
  * `imageCount` 必须与 `imageIds.length` 一致，否则旧组件会把空图片当成
  * “有 N 张图但加载失败”；没有 `imageIds` 的版（公开、下架）就是 0。
+ * 附件随详情原样投影：作者页按它渲染自己贴的成绩，摘要列表不展示所以不投影。
  */
 function toSummary(summary: AuthorSummary): AuthorPostSummary {
   return {
@@ -43,6 +44,8 @@ function toDetail(detail: AuthorDetail): AuthorPostDetail {
     imageCount: imageIds.length,
     imageIds,
     topics: [] as readonly never[],
+    // 作者页的附件区块按这一项渲染（`mine.vue`）；不投影就是空白，用户看不到自己贴的成绩。
+    ...(detail.attachment ? { attachment: detail.attachment } : {}),
   }
   if (detail.state === 'published') {
     // 合同要求已发布详情带发布时间；守卫已保证存在，这里显式失败而不是补造。
