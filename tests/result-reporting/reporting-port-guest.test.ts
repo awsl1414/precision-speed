@@ -188,13 +188,14 @@ function guestRig(config: {
       ...(config.confirmGuestRound
         ? {
             // 组合方的显式本地决定：本轮没有成员会话，按游客上报。
+            // 返回内核那套分类：`already-set` 不是失败，端口会按最新快照继续。
             confirmGuestRound: () => {
               confirmations++
               if (kind !== 'unavailable') {
-                return false
+                return { ok: false, reason: 'already-set' } as const
               }
               transition('guest')
-              return true
+              return { ok: true } as const
             },
           }
         : {}),

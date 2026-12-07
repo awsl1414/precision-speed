@@ -1,7 +1,8 @@
 import type { OwnResultsScope, OwnResultsSessionPort } from '../../features/history/hub-results-client.ts'
-import type { ReportingAuthorization, ReportingScope, SaveBody, SaveOperation, ScopedResponse } from '../../features/result-reporting/contracts.ts'
+import type { ReportingAuthorization, ReportingFailureKind, ReportingScope, SaveBody, SaveOperation, ScopedResponse } from '../../features/result-reporting/contracts.ts'
 import type { V1Completion } from '../../features/speed-test/home/v1-round.ts'
 import type { GuestCredentialTransport } from '../hub/guest-credential.ts'
+import type { GuestConfirmation } from '../hub/index.ts'
 import type { HubResultsPort, HubResultsRequest } from '../hub/results-port.ts'
 import type { TrustedReporting } from '../speed-test/reporting.ts'
 import { isSaveBody } from '../../features/result-reporting/contracts.ts'
@@ -54,8 +55,9 @@ export interface WechatReportingSources {
      * 端口自己不会把 `unavailable` 当成游客；只有组合方在这里给出决定且内核接受时，
      * 快照才变成 `guest`，随后的轮次按游客上报。这与内核约定一致：
      * 只有组合方获得独立、明确的本地无会话决策，才确认游客。
+     * 返回值带原因分类：内核拒绝时原因必须能到达结果区，否则成绩静默只存本机。
      */
-    readonly confirmGuestRound?: () => boolean
+    readonly confirmGuestRound?: () => GuestConfirmation
   }
 }
 
@@ -207,6 +209,31 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
   /** 游客纪元的对应代次；换代后旧凭证不再对应当前匿名桶。 */
   let guestGeneration: number | undefined
 
+  /**
+   * 最近一次上报未完成的分类。结果区据此说明「为什么这轮没有保存回执」。
+   *
+   * 只在授权读取或出站失败时写入，不重试、不降级。授权成功只清掉上一次**授权阶段**的原因，
+   * 不清出站阶段的原因：同一轮出站失败后成绩核心还会再读一次授权（复核窗口），
+   * 那次成功不能把刚发生的网络失败抹掉。
+   */
+  let recordedFailure: { readonly kind: ReportingFailureKind, readonly stage: 'authorization' | 'outbound' } | undefined
+
+  function refuseAuthorization(reason: ReportingFailureKind): undefined {
+    recordedFailure = { kind: reason, stage: 'authorization' }
+    return undefined
+  }
+
+  function recordOutboundFailure(reason: ReportingFailureKind): void {
+    recordedFailure = { kind: reason, stage: 'outbound' }
+  }
+
+  function granted(authorization: ReportingAuthorization): ReportingAuthorization {
+    if (recordedFailure?.stage === 'authorization') {
+      recordedFailure = undefined
+    }
+    return authorization
+  }
+
   function readGuestSnapshot() {
     const snapshot = tryRead(() => results.current())
     return snapshot?.kind === 'guest' ? snapshot : undefined
@@ -279,7 +306,7 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
   function readGuestAuthorization(): ReportingAuthorization | undefined {
     const snapshot = readGuestSnapshot()
     if (!snapshot) {
-      return
+      return refuseAuthorization('signed-out')
     }
     // 快照换代（离开游客又回来）后旧凭证不再对应当前匿名桶，丢弃重来。
     if (guestGeneration !== snapshot.generation) {
@@ -290,13 +317,14 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
     const epoch = readGuestEpoch()
     if (!epoch || !guestToken) {
       void issueGuestToken()
-      return
+      // 首轮签发必然落空：这轮来不及上报，但已发起签发，下一轮起有凭证。
+      return refuseAuthorization('guest-pending')
     }
     if (!Number.isSafeInteger(policy.maxSubmitAgeMs) || policy.maxSubmitAgeMs <= 0
       || !Number.isSafeInteger(policy.receiptWindowMs) || policy.receiptWindowMs <= 0) {
-      return
+      return refuseAuthorization('unavailable')
     }
-    return {
+    return granted({
       scope: {
         deployment: sources.deployment,
         apiTarget: sources.apiTarget,
@@ -308,7 +336,7 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
       },
       credentialExpiresAtMs: epoch.expiresAtMs,
       policy: Object.freeze({ expiresAtMs: epoch.expiresAtMs, ...policy }),
-    }
+    })
   }
 
   function readAuthorization(): ReportingAuthorization | undefined {
@@ -316,25 +344,41 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
     if (snapshot?.kind === 'unavailable') {
       // 内核按约定不把冷启动、退出和 401 自动当成游客。这里只在组合方给出
       // 明确的「本轮无成员会话」决定时确认一次；确认成功后同一次调用就继续走游客分支。
-      tryRead(() => sources.guest?.confirmGuestRound?.())
+      const confirmGuestRound = sources.guest?.confirmGuestRound
+      if (!confirmGuestRound) {
+        // 没有游客出口：上报功能不存在，不是「这轮恰好没登录」。
+        return refuseAuthorization('no-community')
+      }
+      const decision = tryRead(() => confirmGuestRound())
+      // `already-set` 不是失败：内核说快照已经是目标状态，下面按最新快照继续。
+      if (decision && !decision.ok && decision.reason !== 'already-set') {
+        return refuseAuthorization(decision.reason)
+      }
     }
     const latest = tryRead(() => results.current())
     if (latest?.kind === 'guest') {
       return readGuestAuthorization()
     }
     if (latest?.kind !== 'member') {
-      return
+      return refuseAuthorization('signed-out')
     }
     const at = tryRead(now)
-    const scope = currentScope()
-    const credentialExpiresAtMs = tryRead(() => results.credentialExpiresAtMs?.())
-    if (!isTime(at) || !scope || latest.userId !== scope.subjectId
-      || !isTime(credentialExpiresAtMs) || at >= credentialExpiresAtMs
-      || !Number.isSafeInteger(policy.maxSubmitAgeMs) || policy.maxSubmitAgeMs <= 0
-      || !Number.isSafeInteger(policy.receiptWindowMs) || policy.receiptWindowMs <= 0) {
-      return
+    if (!isTime(at)) {
+      return refuseAuthorization('unavailable')
     }
-    return {
+    const scope = currentScope()
+    if (!scope || latest.userId !== scope.subjectId) {
+      return refuseAuthorization('scope-mismatch')
+    }
+    const credentialExpiresAtMs = tryRead(() => results.credentialExpiresAtMs?.())
+    if (!isTime(credentialExpiresAtMs) || at >= credentialExpiresAtMs) {
+      return refuseAuthorization('credential-expired')
+    }
+    if (!Number.isSafeInteger(policy.maxSubmitAgeMs) || policy.maxSubmitAgeMs <= 0
+      || !Number.isSafeInteger(policy.receiptWindowMs) || policy.receiptWindowMs <= 0) {
+      return refuseAuthorization('unavailable')
+    }
+    return granted({
       scope: {
         deployment: sources.deployment,
         apiTarget: sources.apiTarget,
@@ -347,7 +391,7 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
       // 部署配置已删除独立的政策截止：授权随当前凭证实例到期，不再有更长的本地有效期。
       credentialExpiresAtMs,
       policy: Object.freeze({ expiresAtMs: credentialExpiresAtMs, ...policy }),
-    }
+    })
   }
 
   function send(request: HubResultsRequest, operation: SaveOperation): Promise<ScopedResponse> {
@@ -367,11 +411,16 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
       task = results.requestOnce(snapshot, request)
     }
     catch {
+      recordOutboundFailure('unavailable')
       return Promise.reject(new Error('reporting egress unavailable'))
     }
     return task.result.then(
       response => ({ scope, status: response.status, body: response.body }),
-      () => Promise.reject(new Error('reporting egress failed')),
+      () => {
+        // 已授权但请求没回来：网络、超时或 401 被内核转成取消，统一归为出站失败。
+        recordOutboundFailure('network')
+        return Promise.reject(new Error('reporting egress failed'))
+      },
     )
   }
 
@@ -397,6 +446,7 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
       task = asGuest(token, request)
     }
     catch {
+      recordOutboundFailure('unavailable')
       return Promise.reject(new Error('reporting egress unavailable'))
     }
     return task.result.then((response) => {
@@ -406,14 +456,21 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
       return issueGuestToken().then((renewed) => {
         const next = renewed ? guestToken : undefined
         if (!next) {
+          recordOutboundFailure('credential-expired')
           return { scope, status: response.status, body: response.body }
         }
         return asGuest(next, request).result.then(
           retried => ({ scope, status: retried.status, body: retried.body }),
-          () => Promise.reject(new Error('reporting egress failed')),
+          () => {
+            recordOutboundFailure('network')
+            return Promise.reject(new Error('reporting egress failed'))
+          },
         )
       })
-    }, () => Promise.reject(new Error('reporting egress failed')))
+    }, () => {
+      recordOutboundFailure('network')
+      return Promise.reject(new Error('reporting egress failed'))
+    })
   }
 
   /**
@@ -440,6 +497,9 @@ export function createWechatReportingPort(sources: WechatReportingSources): Trus
     createSecureUuidV4,
     readAuthorization() {
       return tryRead(readAuthorization)
+    },
+    lastReportingFailure() {
+      return recordedFailure?.kind
     },
     readSaveRegistration(scope: ReportingScope, nodeId: string, methodId: string) {
       // 只有本装配登记过的口径才有数值上限；节点只做非空形状校验，因为 Hub 已删除节点级登记。

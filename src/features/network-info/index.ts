@@ -13,6 +13,22 @@ export interface SignalStrength {
 }
 
 /**
+ * 信号强度读不到时的原因分类。页面按分类给出可执行的下一步：
+ * `permission-denied` 需要用户授权，`location-off` / `wifi-off` 需要打开系统开关，
+ * `incomplete` 只是本次没取到完整信息，可以刷新重试。四者都不能塌成一句「暂不可用」，
+ * 否则用户会反复刷新一个本就不会通过的接口。
+ */
+export type SignalFailureReason = 'permission-denied' | 'location-off' | 'wifi-off' | 'incomplete'
+
+/**
+ * 一次信号强度读取的宿主结果。与局域网地址同一套思路：成功给值，失败带原因，
+ * 原因能映射到用户可执行的下一步。
+ */
+export type SignalReading
+  = | { readonly status: 'available', readonly strength: SignalStrength }
+    | { readonly status: 'unavailable', readonly reason?: SignalFailureReason }
+
+/**
  * 局域网地址的宿主回执。把「宿主没有该接口」「调用失败」「返回空值」分开报告：
  * 三种原因在页面上分别对应「设备不支持」「读取失败」「暂不可用」，排障时也必须能分辨。
  * 地址是否可用（含占位值与非法形态）仍由 `readIpAddress` 判定，不在此处放行。
@@ -43,6 +59,8 @@ export type LocalIpField
 export interface NetworkSummary {
   readonly connection: NetworkField<ConnectionType>
   readonly signal: NetworkField<SignalStrength>
+  /** 信号读不到时的原因分类；只有 `signal` 为 `unavailable` 时才可能出现。 */
+  readonly signalReason?: SignalFailureReason
   readonly publicIp: NetworkField<string>
   readonly localIp: LocalIpField
 }
@@ -70,7 +88,7 @@ export interface PublicIpSource {
 }
 
 interface NetworkInformationDependencies extends Pick<SpeedTestDependencies, 'readConnection' | 'subscribeConnection'> {
-  readonly readSignal: (connection: ConnectionType) => Promise<SignalStrength | null>
+  readonly readSignal: (connection: ConnectionType) => Promise<SignalReading>
   readonly readLocalIp: () => Promise<LocalIpReading>
   readonly copyText: (text: string) => Promise<void>
 }
@@ -242,7 +260,15 @@ export function createNetworkInformation(deps: NetworkInformationDependencies) {
     }
     const signal = await read(() => deps.readSignal(connection))
     if (canApply(fieldRevision)) {
-      publish({ ...details, summary: { ...details.summary, signal: fieldFrom(signal) } })
+      // 读不到时一并下发原因分类：页面据此给出「去开定位」「去开 Wi-Fi」而不是笼统的「暂不可用」。
+      publish({
+        ...details,
+        summary: {
+          ...details.summary,
+          signal: signal?.status === 'available' ? available(signal.strength) : unavailable,
+          signalReason: signal?.status === 'unavailable' ? signal.reason : undefined,
+        },
+      })
     }
   }
 
@@ -452,10 +478,43 @@ export function formatSignalStrength(signal: SignalStrength): string {
   return signal.value > 0 && signal.value < 1 ? '<1%' : `${Math.round(signal.value)}%`
 }
 
+const signalFailureLabels: Record<SignalFailureReason, string> = {
+  'permission-denied': '未授权',
+  'location-off': '定位未开',
+  'wifi-off': 'Wi-Fi 未开',
+  'incomplete': '读取失败',
+}
+
+/**
+ * 信号强度字段的展示文案。有原因分类时给短标签而不是「暂不可用」：
+ * 「未授权」「定位未开」直接告诉用户要做什么，而刷新是没用的。
+ */
+export function formatSignalField(field: NetworkField<SignalStrength>, reason?: SignalFailureReason): string {
+  if (field.status === 'available') {
+    return formatSignalStrength(field.value)
+  }
+  if (field.status === 'unavailable' && reason) {
+    return signalFailureLabels[reason]
+  }
+  return field.status === 'loading' ? '读取中' : '暂不可用'
+}
+
+const signalFailureHints: Record<SignalFailureReason, string> = {
+  'permission-denied': '需要允许使用位置信息才能读取 Wi-Fi 信号强度：在微信的小程序设置里打开「位置信息」后点「刷新」。',
+  'location-off': '系统定位没有打开，读不到 Wi-Fi 信号强度：在手机设置里打开定位后点「刷新」。',
+  'wifi-off': 'Wi-Fi 没有打开，读不到 Wi-Fi 信号强度：打开 Wi-Fi 后点「刷新」。',
+  'incomplete': '本次没有取到完整的 Wi-Fi 信息，可以点「刷新」重试。',
+}
+
+/** 信号强度的可执行提示；没有原因分类时不编造一句「请重试」。 */
+export function formatSignalFailureHint(reason: SignalFailureReason | undefined): string | undefined {
+  return reason ? signalFailureHints[reason] : undefined
+}
+
 export function formatNetworkSummary(summary: NetworkSummary) {
   return {
     connection: formatNetworkField(summary.connection, formatConnectionType),
-    signal: formatNetworkField(summary.signal, formatSignalStrength),
+    signal: formatSignalField(summary.signal, summary.signalReason),
     publicIp: formatNetworkField(summary.publicIp),
     localIp: formatLocalIpField(summary.localIp),
   }

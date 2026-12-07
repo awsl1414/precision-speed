@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onHide, onResize, onShow, onUnload, ref } from 'wevu'
 import AppHeader from '../../components/AppHeader.vue'
-import { formatLocalIpField, formatNetworkSummary, formatPublicIpField, initialNetworkDetails } from '../../features/network-info'
+import { formatLocalIpField, formatNetworkSummary, formatPublicIpField, formatSignalFailureHint, initialNetworkDetails } from '../../features/network-info'
 import { goBack, openSignalHelp } from '../../platform/wechat/navigation'
 import { networkInformation } from '../../platform/wechat/network'
 import { readWindowLayout } from '../../platform/wechat/window-layout'
@@ -41,6 +41,7 @@ const loading = computed(() => {
   return [connection, signal, localIp].some(field => field.status === 'loading')
 })
 const showSignalHelp = computed(() => details.value.summary.signal.status === 'unavailable')
+const signalHint = computed(() => formatSignalFailureHint(details.value.summary.signalReason))
 const notice = computed(() => {
   if (feedback.value) {
     return feedback.value
@@ -57,6 +58,10 @@ const notice = computed(() => {
   }
   if (localIp.status === 'unavailable') {
     return { text: '局域网 IP 暂不可用，刷新后可重试。', warning: false }
+  }
+  // 信号读不到时给可执行的下一步（去授权、开定位、开 Wi-Fi 或刷新重试），不再只给一句笼统说明。
+  if (signalHint.value) {
+    return { text: signalHint.value, warning: true }
   }
   return showSignalHelp.value ? { text: '部分设备暂时无法读取实测信号强度。', warning: false } : undefined
 })

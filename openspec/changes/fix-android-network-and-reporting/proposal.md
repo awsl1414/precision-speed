@@ -20,36 +20,50 @@
 
 ### 上报链路的门禁清单
 
-`src/platform/hub/index.ts:484` 的 `confirmGuest()`：
+`src/platform/hub/index.ts` 的 `confirmGuest()` 原来有七项判定：
 
 ```ts
 if (!community || !available || transitioning || pending || active.size
-  || expected !== snapshot || snapshot.kind !== 'unavailable') return false
+  || expected !== snapshot || snapshot.kind !== 'unavailable') {
+  return false
+}
 ```
 
 按用户裁定逐个判定：
 
-| 条件 | 性质 | 处理 |
-| --- | --- | --- |
-| `!community` | 装配缺失，功能不存在 | **保留**（无法实现） |
-| `!available` | 请求出口不可用 | **保留**（无法实现） |
-| `transitioning` | 时序 | **删除** |
-| `pending` | 有登录确认在途 | **删除**（登录中不该阻止游客上报） |
-| `active.size` | 有其它请求在途 | **删除** |
-| `expected !== snapshot` | 快照引用变了 | **删除**（调用方刚读的，没必要二次校验） |
-| `snapshot.kind !== 'unavailable'` | 已是成员/游客 | **保留**（已是目标状态） |
+| 条件                              | 性质                 | 处理                                     |
+| --------------------------------- | -------------------- | ---------------------------------------- |
+| `!community`                      | 装配缺失，功能不存在 | **保留**（无法实现）                     |
+| `!available`                      | 请求出口不可用       | **保留**（无法实现）                     |
+| `transitioning`                   | 时序                 | **删除**                                 |
+| `pending`                         | 有登录确认在途       | **删除**（登录中不该阻止游客上报）       |
+| `active.size`                     | 有其它请求在途       | **删除**                                 |
+| `expected !== snapshot`           | 快照引用变了         | **删除**（调用方刚读的，没必要二次校验） |
+| `snapshot.kind !== 'unavailable'` | 已是成员/游客        | **保留**（已是目标状态）                 |
 
-删除后只剩三项：装配存在、出口可用、快照状态。这就是「一切从简」。
+删除后只剩三项：装配存在、出口可用、快照状态，并返回可分类的结果而不是一句 `false`。这就是「一切从简」。
+
+```ts
+if (!community) {
+  return { ok: false, reason: 'no-community' }
+}
+if (!available) {
+  return { ok: false, reason: 'unavailable' }
+}
+if (snapshot.kind !== 'unavailable') {
+  return { ok: false, reason: 'already-set' }
+}
+```
 
 ### 其它业务门禁复核
 
-| 门禁 | 判定 |
-| --- | --- |
+| 门禁                                                          | 判定                                                   |
+| ------------------------------------------------------------- | ------------------------------------------------------ |
 | `REPORTING_READING_LIMITS`（下载 8e9 / 上传 8e8 / 时延 6000） | **保留** —— Hub 侧同样判定，客户端先行过滤避免无效请求 |
-| `textLimits`（标题 40 / 正文 1000 / 回复 500） | **保留** —— 数据库列宽约束 |
-| `COMMUNITY_MAX_IMAGE_BYTES`（20 MiB） | **保留** —— 传输上限 |
-| 诊断开关默认关闭 | **改为默认可见**（开发构建） |
-| 网络超时 | 已统一（31s / 上传 61s） |
+| `textLimits`（标题 40 / 正文 1000 / 回复 500）                | **保留** —— 数据库列宽约束                             |
+| `COMMUNITY_MAX_IMAGE_BYTES`（20 MiB）                         | **保留** —— 传输上限                                   |
+| 诊断开关默认关闭                                              | **改为默认可见**（开发构建）                           |
+| 网络超时                                                      | 已统一（31s / 上传 61s）                               |
 
 ### 信号强度与局域网 IP
 

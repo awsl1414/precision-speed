@@ -222,6 +222,8 @@ export function composeV1SpeedTest(input: HomeInputs) {
         return remote.retainedUntilMs > clock.calendarNow() ? remote : undefined
       },
     }),
+    // 没有回执时一并交出原因分类：结果区要能说清是没登录、凭证过期、出口不可用还是网络失败。
+    ...(port && { readReportingFailure: () => port.lastReportingFailure() }),
   })
   markReportingDisabled = home.markReportingDisabled
   refreshResultFeedback = home.refreshResultFeedback

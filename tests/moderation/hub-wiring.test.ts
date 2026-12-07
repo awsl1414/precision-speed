@@ -225,7 +225,7 @@ test('出口白名单精确到方法、路径、查询与正文键', async () =>
   const fake = fakeRequest()
   const built = assembly(fake)
   const community = built.session.community!
-  assert.equal(built.session.confirmGuest(community.current()), true)
+  assert.equal(built.session.confirmGuest().ok, true)
   await signIn(fake, built)
   const session = community.current()
   assert.equal(session.kind, 'member')

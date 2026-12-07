@@ -186,7 +186,8 @@ test('换号后旧作用域请求被拒绝，迟到结果不落到新代', async
   f.calls.at(-1)!.response.resolve(issued('aabbccdd-1234-4321-a123-000000000002'))
   const result = await swap.result
   assert.equal(result.ok && result.value.kind, 'confirm-identity')
-  assert.equal(f.client.confirmGuest(results.current()), false)
+  // 旧作用域的请求随换号被取消；这里不再探「游客确认会不会被换号待确认拦住」——
+  // 那个时序门禁已删除（见 hub-session 用例），保留断言会让本条用例改成验证另一件事。
   await assert.rejects(pending.result)
   const latest = results.current()
   assert.equal(latest.kind, 'unavailable')
@@ -290,7 +291,7 @@ test('游客档位只在 guest 快照下出站，按合同绑定 PrecisionGuest 
   }).result)
   assert.equal(f.calls.length, 0)
 
-  assert.equal(f.client.confirmGuest(results.current()), true)
+  assert.equal(f.client.confirmGuest().ok, true)
   assert.equal(results.current().kind, 'guest')
 
   // 保存：路径上的轮次 id 是幂等键，头里只多出游客认证。

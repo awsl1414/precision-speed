@@ -140,3 +140,36 @@ test('回执晚于结果发布到达时，重算反馈后才补上 resultId', ()
   assert.equal(home.getSnapshot().resultFeedback?.canOpenPublicPreview, true)
   assert.equal(home.getSnapshot().resultFeedback?.resultId, bound.resultId)
 })
+
+test('没有保存回执时把上报失败原因一起下发，有回执或未接入上报时不下发', () => {
+  const s = session({ status: 'idle' })
+  let failure: 'signed-out' | 'network' | undefined = 'signed-out'
+  const home = createV1HomeView(s, {
+    readProvenance: () => undefined,
+    readReportingFailure: () => failure,
+  })
+
+  s.emit(succeeded({ localHistory: { kind: 'retained', id: 'local-v1-1' } }))
+  assert.equal(home.getSnapshot().resultFeedback?.reportingFailure, 'signed-out', '没有回执时说明原因')
+
+  failure = 'network'
+  home.refreshResultFeedback()
+  assert.equal(home.getSnapshot().resultFeedback?.reportingFailure, 'network')
+
+  // 有回执时不带原因：这一轮确实保存成功了。
+  failure = undefined
+  const source = session({ status: 'idle' })
+  const withReceipt = createV1HomeView(source, {
+    readProvenance: () => ({ resultId: '11111111-1111-4111-8111-111111111111' }),
+    readReportingFailure: () => 'network',
+  })
+  source.emit(succeeded({ localHistory: { kind: 'retained', id: 'local-v1-1' } }))
+  assert.equal(withReceipt.getSnapshot().resultFeedback?.reportingFailure, undefined, '有回执时不得下发失败原因')
+})
+
+test('未接入上报（没有读取器）时不下发 reportingFailure', () => {
+  const s = session({ status: 'idle' })
+  const home = createV1HomeView(s)
+  s.emit(succeeded({ localHistory: { kind: 'retained', id: 'local-v1-1' } }))
+  assert.equal(home.getSnapshot().resultFeedback?.reportingFailure, undefined)
+})

@@ -1,14 +1,22 @@
-import type { LocalIpReading, NetworkDetails, NetworkSummary, PublicIpSource, SignalStrength } from '../../src/features/network-info/index.ts'
+import type { LocalIpReading, NetworkDetails, NetworkSummary, PublicIpSource, SignalReading } from '../../src/features/network-info/index.ts'
 import type { ConnectionType } from '../../src/features/speed-test/index.ts'
 import assert from 'node:assert/strict'
 
 import { test } from 'node:test'
-import { createNetworkInformation, formatLocalIpField, formatNetworkSummary, formatPublicIpField, initialNetworkDetails } from '../../src/features/network-info/index.ts'
+import { createNetworkInformation, formatLocalIpField, formatNetworkSummary, formatPublicIpField, formatSignalFailureHint, initialNetworkDetails } from '../../src/features/network-info/index.ts'
 import { readIpAddress } from '../../src/features/network-info/ip-address.ts'
 
 function localAddress(address: string): LocalIpReading {
   return { status: 'available', address }
 }
+
+/** 一次成功的信号读取；`readSignal` 返回带状态的读取结果。 */
+function strength(value: number, unit: '%' | 'dBm' = '%'): SignalReading {
+  return { status: 'available', strength: { value, unit } }
+}
+
+/** 读不到信号强度，且没有可分类的原因。 */
+const noSignal: SignalReading = { status: 'unavailable' }
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -31,7 +39,7 @@ function fixture(overrides: Partial<Parameters<typeof createNetworkInformation>[
         onConnection = undefined
       }
     },
-    readSignal: async () => ({ value: 82, unit: '%' }),
+    readSignal: async () => strength(82),
     readLocalIp: async () => localAddress('192.168.1.23'),
     copyText: async () => {},
     ...overrides,
@@ -191,7 +199,7 @@ test('局域网地址读取失败后不自动重试，用户刷新或切网才�
 })
 
 test('同为 Wi-Fi 的连接事件和连续刷新废弃旧信号及旧地址', async () => {
-  const signals = Array.from({ length: 3 }, () => deferred<SignalStrength>())
+  const signals = Array.from({ length: 3 }, () => deferred<SignalReading>())
   const publicIps = Array.from({ length: 3 }, () => deferred<string>())
   const localIps = Array.from({ length: 3 }, () => deferred<LocalIpReading>())
   let signalReads = 0
@@ -218,14 +226,14 @@ test('同为 Wi-Fi 的连接事件和连续刷新废弃旧信号及旧地址', a
   assert.equal(aborts, 2)
   await settled()
   assert.equal(publicReads, 3)
-  signals[2]!.resolve({ value: 53, unit: '%' })
+  signals[2]!.resolve(strength(53))
   publicIps[2]!.resolve('2606:4700:0020::71')
   localIps[2]!.resolve(localAddress('fd12:3456:789a:1:1234:5678:9abc:def0'))
   await settled()
   const latest = session.details()
 
-  signals[0]!.resolve({ value: 91, unit: '%' })
-  signals[1]!.resolve({ value: 21, unit: '%' })
+  signals[0]!.resolve(strength(91))
+  signals[1]!.resolve(strength(21))
   publicIps[0]!.resolve('192.0.2.24')
   publicIps[1]!.reject(new Error('旧的请求失败'))
   localIps[0]!.resolve(localAddress('192.168.10.2'))
@@ -247,7 +255,7 @@ test('断网立即清空全部旧字段，重连时迟到的类型和地址回�
   let publicReads = 0
   const session = fixture({
     readConnection: () => firstConnection.promise,
-    readSignal: async type => type === '5g' ? { value: -94, unit: 'dBm' } : null,
+    readSignal: async type => type === '5g' ? strength(-94, 'dBm') : noSignal,
   }, () => ({ promise: ++publicReads === 1 ? firstIp.promise : Promise.resolve('2001:db8::48'), abort() {} }))
   session.openDetails()
   await settled()
@@ -412,4 +420,35 @@ test('局域网地址的「设备不支持」与「读取失败」给不同结�
   assert.equal(formatLocalIpField(initialNetworkDetails.localIp), '读取中')
   assert.equal(formatLocalIpField({ status: 'available', value: '192.168.1.4' }), '192.168.1.4')
   assert.equal(loading.details().localIp.status, 'loading')
+})
+
+test('信号读不到时按原因分类给可执行提示，不与「暂不可用」共用一句', async () => {
+  const reasons = ['permission-denied', 'location-off', 'wifi-off', 'incomplete'] as const
+  const conclusions: string[] = []
+  for (const reason of reasons) {
+    const session = fixture({ readSignal: async () => ({ status: 'unavailable', reason }) })
+    session.openDetails()
+    await settled()
+    assert.deepEqual(session.details().summary.signal, { status: 'unavailable' })
+    assert.equal(session.details().summary.signalReason, reason)
+    const text = formatNetworkSummary(session.details().summary).signal
+    assert.notEqual(text, '暂不可用', `${reason} 不能塌成笼统结论`)
+    assert.ok(formatSignalFailureHint(reason), `${reason} 必须给出可执行的下一步`)
+    conclusions.push(text)
+  }
+  assert.equal(new Set(conclusions).size, reasons.length, '四种原因给出四个不同结论')
+
+  // 没有原因分类时仍按原来的「暂不可用」呈现，不编造提示。
+  const unknown = fixture({ readSignal: async () => noSignal })
+  unknown.openDetails()
+  await settled()
+  assert.equal(formatNetworkSummary(unknown.details().summary).signal, '暂不可用')
+  assert.equal(formatSignalFailureHint(undefined), undefined)
+
+  // 读到值时不带原因，避免旧原因挂在新读数上。
+  const available = fixture({ readSignal: async () => strength(82) })
+  available.openDetails()
+  await settled()
+  assert.equal(formatNetworkSummary(available.details().summary).signal, '82%')
+  assert.equal(available.details().summary.signalReason, undefined)
 })

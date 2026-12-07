@@ -8,7 +8,8 @@
 | `ip-address.ts`                          | 局域网地址形态校验（占位值、非法 IPv4/IPv6 一律判未读到）                                                       |
 | `public-ip.ts`                           | 公网出口回执的地址提取                                                                                          |
 | `platform/wechat/network.ts`             | 宿主回执包装：`getNetworkType`、`startWifi`、`getConnectedWifi`、`getLocalIPAddress`、`setClipboardData` → 四态 |
-| `platform/wechat/network-diagnostics.ts` | 回执失败的诊断输出，构建期开关控制                                                                              |
+| `platform/wechat/wifi-permission.ts`     | 读 Wi-Fi 前的位置权限确认（`getSetting` / `authorize`），不降级成门禁                                           |
+| `platform/wechat/network-diagnostics.ts` | 回执失败的诊断输出，开发构建默认开、正式构建默认关                                                              |
 
 ## 字段状态
 
@@ -26,10 +27,15 @@
 而地址形态不合格与宿主没给值都需要用户再看一次。宿主原始 `errMsg` 不进页面文案，
 只进诊断输出。
 
+信号强度同理：`SignalReading` 带 `reason`（`permission-denied` / `location-off` / `wifi-off` / `incomplete`），
+页面按分类显示「未授权」「定位未开」「Wi-Fi 未开」「读取失败」。原因由宿主 `errCode` 映射
+（12005 → `wifi-off`，12006 → `location-off`，12010 → `incomplete`）；没有可执行下一步的码（如 12000）
+不给分类，避免编造一条做不到的建议。
+
 ## 局域网 IP 读不到怎么定位
 
-1. 构建环境里置 `VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS=1`（本机可写进 `.env.local`），
-   重新 `pnpm dev:open` 并打开「当前网络信息」页。
+1. 开发构建（`pnpm dev` / `pnpm dev:open`）已经默认输出，不需要设置任何开关。
+   体验版是正式构建，需要 `VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS=1` 重新构建后再上传。
 2. 真机调试或 vConsole 里读 `[network] getLocalIPAddress ...` 输出，按状态分流：
 
    | 输出                              | 结论                        | 下一步                                                                                                                       |
@@ -41,10 +47,27 @@
 
 3. 读不到时同一接口最多重试一次（偶发 `fail` 与空串都按偶发处理）。重试成功不会有诊断输出；
    两次都失败才记录，因此「有一次输出」等于「重试也没能拿到地址」。
-4. 关掉开关重新构建后产物里不含这些输出：诊断判断是 `import.meta.env.X === '1'` 的静态比较，
-   构建工具能整体摇掉。
+4. 正式构建产物里不含这些输出：两个分支在正式构建里都算成字面 `false`，构建工具会整段摇掉。
+   不要在开关条件里单独加 `typeof import.meta.env !== 'undefined' &&`：那会把整句变成运行时判断，
+   `[network]` 就会留在正式包里（已实测）。
+
+## Wi-Fi 读取的权限前置
+
+`ensureWifiLocationPermission()` 在 `startWifi` 之前确认 `scope.userLocation`：
+
+| 结论      | 触发                                         | 后续                                   |
+| --------- | -------------------------------------------- | -------------------------------------- |
+| `granted` | `getSetting` 已授权，或 `authorize` 成功     | 继续读取                               |
+| `denied`  | `getSetting` 已明确拒绝，或 `authorize` 失败 | 不发起读取，直接给 `permission-denied` |
+| `unknown` | 宿主没有这些接口，或调用失败                 | **照常读取**：查不出权限不等于没有权限 |
+
+`authorize` 需要 `app.json` 里声明 `permission['scope.userLocation']`（见 `src/app.vue` 的
+`defineAppJson`），否则调用会被直接拒绝且不弹窗。系统定位开关（12006）不在小程序可改范围内，
+只能靠页面提示用户去系统设置打开。
 
 ## 验证入口
 
 - 宿主回执四态：`node --test tests/network-info/wechat-network.test.ts`
 - 字段状态与文案：`node --test tests/network-info/network-information.test.ts`
+- 权限确认与错误码映射：`node --test tests/network-info/wifi-permission.test.ts`
+- 诊断默认值与静态移除：`node --test tests/network-info/network-diagnostics.test.ts`

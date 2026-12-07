@@ -127,6 +127,7 @@ function reportRig(kind: 'guest' | 'member' = 'member') {
         deployment: DEPLOYMENT,
         now,
         readAuthorization: () => auth,
+        lastReportingFailure: () => undefined,
         createSecureUuidV4: () => ROUND_ID,
         readSaveRegistration: (_, nodeId, methodId) => nodeId === NODE_ID && methodId === METHOD_ID ? REPORTING_READING_LIMITS : undefined,
         resolveApprovedMethod(scopeValue, fact) {

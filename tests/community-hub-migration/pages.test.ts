@@ -221,7 +221,7 @@ test('公开读取把 Hub 话题投影成页面字段，缺字段降级空集合
   const fake = fakeRequest()
   const built = assembly(fake)
   const sources = sourcesFor(built)
-  assert.equal(built.session.confirmGuest(built.session.community!.current()), true)
+  assert.equal(built.session.confirmGuest().ok, true)
   const pending = sources.reads.list({ limit: 20 })
   await settle()
   const base = { postId: 'p1', category: 'networkExperience', title: '题', excerpt: '摘要', nickname: '合成甲', publishedAtMs: 1, replyCount: 0 }
@@ -290,7 +290,7 @@ test('B6 出口只开放 R7 的 12 个标准路径，富内容与会话外部路
   const built = assembly(fake)
   const community = built.session.community
   assert.ok(community)
-  assert.equal(built.session.confirmGuest(community.current()), true)
+  assert.equal(built.session.confirmGuest().ok, true)
   const guest = community.current()
   const request = (path: string, method: 'GET' | 'POST' | 'DELETE' = 'GET') => ({
     url: `${ROOT}${path}`,
@@ -343,7 +343,7 @@ test('同一公开读在闭锁来源下失败、Hub 装配后通过', async () =
   await assert.rejects(closed.reads.list(), /UNAVAILABLE/)
 
   const hub = sourcesFor(built)
-  assert.equal(built.session.confirmGuest(built.session.community!.current()), true)
+  assert.equal(built.session.confirmGuest().ok, true)
   const pending = hub.reads.list({ limit: 20 })
   await settle()
   fake.calls.at(-1)!.reply(200, { items: [], nextCursor: null, asOfMs: 1 })

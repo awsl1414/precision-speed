@@ -9,6 +9,7 @@ import type { HubHistoryResultsBinding } from '../../features/history/hub-result
 import type { BoardRequest, BoardResponse, PublicBoardTransport } from '../../features/ranking/anonymous-board.ts'
 import type { ComparisonRequest, ComparisonTransport, ReadComparisonEvidence } from '../../features/ranking/anonymous-comparison.ts'
 import type { HubCommunityBinding, HubCommunityPort, HubSessionSnapshot } from '../hub/community-port.ts'
+import type { GuestConfirmation } from '../hub/index.ts'
 import type { HubResultsPort, HubResultsRequest, HubScopedResultsBinding } from '../hub/results-port.ts'
 import type { HubHttpRequest, HubHttpResponse, HubSessionHost, HubTask } from '../hub/transport.ts'
 import type { PublicEgressResponse, TrustedPublicEgressPort } from '../speed-test/public-egress.ts'
@@ -79,8 +80,8 @@ export interface HubCommunityAssembly {
   /**
    * 社区公开读的游客提升入口：只在打开社区页时调用，表示组合方在这一页给出
    * 「按无会话游客读取」的独立本地决定。与成绩上报的 `guest.confirmGuestRound`
-   * 语义平行但用途不同，不共用同一条路径；内核自己拒绝登录待确认、有在途任务和
-   * 非 `unavailable` 快照，因此这里不是无条件降级。
+   * 语义平行但用途不同，不共用同一条路径。内核只拒绝功能不可用（社区出口未装配、
+   * 请求出口不可用）与已是目标状态；时序状态不构成拒绝理由（见 `confirmGuest` 注释）。
    */
   readonly confirmGuestRead: () => boolean
   /** 社区配图：写图与图票签发共用同一会话内核，字节只认图票。 */
@@ -134,7 +135,7 @@ export interface HubTrustedReportingSources {
    */
   readonly guest?: {
     readonly issue: { readonly requestOnce: (request: HubHttpRequest) => HubTask<HubHttpResponse> }
-    readonly confirmGuestRound?: () => boolean
+    readonly confirmGuestRound?: () => GuestConfirmation
   }
 }
 
@@ -490,9 +491,10 @@ function createCommunityAgent(config: {
     createActionKey: config.createActionKey,
     login: config.client,
     confirmGuestRead() {
-      // 每次现取 `community.current()` 的最新原始快照交给内核：旧快照会被内核的同一性
-      // 与 `unavailable` 校验拒绝。不能放到应用启动，也不能在 401、404 或依赖故障后调用。
-      return port ? config.client.confirmGuest(port.current()) : false
+      // 组合方在打开社区页时给出「本页按无会话游客读」的本地决定，由内核按当前快照执行。
+      // 不能放到应用启动，也不能在 401、404 或依赖故障后调用。
+      // 社区页只需要「这一页能不能按游客读」，原因分类只给成绩上报用。
+      return port ? config.client.confirmGuest().ok : false
     },
     media: port ? createCommunityMedia(port, config) : undefined,
   }
@@ -827,10 +829,10 @@ export function createHubTrustedAssembly(
             // `Authorization: PrecisionGuest`，这里只交出匿名传输与“本轮按游客上报”的决定。
             issue: { requestOnce: input => host.requestOnce(input) },
             confirmGuestRound() {
-              // 组合方在这里给出「本轮没有成员会话」的显式本地决定；内核仍会自己拒绝
-              // 登录待确认、有在途任务或非法快照的请求，因此这里不是无条件降级为游客。
+              // 组合方在这里给出「本轮没有成员会话」的显式本地决定；内核只拒绝功能不可用
+              // （社区出口未装配、请求出口不可用），并把原因交回上报端口，让结果区能说明为什么没上报。
               const community = client.community
-              return community ? client.confirmGuest(community.current()) : false
+              return community ? client.confirmGuest() : { ok: false, reason: 'no-community' }
             },
           },
         }

@@ -1,10 +1,12 @@
-import type { LocalIpReading, SignalStrength } from '../../features/network-info/index.ts'
+import type { LocalIpReading, SignalFailureReason, SignalReading } from '../../features/network-info/index.ts'
 import type { ConnectionType, SpeedTestDependencies } from '../../features/speed-test/index.ts'
 import type { HostFailure } from './host-call.ts'
 import type { HostOperation } from './network-diagnostics.ts'
+import type { WifiLocationPermission } from './wifi-permission.ts'
 import { createNetworkInformation } from '../../features/network-info/index.ts'
 import { callHost, hasNonEmptyString, hasObject } from './host-call.ts'
 import { reportHostFailure } from './network-diagnostics.ts'
+import { ensureWifiLocationPermission } from './wifi-permission.ts'
 
 type NetworkApi
   = | 'getNetworkType'
@@ -15,10 +17,37 @@ type NetworkApi
     | 'getDeviceInfo'
     | 'getLocalIPAddress'
     | 'setClipboardData'
+    | 'getSetting'
+    | 'authorize'
 type NetworkHost = Partial<Pick<WechatMiniprogram.Wx, NetworkApi>>
 type ConnectionListener = Parameters<SpeedTestDependencies['subscribeConnection']>[0]
 type VerifyCellularSignal = (platform: string, value: number) => boolean
 type ReportHostFailure = (operation: HostOperation, failure: HostFailure) => void
+type EnsureWifiPermission = (getHost: () => NetworkHost, reportFailure: ReportHostFailure) => Promise<WifiLocationPermission>
+
+function unavailableSignal(reason?: SignalFailureReason): SignalReading {
+  return reason ? { status: 'unavailable', reason } : { status: 'unavailable' }
+}
+
+/**
+ * Wi-Fi 类接口的错误码 → 可执行的下一步。
+ * 12005（Wi-Fi 未开）、12006（GPS 未开）、12010（取不到完整 WifiInfo）在页面上对应三种不同提示：
+ * 同一句 `getConnectedWifi:fail` 不能把三者都说成「暂不可用」。其它码（12000 未 init 等）
+ * 没有用户可执行的下一步，不给分类，避免编造一条做不到的建议。
+ */
+function wifiFailureReason(failure: HostFailure): SignalFailureReason | undefined {
+  if (failure.status !== 'failed') {
+    return
+  }
+  switch (failure.errCode) {
+    case 12005:
+      return 'wifi-off'
+    case 12006:
+      return 'location-off'
+    case 12010:
+      return 'incomplete'
+  }
+}
 
 function normalizeConnection(type: unknown): ConnectionType {
   switch (type) {
@@ -91,6 +120,7 @@ export function createWechatNetwork(
   getHost: () => NetworkHost,
   verifyCellularSignal: VerifyCellularSignal = plausibleCellularSignal,
   reportFailure: ReportHostFailure = () => {},
+  ensureWifiPermission: EnsureWifiPermission = (host, report) => ensureWifiLocationPermission(host, report),
 ) {
   const listeners = new Set<ConnectionListener>()
   let stopObserving: (() => void) | undefined
@@ -166,17 +196,24 @@ export function createWechatNetwork(
     }
   }
 
-  async function readWifiSignal(): Promise<SignalStrength | null> {
+  async function readWifiSignal(): Promise<SignalReading> {
     const host = getHost()
     // 两个能力必须同时存在才能完成一次 Wi-Fi 读取：分开上报，避免把「没有 startWifi」
     // 说成「没有 getConnectedWifi」。
     if (!host.startWifi) {
       reportFailure('startWifi', { status: 'unsupported' })
-      return null
+      return unavailableSignal()
     }
     if (!host.getConnectedWifi) {
       reportFailure('getConnectedWifi', { status: 'unsupported' })
-      return null
+      return unavailableSignal()
+    }
+    // 位置权限先于 `startWifi`：Android 与 iOS 都把 Wi-Fi 详情归在位置权限之下，
+    // 没授权时 `getConnectedWifi` 只回一句 `getConnectedWifi:fail`，看不出是权限问题。
+    // 已明确拒绝时不发起读取，直接给出可执行的结论；查不出权限时照常读取（见 wifi-permission）。
+    const permission = await ensureWifiPermission(() => getHost(), reportFailure)
+    if (permission === 'denied') {
+      return unavailableSignal('permission-denied')
     }
     const observedRevision = connectionRevision
     const latestRead = ++wifiRead
@@ -191,10 +228,10 @@ export function createWechatNetwork(
     )
     if (started.status !== 'ok') {
       reportFailure('startWifi', started)
-      return null
+      return unavailableSignal(wifiFailureReason(started))
     }
     if (observedRevision !== connectionRevision || latestRead !== wifiRead) {
-      return null
+      return unavailableSignal()
     }
     const reply = await callHost<WechatMiniprogram.GetConnectedWifiSuccessCallbackResult>(
       host.getConnectedWifi,
@@ -203,10 +240,10 @@ export function createWechatNetwork(
     )
     if (reply.status !== 'ok') {
       reportFailure('getConnectedWifi', reply)
-      return null
+      return unavailableSignal(wifiFailureReason(reply))
     }
     if (observedRevision !== connectionRevision || latestRead !== wifiRead) {
-      return null
+      return unavailableSignal()
     }
     const wifi = reply.value.wifi
     const identity = wifiIdentity(wifi?.BSSID)
@@ -215,39 +252,45 @@ export function createWechatNetwork(
       lastWifiIdentity = identity
       if (changed) {
         publishChange('wifi')
-        return null
+        return unavailableSignal()
       }
     }
     const platform = host.getDeviceInfo?.().platform
     const strength = wifi?.signalStrength
     if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0) {
-      return null
+      return unavailableSignal()
     }
     if (platform === 'ios') {
-      return strength > 0 && strength <= 1 ? { value: strength * 100, unit: '%' } : null
+      return strength > 0 && strength <= 1
+        ? { status: 'available', strength: { value: strength * 100, unit: '%' } }
+        : unavailableSignal()
     }
-    return platform === 'android' && strength <= 100 ? { value: strength, unit: '%' } : null
+    return platform === 'android' && strength <= 100
+      ? { status: 'available', strength: { value: strength, unit: '%' } }
+      : unavailableSignal()
   }
 
-  async function readSignal(type: ConnectionType): Promise<SignalStrength | null> {
+  async function readSignal(type: ConnectionType): Promise<SignalReading> {
     if (type === 'wifi') {
       return readWifiSignal()
     }
     if (type === 'unknown' || type === 'offline') {
-      return null
+      return unavailableSignal()
     }
     const host = getHost()
     const reply = await readNetworkSample(host)
     if (reply.status !== 'ok') {
       reportFailure('getNetworkType', reply)
-      return null
+      return unavailableSignal()
     }
     const platform = host.getDeviceInfo?.().platform
     const strength = reply.value.signalStrength
     if (reply.value.networkType !== type || !platform || typeof strength !== 'number' || !Number.isFinite(strength) || strength >= 0) {
-      return null
+      return unavailableSignal()
     }
-    return verifyCellularSignal(platform, strength) ? { value: strength, unit: 'dBm' } : null
+    return verifyCellularSignal(platform, strength)
+      ? { status: 'available', strength: { value: strength, unit: 'dBm' } }
+      : unavailableSignal()
   }
 
   async function readLocalIpSample(): Promise<LocalIpSample> {
