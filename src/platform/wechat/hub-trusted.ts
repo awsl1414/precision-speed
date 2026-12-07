@@ -94,6 +94,11 @@ export interface HubCommunityMedia {
   readonly target: HubMediaTarget
   /** 已带唯一 Bearer 的配图请求出口；无会话出口时为 undefined。 */
   readonly send: ReturnType<typeof createHubMediaSend>
+  /**
+   * 字节上传用的授权头。`wx.uploadFile` 由宿主直接发请求、不走 `send`，
+   * 否则 Hub 的私有上传入口（`security: sessionBearer`）只会回 401。
+   */
+  readonly authorization: () => Readonly<Record<string, string>> | undefined
   readonly createActionKey: () => string | undefined
   readonly now: () => number
 }
@@ -489,6 +494,7 @@ function createCommunityMedia(
   return {
     target: Object.freeze({ origin: config.origin, appPath }),
     send: createHubMediaSend({ base: config.base, port }),
+    authorization: () => port.authorizationHeaders?.(),
     createActionKey: config.createActionKey,
     now: Date.now,
   }

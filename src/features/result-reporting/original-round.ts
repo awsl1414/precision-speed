@@ -1,4 +1,4 @@
-import type { MeasurementGeneration, MeasurementRun, QualifiedCompletion, ReportingBinding, ReportingCredential, ReportingPorts, ReportingRound, ReportingScope, ReportingStatus, SaveBody, SaveOperation, SaveReceipt, ScopedResponse, Summary } from './contracts.ts'
+import type { MeasurementGeneration, MeasurementRun, QualifiedCompletion, ReportingBinding, ReportingCredential, ReportingFailureKind, ReportingPorts, ReportingRound, ReportingScope, ReportingStatus, SaveBody, SaveOperation, SaveReceipt, ScopedResponse, Summary } from './contracts.ts'
 import { isSaveBody } from './contracts.ts'
 
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -141,7 +141,19 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
     let sendEnd = 0
     let state: ReportingStatus = { kind: 'local-only' }
 
-    function abandonReporting() {
+    /**
+     * 放弃本轮上报。
+     *
+     * 带 `reason` 的调用点必须真的「无法上报」，因为分类会直接变成结果区的用户文案；
+     * 用户主动取消（`cancel`）与测量本身不合格不传原因，那两种情况没有可执行的下一步。
+     * 先记原因再清状态：`state` 回到 `local-only` 之后调用方就读不到本轮上下文了。
+     */
+    function abandonReporting(reason?: { readonly kind: ReportingFailureKind, readonly stage: 'authorization' | 'outbound' }) {
+      if (reason) {
+        // 直接交给端口，不用 `tryRead` 包住：`recordFailure` 是端口契约的必需方法，
+        // 吞掉异常会把装配漏接掩盖成「没有原因」，正是这次要消除的现象。
+        ports.recordFailure(reason.kind, reason.stage)
+      }
       binding = undefined
       body = undefined
       state = { kind: 'local-only' }
@@ -163,8 +175,21 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
       }
       const at = now()
       const current = at === undefined ? undefined : tryRead(() => captureBinding(ports))
-      if (!binding || capturedEpoch !== authorizationEpoch || !current || !sameBinding(original, current)) {
-        abandonReporting()
+      // 「身份不再匹配」要按用户能执行的下一步分开说，否则会被告知一件没发生的事：
+      // - 同一个成员身份被换成另一个成员（真换号）→ `scope-mismatch`，下一步是切回原账号；
+      // - 登录状态本身变了（游客→成员、成员→游客，或重新登录）→ `session-renewed`，下一步是重新测速。
+      // 实测过的误判：本轮以游客起测、用户测完才登录，`subjectKind` 从 guest 变成 member，
+      // 旧代码把它记成「测速过程中切换了账号」——他没有换号，只是刚登录。
+      if (current !== undefined && !sameBinding(original, current)) {
+        abandonReporting(original.subjectKind === current.subjectKind
+          ? { kind: 'scope-mismatch', stage: 'authorization' }
+          : { kind: 'session-renewed', stage: 'authorization' })
+        return
+      }
+      if (!binding || !current || capturedEpoch !== authorizationEpoch) {
+        // `current` 缺失时端口已在 `readBinding` 里记过更具体的原因（未登录、无出口等），
+        // 这里不覆盖它，只补「同一主体但代次变了」这一类。
+        abandonReporting(current === undefined ? undefined : { kind: 'session-renewed', stage: 'authorization' })
         return
       }
       return at
@@ -182,7 +207,7 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
     function stillInWindow(kind: 'save' | 'receipt'): number | undefined {
       const at = recheck()
       if (at === undefined || at >= (kind === 'save' ? submitEnd : receiptEnd)) {
-        abandonReporting()
+        abandonReporting({ kind: 'out-of-window', stage: 'outbound' })
         return
       }
       return at
@@ -195,8 +220,11 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
       }
       const saveBody = body
       // 发送前再核一次正文形状：旧版带 consentRevision 的正文在这里被挡下，绝不出站。
-      if ((kind === 'save' && (!isSaveBody(saveBody) || !registered(original, saveBody.summary))) || stillInWindow(kind) === undefined) {
-        abandonReporting()
+      if (kind === 'save' && (!isSaveBody(saveBody) || !registered(original, saveBody.summary))) {
+        abandonReporting({ kind: 'not-registered', stage: 'outbound' })
+        return
+      }
+      if (stillInWindow(kind) === undefined) {
         return
       }
       state = { kind: kind === 'save' ? 'sending' : 'checking' }
@@ -210,9 +238,12 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
           if (sent || state.kind !== (kind === 'save' ? 'sending' : 'checking')) {
             return false
           }
-          if (!sameBindingScope(original, credential.scope)
-            || (kind === 'save' && !registered(original, saveBody.summary))) {
-            abandonReporting()
+          if (!sameBindingScope(original, credential.scope)) {
+            abandonReporting({ kind: 'scope-mismatch', stage: 'authorization' })
+            return false
+          }
+          if (kind === 'save' && !registered(original, saveBody.summary)) {
+            abandonReporting({ kind: 'not-registered', stage: 'outbound' })
             return false
           }
           const sentAt = stillInWindow(kind)
@@ -221,7 +252,7 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
           }
           // 凭证必须在本轮窗口内有效：过期凭证出站只会被 Hub 401 掉。
           if (sentAt >= credential.credentialExpiresAtMs) {
-            abandonReporting()
+            abandonReporting({ kind: 'credential-expired', stage: 'authorization' })
             return false
           }
           if (kind === 'save') {
@@ -240,7 +271,12 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
         response = undefined
       }
       if (!sent) {
-        abandonReporting()
+        // 请求没被端口放行发出。`authorizeSend` 里能分类的情形（作用域不符、未登记、超窗、
+        // 凭证过期）已经记过原因；只有端口在授权回调之外拒绝（出口缺失、内核关停）时
+        // 才什么都没记，这里补一个出站兜底，避免又一次「没有回执也没有原因」。
+        abandonReporting(ports.readFailure() === undefined
+          ? { kind: 'unavailable', stage: 'outbound' }
+          : undefined)
         return
       }
       const receivedAt = stillInWindow('receipt')
@@ -249,7 +285,10 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
       }
       const status = tryRead(() => response && sameBindingScope(original, response.scope) ? response.status : undefined)
       if (status === 401 || status === 403) {
-        abandonReporting()
+        // 401 是凭证被宿主拒绝；403 是同一凭证下的主体与目标不符。两者给用户的下一步不同。
+        abandonReporting(status === 401
+          ? { kind: 'credential-expired', stage: 'authorization' }
+          : { kind: 'scope-mismatch', stage: 'authorization' })
         return
       }
       // 远端未开启成绩保存时 Hub 以 200 返回 disabled，并且本轮没有写入；这不是已保存回执，也不进入待核。
@@ -268,10 +307,20 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
       const original = binding
       if (!original || at === undefined || startedAtMs === undefined || summary.completedAtMs < startedAtMs
         || summary.completedAtMs > at) {
+        // `!original` 与 `at === undefined` 的原因已由 `recheck()` 写过，这里不重复改写刚发生的结论。
+        if (!original || at === undefined) {
+          return
+        }
+        abandonReporting({ kind: 'out-of-window', stage: 'outbound' })
         return
       }
       submitEnd = summary.completedAtMs + original.policy.maxSubmitAgeMs
-      if (at >= submitEnd || !registered(original, summary)) {
+      if (at >= submitEnd) {
+        abandonReporting({ kind: 'out-of-window', stage: 'outbound' })
+        return
+      }
+      if (!registered(original, summary)) {
+        abandonReporting({ kind: 'not-registered', stage: 'outbound' })
         return
       }
       // Hub 合同接受 `{ summary, intent }`；测速结束的自动上报固定用 `auto`，
@@ -280,14 +329,23 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
       state = { kind: 'ready' }
     }
 
-    if (!isUuidV4(roundId) || capturedEpoch !== authorizationEpoch) {
-      abandonReporting()
+    if (!isUuidV4(roundId)) {
+      // 没有可用轮次 id：要么起测时连身份都没读到（时钟不可用），要么随机池当时为空。
+      // 没登录那种情况由 `readBinding` 给出更具体的分类，不归到这里。
+      abandonReporting({ kind: 'uuid-unavailable', stage: 'authorization' })
+    }
+    else if (capturedEpoch !== authorizationEpoch) {
+      // 起测到判定之间身份被作废（重新登录、401 刷新）：主体未必变了，不能记成换号。
+      abandonReporting({ kind: 'session-renewed', stage: 'authorization' })
     }
     else {
       recheck()
     }
     stopPrevious = cancel
-    invalidateActive = abandonReporting
+    // 会话作废（退出、换号、401、凭证刷新）必须留下分类：这里原先直接 `abandonReporting()`
+    // 不带原因，于是丢掉了唯一能告诉用户「为什么这轮没保存」的信息。
+    // 记 `session-renewed` 而不是 `scope-mismatch`：作废不等于换了主体。
+    invalidateActive = () => abandonReporting({ kind: 'session-renewed', stage: 'authorization' })
     run = tryRead(() => ports.startMeasurement(generation, () => recheck() === undefined ? undefined : binding))
     const localResult = (async () => {
       try {
@@ -323,7 +381,13 @@ export function createOriginalRoundReporting(ports: ReportingPorts) {
       else if (state.kind === 'sending') {
         const at = recheck()
         if (at !== undefined && at >= sendEnd) {
-          abandonReporting()
+          // `sendEnd` 取凭证到期与提交窗的较早值，所以超窗原因要看它落在哪一边：
+          // 凭证先到期是「凭证过期」，提交窗先到期是「已过提交窗」。混成一句会让用户
+          // 在只是测晚了的情况下去重新登录。
+          abandonReporting({
+            kind: sendEnd === submitEnd ? 'out-of-window' : 'credential-expired',
+            stage: 'outbound',
+          })
         }
       }
       else if (state.kind === 'disabled') {

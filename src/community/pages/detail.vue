@@ -534,8 +534,11 @@ async function deleteContent() {
     closeDelete()
     wx.showToast({ title: target.kind === 'post' ? '帖子已删除' : '回复已删除', icon: 'none' })
     if (target.kind === 'post') {
+      // 帖子删掉之后这一页已经没有主体：继续停在详情只会显示「内容已不可用」，
+      // 看起来像操作失败。删成功就应该回到社区列表（有栈则返回，无栈切社区 tab），
+      // 列表那边已由 `removePublicPost` 剔除这条帖子。
       removePublicPost(target.command.input.postId)
-      markMissing()
+      void goBack('community')
     }
     else {
       const { replyId } = target.command.input

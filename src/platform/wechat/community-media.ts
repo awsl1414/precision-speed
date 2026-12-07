@@ -6,8 +6,10 @@ import type {
   CommunityMediaStorage,
 } from '../../features/community-media/contracts.ts'
 import type { CommunityImageCompletion, CommunityImageSlot, HubMediaTarget } from '../../features/community-media/hub-media-contract.ts'
+import type { MediaFailureEvent } from '../../features/community-media/media-diagnostics.ts'
 import type { CommunityMediaUploadProgress, HubMediaSend } from '../../features/community-media/platform.ts'
-import { communityMediaPath, communityMediaRoutes, privateUploadsPrefix, readCancelledImages, readImageCompletion, readImageSlots } from '../../features/community-media/hub-media-contract.ts'
+import { communityMediaPath, communityMediaRoutes, readCancelledImages, readImageCompletion, readImageSlots } from '../../features/community-media/hub-media-contract.ts'
+import { readErrorDetails, reportMediaFailure, reportResponseShape } from '../../features/community-media/media-diagnostics.ts'
 import { COMMUNITY_MAX_IMAGE_BYTES, COMMUNITY_MAX_IMAGES } from '../../features/community-media/selection.ts'
 import { readHttpsOrigin } from '../hub/origin.ts'
 import { isWechatLocalMediaPath } from './community-media-source.ts'
@@ -16,11 +18,12 @@ import { HUB_UPLOAD_TIMEOUT_MS } from './hub-timeout.ts'
 export { createWechatCommunityMediaSource } from './community-media-source.ts'
 export type { WechatCommunityMediaSourceHost } from './community-media-source.ts'
 
+type WriteDiagnostics = Pick<MediaFailureEvent, 'stage' | 'image'>
 type PendingLease = Extract<CommunityImageLease, { uploaded: false }>
 type UploadProgress = WechatMiniprogram.UploadTaskOnProgressUpdateListenerResult
 type ProgressListener = (progress: UploadProgress) => void
 type ErrorReason = 'not-configured' | 'invalid-request' | 'invalid-response'
-  | 'invalid-endpoint' | 'upload-unconfirmed' | 'transport' | 'unexpected-status' | 'aborted'
+  | 'upload-unconfirmed' | 'transport' | 'unexpected-status' | 'aborted'
   | 'conflict' | 'expired' | 'auth-required'
 
 export interface WechatCommunityMediaUploadHost {
@@ -29,6 +32,11 @@ export interface WechatCommunityMediaUploadHost {
     filePath: string
     name: 'file'
     formData: Readonly<Record<string, string>>
+    /**
+     * 出站授权头。宿主上传 API 由小程序直接发请求，不经过会话内核的 `requestOnce`，
+     * 所以 Authorization 必须在这里显式带上；缺它 Hub 的私有上传入口只会回 401。
+     */
+    header: Readonly<Record<string, string>>
     /** 显式上传预算；不传就落到宿主自己的默认值（见 `hub-timeout.ts` 的 `HUB_UPLOAD_TIMEOUT_MS`）。 */
     timeout: number
     success: (result: { statusCode: number }) => void
@@ -44,6 +52,8 @@ export interface WechatCommunityMediaStorageOptions {
   /** 可信 Hub 目标；缺任一项则整体关闭。 */
   readonly target?: HubMediaTarget
   readonly send?: HubMediaSend
+  /** 取当前会话的出站授权头；缺失或没有会话时字节上传按未授权失败，不匿名上传。 */
+  readonly authorization?: () => Readonly<Record<string, string>> | undefined
   readonly createActionKey?: () => string | undefined
   readonly now?: () => number
   readonly onProgress?: (progress: CommunityMediaUploadProgress) => void
@@ -213,18 +223,31 @@ export function createWechatCommunityMediaStorage(
    * 发出一次写入并按合同校验回包。回包缺失、多字段或形状不符都按协议异常处理，
    * 不把「少一张也算成功」的情况当作可交接。
    */
-  function write<T>(pending: PendingRequest<T>, request: Parameters<HubMediaSend>[0], status: number, read: (body: unknown) => T | undefined): HostTask {
+  function write<T>(diagnostics: WriteDiagnostics, pending: PendingRequest<T>, request: Parameters<HubMediaSend>[0], status: number | readonly number[], read: (body: unknown) => T | undefined): HostTask {
+    // 预留按契约有 200 与 201 两个成功码（首签 201、同键重放 200），只认一个会把成功当失败：
+    // 服务端已落库并签发槽位，页面却显示「上传失败」，而且这条分支以前连日志都不留。
+    const accepted = typeof status === 'number' ? [status] : status
     const task = send!(request)
     void task.promise.then((response) => {
       if (!pending.active()) {
         return
       }
-      if (response.status !== status) {
+      if (!accepted.includes(response.status)) {
+        // 诊断只在开启时输出，且只带响应侧事实：Hub 的 `details.issues` 是字段级拒绝唯一的线索。
+        reportMediaFailure({
+          ...diagnostics,
+          status: response.status,
+          // 期望码与实际码一并留下：状态码不对是最常见的「看着像失败其实成功」来源。
+          expected: accepted,
+          ...readErrorDetails(response.body),
+        })
         pending.reject(rejectStatus(response))
         return
       }
       const value = read(response.body)
       if (value === undefined) {
+        // 回包形状不符同样吞掉了原因：把状态记下来，才能区分「Hub 改了字段」与「本地解析过严」。
+        reportMediaFailure({ stage: 'response', ...(diagnostics.image && { image: diagnostics.image }), status: response.status, ...readErrorDetails(response.body) })
         pending.reject('invalid-response')
         return
       }
@@ -253,15 +276,17 @@ export function createWechatCommunityMediaStorage(
           images: [{ localImageId, sizeBytes, mime, ...(replacesImageId === undefined ? {} : { replacesImageId }) }],
           ...extra,
         }
-        return write(pending, {
+        return write({ stage: 'reserve', image: { localImageId } }, pending, {
           path: communityMediaPath(communityMediaRoutes.imageReserve(draftId)),
           method: 'POST',
           headers: postHeaders(),
           body: input,
-        }, 200, (body) => {
-          const slots = readImageSlots(body, [image], now())
+        }, [200, 201], (body) => {
+          const slots = readImageSlots(body, [image], now(), appPath ?? '')
           const slot = slots[0]
           if (!slot) {
+            // 状态码对但解析不认：把回包的字段结构打出来（只记键名，值里有 uploadGrant）。
+            reportResponseShape('reserve', body)
             return
           }
           const lease: CommunityImageLease = slot.uploaded
@@ -290,15 +315,16 @@ export function createWechatCommunityMediaStorage(
         if (!authorization || authorization.transferring || lease.expiresAtMs <= now() || !isWechatLocalMediaPath(path)) {
           throw new WechatCommunityMediaError('invalid-request')
         }
-        // 上传地址由 Hub 签发且只含应用根相对的私有入口；客户端只拼可信 origin，不改写路径。
-        if (!lease.uploadUrl.startsWith(privateUploadsPrefix)
-          || lease.uploadUrl.includes('?') || lease.uploadUrl.includes('#') || lease.uploadUrl.includes('//')) {
-          throw new WechatCommunityMediaError('invalid-endpoint')
-        }
         authorization.transferring = true
         const { localImageId, imageId, formFields } = lease
         if (!origin || !uploadFile) {
           throw new WechatCommunityMediaError('not-configured')
+        }
+        // 字节出口由宿主直接发请求，不经过会话内核，所以授权头必须自己带上；
+        // 没有会话时不匿名上传（Hub 一定回 401），按未授权失败交回页面。
+        const egressHeaders = options.authorization?.()
+        if (!egressHeaders) {
+          throw new WechatCommunityMediaError('auth-required')
         }
         let percent = -1
         let bytesSent = -1
@@ -317,6 +343,7 @@ export function createWechatCommunityMediaStorage(
             filePath: path,
             name: 'file',
             formData: { ...formFields },
+            header: { ...egressHeaders },
             // 传图是唯一按调用类型覆盖默认超时的路径，取法与理由见 `HUB_UPLOAD_TIMEOUT_MS`。
             timeout: HUB_UPLOAD_TIMEOUT_MS,
             success(result) {
@@ -329,6 +356,8 @@ export function createWechatCommunityMediaStorage(
                 pending.resolve()
               }
               else {
+                // 字节出口走 `wx.uploadFile`，回执只有状态码，没有正文可解析。
+                reportMediaFailure({ stage: 'upload', status: result?.statusCode ?? 0, image: { localImageId, imageId } })
                 pending.reject('unexpected-status')
               }
             },
@@ -377,7 +406,7 @@ export function createWechatCommunityMediaStorage(
         if (!receipt || receipt.context.draftId !== context.draftId || receipt.context.sessionToken !== context.sessionToken) {
           throw new WechatCommunityMediaError('upload-unconfirmed')
         }
-        return write(pending, {
+        return write({ stage: 'complete', image: { localImageId: receipt.lease.localImageId, imageId } }, pending, {
           path: communityMediaPath(communityMediaRoutes.imageComplete(context.draftId, imageId)),
           method: 'PUT',
           headers: jsonHeaders(),
@@ -425,10 +454,12 @@ export function createWechatCommunityMediaStorage(
             throw new WechatCommunityMediaError('aborted')
           }
           if (response.status !== 200) {
+            reportMediaFailure({ stage: 'cancel', status: response.status, image: { imageId: id }, ...readErrorDetails(response.body) })
             throw new WechatCommunityMediaError(rejectStatus(response))
           }
           const closed = readCancelledImages(response.body, [id])
           if (!closed) {
+            reportMediaFailure({ stage: 'cancel', status: response.status, image: { imageId: id }, ...readErrorDetails(response.body) })
             throw new WechatCommunityMediaError('invalid-response')
           }
           for (const closedId of closed) {

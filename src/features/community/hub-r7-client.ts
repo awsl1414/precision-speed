@@ -94,10 +94,10 @@ export function createHubR7Community(options: CommunityOptions) {
     const body = write?.body
     if (write) {
       // 契约已删除客户端动作时间头；动作窗口由服务端时钟与 `receipt_ttl_ms` 决定。
-      // POST 必须带动作键；无正文 DELETE 的前置条件走 `X-Expected-Revision`。
-      if (method !== 'DELETE') {
-        headers['Idempotency-Key'] = write.action.key
-      }
+      // 所有写方法都必须带动作键，包括无正文的 DELETE：Hub 的 `remove_post` / `remove_reply`
+      // 都先用 `action(&headers)` 取 `Idempotency-Key`，缺它直接 422 invalid_input。
+      // 删除另需 `X-Expected-Revision`，但那是额外前置条件，不能代替动作键。
+      headers['Idempotency-Key'] = write.action.key
       if (write.headers) {
         Object.assign(headers, write.headers)
       }

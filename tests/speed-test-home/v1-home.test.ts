@@ -611,6 +611,7 @@ function reportRig() {
           reads.push(operation.roundId)
           return { scope: currentCredential.scope, status: 200, body: appliedReceipt() }
         },
+        recordFailure() {},
       }
     },
   }

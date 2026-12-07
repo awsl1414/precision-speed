@@ -180,6 +180,7 @@ function reportRig(kind: 'guest' | 'member' = 'member') {
           reads.push(operation.roundId)
           return { scope: currentCredential.scope, status: 200, body: appliedReceipt }
         },
+        recordFailure() {},
       }
     },
   }

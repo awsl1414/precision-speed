@@ -11,6 +11,8 @@ import { createCommunityMediaDraft } from './index.ts'
 export interface ComposeImageOptions {
   readonly target?: HubMediaTarget
   readonly send?: HubMediaSend
+  /** 取当前会话的出站授权头；字节上传不走会话内核，必须显式交给宿主上传 API。 */
+  readonly authorization?: () => Readonly<Record<string, string>> | undefined
   readonly createActionKey?: () => string | undefined
   readonly currentCredential?: () => import('../identity/contracts.ts').IdentityCredential | null
   readonly source?: CommunityMediaSource
@@ -23,12 +25,12 @@ export interface ComposeImageOptions {
  * 缺少可信目标或会话出口时返回 undefined，页面据此关闭配图，不回落到旧云或 COS 直传。
  */
 export function createComposeImageFactory(options: ComposeImageOptions = {}) {
-  const { target, send, createActionKey, currentCredential = () => null, now = Date.now } = options
+  const { target, send, authorization, createActionKey, currentCredential = () => null, now = Date.now } = options
   if (!isHubMediaTarget(target) || !send || !createActionKey) {
     return
   }
   const source = options.source ?? createWechatCommunityMediaSource()
-  const storage = createWechatCommunityMediaStorage({ target, send, createActionKey, now }, options.uploadHost)
+  const storage = createWechatCommunityMediaStorage({ target, send, ...(authorization && { authorization }), createActionKey, now }, options.uploadHost)
   return (draftId: string, boundImages?: readonly CommunityBoundDraftImage[], expectedRevision?: number) =>
     createCommunityMediaDraft({
       draftId,
@@ -49,6 +51,7 @@ export const createComposeImages = import.meta.env?.PLATFORM === 'weapp' && medi
   ? createComposeImageFactory({
       target: media.target,
       send: media.send,
+      authorization: media.authorization,
       createActionKey: media.createActionKey,
       currentCredential: identity.currentCredential,
     })
