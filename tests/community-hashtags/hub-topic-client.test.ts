@@ -228,14 +228,25 @@ test('先验 B2 投影再把仅去除两字段的核心交给注入的 R7 guard'
   f.posts[0].reply(page([memberPost, second]))
   assert.deepEqual(await first.result, { ok: true, value: page([memberPost, second]) })
   assert.deepEqual(seen, [{ ...core, mine: true }, { ...core, postId: 'post-0', category: 'broadbandPlan' }])
-  const bad = [core, { ...post, topics: [...post.topics, post.topics[0]] }, { ...post, remainingTopicCount: 4 }, { ...post, topics: [], remainingTopicCount: 1 }, { ...post, topics: [post.topics[0], post.topics[0]] }, { ...post, remainingTopicCount: 0.5 }, { ...post, moreTopics: false }, // 有图数却没有首图是配图投影的违约形状。
+  const bad = [core, { ...post, topics: [...post.topics, post.topics[0]] }, { ...post, remainingTopicCount: 4 }, { ...post, topics: [], remainingTopicCount: 1 }, { ...post, topics: [post.topics[0], post.topics[0]] }, { ...post, remainingTopicCount: 0.5 }, // 有图数却没有首图是配图投影的违约形状。
     { ...post, imageCount: 1 }, { ...post, title: '' }]
   for (const [index, item] of bad.entries()) {
     const task = f.client.topicPosts(topic.topicId)
     f.posts[index + 1].reply(page([item]))
     assert.deepEqual(await task.result, failure('PROTOCOL'))
   }
-  assert.equal(seen.length, 5)
+  // Hub 给概要加可选字段属于契约内演进：投影先验放行，页面只读登记字段。
+  const evolving = f.client.topicPosts(topic.topicId)
+  const withNewField = { ...post, attachment: { source: 'userShare', downloadBps: 1, uploadBps: 0, latencyMs: 0 }, pinnedAtMs: 51 }
+  f.posts.at(-1)!.reply(page([withNewField]))
+  assert.deepEqual(await evolving.result, { ok: true, value: page([withNewField]) })
+  // 已登记字段的形状仍然严格：附件少一个键、多一个键都判违约。
+  for (const attachment of [{ source: 'userShare', downloadBps: 1, uploadBps: 0 }, { source: 'userShare', downloadBps: 1, uploadBps: 0, latencyMs: 0, nodeLabel: '合成节点' }]) {
+    const task = f.client.topicPosts(topic.topicId)
+    f.posts.at(-1)!.reply(page([{ ...post, attachment }]))
+    assert.deepEqual(await task.result, failure('PROTOCOL'))
+  }
+  assert.equal(seen.length, 7)
   f.change({ kind: 'guest', generation: 2 })
   const guest = f.client.topicPosts(topic.topicId)
   f.posts.at(-1)!.reply(page([memberPost]))

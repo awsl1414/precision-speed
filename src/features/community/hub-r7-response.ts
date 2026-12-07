@@ -2,7 +2,7 @@ import type { HubCommunityTermination } from '../../platform/hub/community-port.
 import type { HubHttpResponse } from '../../platform/hub/transport.ts'
 import type { Issue } from './hub-r7-contract.ts'
 import { hasJsonResponseMetadata, isUnauthorized, responseHeader } from '../../platform/hub/protocol.ts'
-import { issues, positive, shape, string } from './hub-r7-contract.ts'
+import { issues, positive, responseShape, string } from './hub-r7-contract.ts'
 
 type LocalCode = 'UNAVAILABLE' | 'AUTH_REQUIRED' | 'SESSION_CHANGED' | 'CANCELLED' | 'PROTOCOL' | 'BAD_REQUEST' | 'CURSOR_INVALID' | 'CONFLICT' | 'REQUEST_EXPIRED' | 'NOT_IMPLEMENTED'
 type ServiceCode = LocalCode | 'FORBIDDEN' | 'NOT_FOUND' | 'CONTENT_REJECTED' | 'REVIEW_UNAVAILABLE' | 'RATE_LIMITED'
@@ -28,10 +28,11 @@ export function fail(code: ServiceCode, detail?: Omit<CommunityFailure, 'code' |
 export function sessionTermination(reason: HubCommunityTermination): Failed {
   return reason === 'unauthorized' ? fail('AUTH_REQUIRED', { status: 401 }) : fail('PROTOCOL')
 }
-const errorBody = shape<{ code: string, message: string, details: unknown }>({ code: string, message: string, details: (_): _ is unknown => true })
-const issueDetails = shape({ issues })
-const markedReview = shape<{ kind: 'review_unavailable', issues: readonly Issue[] }>({ kind: (value): value is 'review_unavailable' => value === 'review_unavailable', issues })
-const conflictDetails = shape<{ kind: ReceiptConflict }>({ kind: (value): value is ReceiptConflict => value === 'submission_superseded' || value === 'action_unattributed' })
+// 错误信封同样是服务端响应：Hub 加一个可选诊断字段不该让客户端把真实错误码读成协议异常。
+const errorBody = responseShape<{ code: string, message: string, details: unknown }>({ code: string, message: string, details: (_): _ is unknown => true })
+const issueDetails = responseShape({ issues })
+const markedReview = responseShape<{ kind: 'review_unavailable', issues: readonly Issue[] }>({ kind: (value): value is 'review_unavailable' => value === 'review_unavailable', issues })
+const conflictDetails = responseShape<{ kind: ReceiptConflict }>({ kind: (value): value is ReceiptConflict => value === 'submission_superseded' || value === 'action_unattributed' })
 
 const badInput = ['400/bad_request', '413/payload_too_large', '415/unsupported_media_type', '422/invalid_input']
 const dependencyFailure = ['408/request_timeout', '500/internal_error', '502/bad_gateway', '503/service_unavailable', '504/gateway_timeout']
