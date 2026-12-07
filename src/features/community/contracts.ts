@@ -27,6 +27,8 @@ export interface PostSummary {
   moreTopics: number | false
   imageCount: number
   coverImageId?: string
+  /** 契约第 6 节的附件快照；不含节点、网络制式、`resultId` 或原报告。概要与详情同形，页面只在详情渲染。 */
+  attachment?: ScoreReportAttachment
   mine?: true
 }
 
@@ -34,8 +36,6 @@ export interface PostDetail extends PostSummary {
   body: string
   imageIds: readonly string[]
   revision: number
-  /** 契约第 6 节的附件快照；不含节点、网络制式、`resultId` 或原报告。 */
-  attachment?: ScoreReportAttachment
 }
 
 export interface ReplyItem {

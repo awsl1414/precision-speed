@@ -106,6 +106,16 @@ Wi-Fi 类接口（`startWifi`、`getConnectedWifi`）的 `fail` 参数声明为 
 取消在途任务并清掉待确认的换号会话，用户需要重新发起登录；这是删掉时序门禁后接受的后果。
 因此**不要在 `onChange` / `onTermination` 回调里调 `confirmGuest()`**：转换是同步的，重入会当场改写快照。
 
+## 社区读取
+
+列表页整页显示「暂时无法加载帖子」而接口返回 200 时，先区分「网络/后端」与「契约守卫」：
+
+1. 用同一路径直接取一次响应，确认状态码与条目形状（哪个分类、首条有哪些键）。
+2. 若响应有数据，看 `src/features/community/hub-r7-contract.ts` 是否登记了这些键。未登记字段落在 `shape()` 上会让整条条目判违约，再被 `decode` 映成 `PROTOCOL`，页面只看到「暂时无法加载帖子」。
+3. 服务端响应该用 `responseShape`（只校验登记字段），客户端请求体才用严格 `shape`。新增字段先补类型与可选 guard，再在 `hub-read.ts` 投影。
+
+已知实例：`attachment` 快照未登记导致「全部」与「网络体验」失败而「宽带套餐」正常（该分类条目不带附件）。修复见 [`tolerate-hub-optional-fields`](../../openspec/changes/tolerate-hub-optional-fields/proposal.md)。
+
 ## 验收入口
 
 - `node --test tests/`：全部用例

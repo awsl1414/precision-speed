@@ -8,8 +8,9 @@ import { CommunityReadError } from './index.ts'
 
 /**
  * R7 只交付文字字段，话题由 B2 投影（概要前两项加剩余数、详情全序），图片由 B3 投影
- * （概要 `imageCount`/`coverImageId`、公开详情有序 `imageIds`）。缺字段只是没交付，
- * 不在这里补造：概要用 0 表示无图，详情用空集合。
+ * （概要 `imageCount`/`coverImageId`、公开详情有序 `imageIds`），成绩附件由 B4 投影
+ * （可选 `attachment`，概要与详情同形）。缺字段只是没交付，不在这里补造：概要用 0 表示无图，
+ * 详情用空集合。这里逐字段拷贝，响应里未登记的字段到此为止，不进页面 DTO。
  */
 function toSummary(summary: HubPostSummary): PostSummary {
   return {
@@ -25,6 +26,8 @@ function toSummary(summary: HubPostSummary): PostSummary {
     moreTopics: summary.remainingTopicCount ? summary.remainingTopicCount : false,
     imageCount: summary.imageCount ?? 0,
     ...(summary.coverImageId === undefined ? {} : { coverImageId: summary.coverImageId }),
+    // 附件快照是契约内的可选投影；概要与详情都带，页面只在详情渲染。
+    ...(summary.attachment === undefined ? {} : { attachment: summary.attachment }),
     ...(summary.mine === true ? { mine: true } : {}),
   }
 }

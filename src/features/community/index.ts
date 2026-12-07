@@ -1,6 +1,7 @@
 import type { HubFailureCode } from '../../platform/hub/failure.ts'
 import type { CommunityCategory } from './contracts.ts'
 import type { ScoreReportAttachment } from './score-report.ts'
+import { scoreAttachment } from './hub-r7-contract.ts'
 
 export type { CommunityCategory, CommunityClient, PostDetail, PostSummary, ReplyItem, TopicReference } from './contracts.ts'
 
@@ -38,16 +39,11 @@ export function isTimestamp(value: unknown): value is number {
  * 契约第 6 节的帖子附件快照：只有来源与三项读数。
  *
  * 不含 `resultId`、`roundId`、节点、网络制式、IP 或设备；旧的 `userShared` 与 `nodeLabel`
- * 已作废，出现即视为协议违约，不按「多给了一点」放行。
+ * 已作废，出现即视为协议违约，不按「多给了一点」放行。判据只有一份，在
+ * `hub-r7-contract.ts` 的 `scoreAttachment`（读列表、读详情与作者详情共用）。
  */
 export function isPostScoreAttachment(value: unknown): value is ScoreReportAttachment {
-  if (!hasFields(value, ['source', 'downloadBps', 'uploadBps', 'latencyMs'])) {
-    return false
-  }
-  const { source, downloadBps, uploadBps, latencyMs } = value
-  const positive = (rate: unknown) => typeof rate === 'number' && Number.isFinite(rate) && rate > 0
-  return source === 'userShare' && positive(downloadBps) && positive(uploadBps)
-    && typeof latencyMs === 'number' && latencyMs >= 0 && latencyMs <= 30_000
+  return scoreAttachment(value)
 }
 
 export function isMissingPost(error: unknown): boolean {

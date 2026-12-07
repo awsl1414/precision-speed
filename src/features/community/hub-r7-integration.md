@@ -22,6 +22,17 @@ B6 `createHubSessionClient()` 的 [受限社区出口](../../platform/hub/README
 - B6 负责 401 失效；`onTermination` 是专属原任务的同步收尾机会，发生在旧代封闭后、会话变更广播前。消费者在回调中只结算并移除仍在途的原任务，使用 `sessionTermination(reason)` 映射 `AUTH_REQUIRED` 或 `PROTOCOL`，不要重验当前代、启动新请求或自行清会话。普通回包仍须检查代次；旧代或已取消任务不能收到终止回调。B2 合流时将话题帖的旧 `invalidateUnauthorized` 分支替换为这个收尾接缝，并拒绝话题帖 `result` 上未由 B6 结算的裸 401；匿名搜索端口和解码不变。
 - 不在工厂或登录里自动读取或发送确认动作。会话通知到来时组合层清空旧视图、作者快照、游标及其它受保护缓存并取消未完任务；使用 `current()/isCurrent()` 守护调用方异步回填。失去处置权即禁用相应按钮。若环境配置被撤回，停用或销毁原实例，不将其原动作转发到另一个实例。临时停写且授权读仍开放时保留原实例。
 
+## 响应字段策略
+
+两套守卫分工，不要混用：
+
+- `shape()`（`hub-r7-contract.ts`）是严格白名单，只守**客户端提交的请求体**。多一个键说明调用方与契约脱节，必须在发出前拒绝。
+- `responseShape()` 守**服务端响应**：只校验登记过的字段，Hub 新增可选字段不参与判定，也不再让整页读取失败。未登记字段由 `hub-read.ts` 的 `toSummary`/`toDetail`/`toReply` 逐字段拷贝时丢弃，页面 DTO 只带登记字段。
+
+仍保留严格白名单的响应字段只有两处：帖子附件快照 `scoreAttachment`（多一个键就是隐私泄露，见 `score-contract` 的第 6 节裁剪规则）与作者下架详情的五字段裁剪。前者判据只此一份，`community/index.ts` 的 `isPostScoreAttachment` 引用它。
+
+Hub 新增字段时先改 `hub-r7-contract.ts` 的类型与可选 guard，再在 `hub-read.ts` 投影；漏掉投影不会崩页，只是页面读不到该字段。
+
 ## 页面写窗的使用方式
 
 - 社区列表、详情与回复使用 `list/post/replies`，本人列表、详情和草稿用 `mine/myPost/draftStatus`，确认页可读 `context`。`nextCursor` 是客户端的作用域句柄，只用在原实例/代次/筛选/页长/路径；`null` 才结束。`CURSOR_INVALID` 或换代后丢弃游标，从新范围首屏明确刷新。响应毫秒取服务端字段，不用本机时间补造。

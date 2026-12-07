@@ -164,10 +164,25 @@ test('空页仍翻页；游标绑定实例、读者、筛选、页长和根时�
   assert.equal(requests.length, 3)
 })
 
+test('生产接口实测形状：带附件的条目能列出，服务端新增可选字段不再让整页失败', async () => {
+  const { client, queue } = fixture()
+  // 三个分类都回 200：网络体验首条带附件快照，宽带套餐条目不带。
+  const attachment = { source: 'userShare', downloadBps: 295426068, uploadBps: 43968050, latencyMs: 10 }
+  const broadband = { ...summary, postId: 'p2', category: 'broadbandPlan' }
+  queue.push(response(200, page([{ ...summary, attachment }, broadband])))
+  assert.deepEqual(success(await client.list().result).items, [{ ...summary, attachment }, broadband])
+  // Hub 给概要加一个可选字段：客户端不认识它，但不能因此把整个列表判成协议异常。
+  queue.push(response(200, page([{ ...summary, attachment, pinnedAtMs: time }])))
+  assert.equal(success(await client.list().result).items.length, 1)
+  // 已登记字段违约仍然拒绝：附件快照多一个键就是泄露。
+  queue.push(response(200, page([{ ...summary, attachment: { ...attachment, nodeLabel: '合成节点' } }])))
+  failed(await client.list().result, 'PROTOCOL')
+})
+
 test('拒绝旧信封、伪造字段、文字待审、坏时间、下架内容外泄及游客 mine', async () => {
   const f = fixture()
   const { client, queue } = f
-  for (const body of [{ ok: true, data: page([]) }, true, page([{ ...summary, mine: false }]), page([{ ...summary, imageIds: [] }]), { ...page([]), asOfMs: 1.5 }, { ...page([]), nextCursor: 0 }]) {
+  for (const body of [{ ok: true, data: page([]) }, true, page([{ ...summary, mine: false }]), { ...page([]), asOfMs: 1.5 }, { ...page([]), nextCursor: 0 }]) {
     queue.push(response(200, body))
     failed(await client.list().result, 'PROTOCOL')
   }
