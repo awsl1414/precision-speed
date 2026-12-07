@@ -7,6 +7,17 @@ import { createWechatNetwork, createWechatSpeedTestConnection } from '../../src/
 
 type NetworkHost = ReturnType<Parameters<typeof createWechatNetwork>[0]>
 
+/**
+ * 一次成功的信号读取。`readSignal`/`readWifiSignal` 返回带状态的读取结果，
+ * 不再是裸值或 `null`：读不到时的原因（未授权 / 定位未开 / Wi-Fi 未开 / 不完整）要能到页面。
+ */
+function strength(value: number, unit: '%' | 'dBm' = '%') {
+  return { status: 'available', strength: { value, unit } } as const
+}
+
+/** 读不到信号强度，且没有可分类的原因。 */
+const noSignal = { status: 'unavailable' } as const
+
 function networkSample(networkType: string, signalStrength = 0) {
   return { networkType, signalStrength, hasSystemProxy: false, weakNet: false, errMsg: 'getNetworkType:ok' }
 }
@@ -155,17 +166,17 @@ test('完整 Wi-Fi 快照中可观测的 BSSID 变化也报告同类型切换，
   const { network, setWifiSample } = fixture()
   const changes: ConnectionType[] = []
   const stop = network.subscribeConnection(type => changes.push(type))
-  assert.deepEqual(await network.readWifiSignal(), { value: 82, unit: '%' })
+  assert.deepEqual(await network.readWifiSignal(), strength(82, '%'))
   setWifiSample(81, '9c:14:63:44:32:22')
-  assert.deepEqual(await network.readWifiSignal(), { value: 81, unit: '%' })
+  assert.deepEqual(await network.readWifiSignal(), strength(81, '%'))
   setWifiSample(80, '02:00:00:00:00:00')
-  assert.deepEqual(await network.readWifiSignal(), { value: 80, unit: '%' })
+  assert.deepEqual(await network.readWifiSignal(), strength(80, '%'))
   assert.deepEqual(changes, [])
 
   setWifiSample(74, '9c:14:63:44:32:23')
-  assert.equal(await network.readWifiSignal(), null)
+  assert.deepEqual(await network.readWifiSignal(), noSignal)
   assert.deepEqual(changes, ['wifi'])
-  assert.deepEqual(await network.readWifiSignal(), { value: 74, unit: '%' })
+  assert.deepEqual(await network.readWifiSignal(), strength(74, '%'))
   assert.deepEqual(changes, ['wifi'])
   stop()
 })
@@ -185,30 +196,30 @@ test('老连接的 Wi-Fi 回调晚到时不会覆盖新连接的身份', async (
   const next = network.readWifiSignal()
   await new Promise<void>(resolve => setImmediate(resolve))
   requests[1]!.success?.(wifiSample(49, '9c:14:63:44:32:23'))
-  assert.deepEqual(await next, { value: 49, unit: '%' })
+  assert.deepEqual(await next, strength(49, '%'))
   requests[0]!.success?.(wifiSample(94, '9c:14:63:44:32:22'))
-  assert.equal(await previous, null)
+  assert.deepEqual(await previous, noSignal)
   assert.deepEqual(changes, ['offline', 'wifi'])
   stop()
 })
 
 test('按 Android 和 iOS 量程归一 Wi-Fi 百分比，并降级 iOS 中无法判定来源的零', async () => {
   const { network, setPlatform, setWifiSample } = fixture()
-  assert.deepEqual(await network.readSignal('wifi'), { value: 82, unit: '%' })
+  assert.deepEqual(await network.readSignal('wifi'), strength(82, '%'))
   setWifiSample(0)
-  assert.deepEqual(await network.readSignal('wifi'), { value: 0, unit: '%' })
+  assert.deepEqual(await network.readSignal('wifi'), strength(0, '%'))
   setWifiSample(101)
-  assert.equal(await network.readSignal('wifi'), null)
+  assert.deepEqual(await network.readSignal('wifi'), noSignal)
 
   setPlatform('ios')
   setWifiSample(0.815)
-  assert.deepEqual(await network.readSignal('wifi'), { value: 81.5, unit: '%' })
+  assert.deepEqual(await network.readSignal('wifi'), strength(81.5, '%'))
   setWifiSample(0)
-  assert.equal(await network.readSignal('wifi'), null)
+  assert.deepEqual(await network.readSignal('wifi'), noSignal)
   setWifiSample(82)
-  assert.equal(await network.readSignal('wifi'), null)
+  assert.deepEqual(await network.readSignal('wifi'), noSignal)
   setPlatform('devtools')
-  assert.equal(await network.readSignal('wifi'), null)
+  assert.deepEqual(await network.readSignal('wifi'), noSignal)
 })
 
 test('Wi-Fi 强度按平台契约判读：Android 0～100 原样为百分比，iOS 0～1 乘 100，其余不可读', async () => {
@@ -216,24 +227,24 @@ test('Wi-Fi 强度按平台契约判读：Android 0～100 原样为百分比，i
 
   setPlatform('devtools')
   setWifiSample(55)
-  assert.equal(await network.readSignal('wifi'), null, '开发者工具没有实测 Wi-Fi 强度')
+  assert.deepEqual(await network.readSignal('wifi'), noSignal, '开发者工具没有实测 Wi-Fi 强度')
 
   // 官方 `WifiInfo.signalStrength`：安卓 0～100（即百分比），iOS 0～1，值越大越强。
   const samples = [
-    { platform: 'android', raw: 0, expected: { value: 0, unit: '%' } },
-    { platform: 'android', raw: 1, expected: { value: 1, unit: '%' } },
-    { platform: 'android', raw: 55, expected: { value: 55, unit: '%' } },
-    { platform: 'android', raw: 100, expected: { value: 100, unit: '%' } },
-    { platform: 'android', raw: -1, expected: null },
-    { platform: 'android', raw: 100.1, expected: null },
-    { platform: 'android', raw: Number.NaN, expected: null },
-    { platform: 'android', raw: Number.POSITIVE_INFINITY, expected: null },
-    { platform: 'ios', raw: 0, expected: null },
-    { platform: 'ios', raw: 0.005, expected: { value: 0.5, unit: '%' } },
-    { platform: 'ios', raw: 0.5, expected: { value: 50, unit: '%' } },
-    { platform: 'ios', raw: 1, expected: { value: 100, unit: '%' } },
-    { platform: 'ios', raw: 1.5, expected: null },
-    { platform: 'ios', raw: -1, expected: null },
+    { platform: 'android', raw: 0, expected: strength(0, '%') },
+    { platform: 'android', raw: 1, expected: strength(1, '%') },
+    { platform: 'android', raw: 55, expected: strength(55, '%') },
+    { platform: 'android', raw: 100, expected: strength(100, '%') },
+    { platform: 'android', raw: -1, expected: noSignal },
+    { platform: 'android', raw: 100.1, expected: noSignal },
+    { platform: 'android', raw: Number.NaN, expected: noSignal },
+    { platform: 'android', raw: Number.POSITIVE_INFINITY, expected: noSignal },
+    { platform: 'ios', raw: 0, expected: noSignal },
+    { platform: 'ios', raw: 0.005, expected: strength(0.5, '%') },
+    { platform: 'ios', raw: 0.5, expected: strength(50, '%') },
+    { platform: 'ios', raw: 1, expected: strength(100, '%') },
+    { platform: 'ios', raw: 1.5, expected: noSignal },
+    { platform: 'ios', raw: -1, expected: noSignal },
   ] as const
   for (const { platform, raw, expected } of samples) {
     setPlatform(platform)
@@ -258,8 +269,10 @@ test('Wi-Fi 百分比格式化区分精确零、低于 1% 的正值与常规读�
     setPlatform(platform)
     setWifiSample(raw)
     const reading = await network.readSignal('wifi')
-    assert.ok(reading)
-    assert.equal(formatSignalStrength(reading), display)
+    assert.equal(reading.status, 'available', `${platform} 的原生值 ${raw} 应可读`)
+    if (reading.status === 'available') {
+      assert.equal(formatSignalStrength(reading.strength), display)
+    }
   }
 })
 
@@ -267,25 +280,25 @@ test('蜂窝 dBm 默认按真机量程校验，占位值、离群值和开发者
   const live = fixture()
   live.setNetworkSample('5g', -94)
   assert.equal(await live.network.readConnection(), '5g')
-  assert.deepEqual(await live.network.readSignal('5g'), { value: -94, unit: 'dBm' })
-  assert.equal(await live.network.readSignal('4g'), null)
+  assert.deepEqual(await live.network.readSignal('5g'), strength(-94, 'dBm'))
+  assert.deepEqual(await live.network.readSignal('4g'), noSignal)
   for (const placeholder of [0, 99, -141, -999]) {
     live.setNetworkSample('5g', placeholder)
-    assert.equal(await live.network.readSignal('5g'), null, `占位值 ${placeholder} 不能当实测强度`)
+    assert.deepEqual(await live.network.readSignal('5g'), noSignal, `占位值 ${placeholder} 不能当实测强度`)
   }
   live.setNetworkSample('5g', -94)
   live.setPlatform('devtools')
-  assert.equal(await live.network.readSignal('5g'), null, '开发者工具没有实测蜂窝强度')
+  assert.deepEqual(await live.network.readSignal('5g'), noSignal, '开发者工具没有实测蜂窝强度')
 
   const verified = fixture((platform, value) => platform === 'android' && value >= -140)
   verified.setNetworkSample('5g', -94)
-  assert.deepEqual(await verified.network.readSignal('5g'), { value: -94, unit: 'dBm' })
+  assert.deepEqual(await verified.network.readSignal('5g'), strength(-94, 'dBm'))
 })
 
 test('缺失原生接口时字段降级，局域网读取和完整地址剪贴板保持独立', async () => {
   const missing = createWechatNetwork(() => ({}))
   assert.equal(await missing.readConnection(), 'unknown')
-  assert.equal(await missing.readWifiSignal(), null)
+  assert.deepEqual(await missing.readWifiSignal(), noSignal)
   assert.deepEqual(await missing.readLocalIp(), { status: 'unsupported' })
   await assert.rejects(missing.copyText('192.0.2.24'), /剪贴板暂不可用/)
   missing.subscribeConnection(() => assert.fail())()
@@ -455,36 +468,36 @@ test('Wi-Fi 强度读取按四态区分能力缺失、调用失败、返回空�
     getConnectedWifi: ({ success }: WechatMiniprogram.GetConnectedWifiOption) => success?.(wifiSample(82)),
     getDeviceInfo: () => ({ platform: 'android' }),
   }) as unknown as NetworkHost, undefined, report)
-  assert.deepEqual(await ok.readWifiSignal(), { value: 82, unit: '%' })
+  assert.deepEqual(await ok.readWifiSignal(), strength(82, '%'))
   assert.deepEqual(reports, [], '成功回执不上报')
 
   const noStart = createWechatNetwork(() => ({ getConnectedWifi: () => {} }) as unknown as NetworkHost, undefined, report)
-  assert.equal(await noStart.readWifiSignal(), null)
+  assert.deepEqual(await noStart.readWifiSignal(), noSignal)
   assert.deepEqual(reports.at(-1), { operation: 'startWifi', status: 'unsupported' })
 
   const noConnected = createWechatNetwork(() => ({ startWifi: () => {} }) as unknown as NetworkHost, undefined, report)
-  assert.equal(await noConnected.readWifiSignal(), null)
+  assert.deepEqual(await noConnected.readWifiSignal(), noSignal)
   assert.deepEqual(reports.at(-1), { operation: 'getConnectedWifi', status: 'unsupported' })
 
   const startFailed = createWechatNetwork(() => ({
     startWifi: ({ fail }: WechatMiniprogram.StartWifiOption) => fail?.({ errMsg: 'startWifi:fail 系统错误' }),
     getConnectedWifi: () => assert.fail('startWifi 失败后不应继续读取 Wi-Fi'),
   }) as unknown as NetworkHost, undefined, report)
-  assert.equal(await startFailed.readWifiSignal(), null)
+  assert.deepEqual(await startFailed.readWifiSignal(), noSignal)
   assert.deepEqual(reports.at(-1), { operation: 'startWifi', status: 'failed', errMsg: 'startWifi:fail 系统错误' })
 
   const wifiFailed = createWechatNetwork(() => ({
     startWifi: ({ success }: WechatMiniprogram.StartWifiOption) => success?.({ errMsg: 'startWifi:ok' }),
     getConnectedWifi: ({ fail }: WechatMiniprogram.GetConnectedWifiOption) => fail?.({ errMsg: 'getConnectedWifi:fail 未开启 Wi-Fi' }),
   }) as unknown as NetworkHost, undefined, report)
-  assert.equal(await wifiFailed.readWifiSignal(), null)
+  assert.deepEqual(await wifiFailed.readWifiSignal(), noSignal)
   assert.deepEqual(reports.at(-1), { operation: 'getConnectedWifi', status: 'failed', errMsg: 'getConnectedWifi:fail 未开启 Wi-Fi' })
 
   const wifiEmpty = createWechatNetwork(() => ({
     startWifi: ({ success }: WechatMiniprogram.StartWifiOption) => success?.({ errMsg: 'startWifi:ok' }),
     getConnectedWifi: ({ success }: WechatMiniprogram.GetConnectedWifiOption) => success?.({ errMsg: 'getConnectedWifi:ok' }),
   }) as unknown as NetworkHost, undefined, report)
-  assert.equal(await wifiEmpty.readWifiSignal(), null)
+  assert.deepEqual(await wifiEmpty.readWifiSignal(), noSignal)
   assert.deepEqual(reports.at(-1), { operation: 'getConnectedWifi', status: 'empty' })
 })
 
@@ -496,21 +509,23 @@ test('Wi-Fi 失败按能力归属：startWifi 的错码不记到 getConnectedWif
     startWifi: ({ fail }: WechatMiniprogram.StartWifiOption) => fail?.({ errMsg: 'startWifi:fail', errCode: 12005 } as unknown as WechatMiniprogram.GeneralCallbackResult),
     getConnectedWifi: () => assert.fail('startWifi 失败后不得读取 Wi-Fi'),
   }) as unknown as NetworkHost, undefined, report)
-  assert.equal(await startFailed.readWifiSignal(), null)
+  assert.deepEqual(await startFailed.readWifiSignal(), { status: 'unavailable', reason: 'wifi-off' })
   assert.deepEqual(reports.at(-1), { operation: 'startWifi', status: 'failed', errMsg: 'startWifi:fail', errCode: 12005 })
 
-  // getConnectedWifi 的官方错码（12000 未 init / 12006 GPS 未开 / 12010 系统内部错误）都归到它自己。
+  // getConnectedWifi 的官方错码归到它自己，并按「用户能做什么」分类：
+  // 12005 → 开 Wi-Fi，12006 → 开定位，12010 → 刷新重试；12000（未 init）没有可执行下一步，不给分类。
   const wifiFailures = [
-    [12000, 'getConnectedWifi:fail not init'],
-    [12006, 'getConnectedWifi:fail gps not turned on'],
-    [12010, 'getConnectedWifi:fail can\'t gain current wifi'],
+    [12000, 'getConnectedWifi:fail not init', { status: 'unavailable' }],
+    [12005, 'getConnectedWifi:fail wifi not turned on', { status: 'unavailable', reason: 'wifi-off' }],
+    [12006, 'getConnectedWifi:fail gps not turned on', { status: 'unavailable', reason: 'location-off' }],
+    [12010, 'getConnectedWifi:fail can\'t gain current wifi', { status: 'unavailable', reason: 'incomplete' }],
   ] as const
-  for (const [errCode, errMsg] of wifiFailures) {
+  for (const [errCode, errMsg, expected] of wifiFailures) {
     const wifiFailed = createWechatNetwork(() => ({
       startWifi: ({ success }: WechatMiniprogram.StartWifiOption) => success?.({ errMsg: 'startWifi:ok' }),
       getConnectedWifi: ({ fail }: WechatMiniprogram.GetConnectedWifiOption) => fail?.({ errMsg, errCode } as unknown as WechatMiniprogram.GeneralCallbackResult),
     }) as unknown as NetworkHost, undefined, report)
-    assert.equal(await wifiFailed.readWifiSignal(), null)
+    assert.deepEqual(await wifiFailed.readWifiSignal(), expected, `errCode ${errCode} 的分类`)
     assert.deepEqual(reports.at(-1), { operation: 'getConnectedWifi', status: 'failed', errMsg, errCode })
   }
 })

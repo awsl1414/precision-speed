@@ -1,4 +1,5 @@
 import type { ResultProvenance } from '../../history/index.ts'
+import type { ReportingFailureKind } from '../../result-reporting/contracts.ts'
 import type { SpeedTestResultFeedback } from '../ui/result-feedback.ts'
 import type { createV1RoundSession, V1State } from './v1-round.ts'
 
@@ -19,10 +20,18 @@ type Session = ReturnType<typeof createV1RoundSession>
 /** 按本机记录 id 读出仍有效的保存回执绑定；没有绑定、已过保留期或作用域不是当前主体时返回 undefined。 */
 export type ReadLocalProvenance = (id: string) => Pick<ResultProvenance, 'resultId'> | undefined
 
+/** 读出本轮上报没成功的原因分类；未接入上报或本轮确实已保存时返回 undefined。 */
+export type ReadReportingFailure = () => ReportingFailureKind | undefined
+
 // 结果区反馈只描述当前显示的那一轮，避免新测速开始时把旧提示带到新结果上。
 // 公开入口在成功态常驻：用户看不到这个功能，也就不知道需要登录才能公开（需求裁定）。
 // 保存回执只决定能不能直接进公开预览：没有 `resultId` 时点击先登录，再由结果区说明缺口。
-function resultFeedback(state: V1State, readProvenance?: ReadLocalProvenance): { resultFeedback?: SpeedTestResultFeedback } {
+// 没有回执时一并下发原因分类：只留「没有保存回执」用户无法判断该登录、该重试还是该换网络。
+function resultFeedback(
+  state: V1State,
+  readProvenance?: ReadLocalProvenance,
+  readReportingFailure?: ReadReportingFailure,
+): { resultFeedback?: SpeedTestResultFeedback } {
   if (state.status !== 'succeeded') {
     return {}
   }
@@ -37,16 +46,22 @@ function resultFeedback(state: V1State, readProvenance?: ReadLocalProvenance): {
   if (retained) {
     feedback.resultId = retained.resultId
   }
+  else {
+    const failure = readReportingFailure?.()
+    if (failure) {
+      feedback.reportingFailure = failure
+    }
+  }
   return { resultFeedback: feedback }
 }
 
 export function createV1HomeView(
   session: Pick<Session, 'getState' | 'subscribe' | 'startRound' | 'cancel' | 'onPageShow' | 'onPageUnload' | 'onAppHide'>,
-  options: { readonly readProvenance?: ReadLocalProvenance } = {},
+  options: { readonly readProvenance?: ReadLocalProvenance, readonly readReportingFailure?: ReadReportingFailure } = {},
 ) {
-  const { readProvenance } = options
+  const { readProvenance, readReportingFailure } = options
   const listeners = new Set<(current: HomeSnapshot) => void>()
-  let snapshot: HomeSnapshot = { state: session.getState(), ...resultFeedback(session.getState(), readProvenance) }
+  let snapshot: HomeSnapshot = { state: session.getState(), ...resultFeedback(session.getState(), readProvenance, readReportingFailure) }
   // 只对返回 disabled 的那一轮标状态；新一轮起测后自然失效，不把旧轮提示带过去。
   let disabledRound: string | undefined
   function report(state: V1State): { reporting?: 'disabled' } {
@@ -64,9 +79,9 @@ export function createV1HomeView(
   function compose(state: V1State): HomeSnapshot {
     if (state.status === 'running' && (state.checkingConnection || state.waitingForCandidates)) {
       const display = snapshot.display ?? { state: snapshot.state }
-      return { state, display, ...report(state), ...resultFeedback(display.state, readProvenance) }
+      return { state, display, ...report(state), ...resultFeedback(display.state, readProvenance, readReportingFailure) }
     }
-    return { state, ...report(state), ...resultFeedback(state, readProvenance) }
+    return { state, ...report(state), ...resultFeedback(state, readProvenance, readReportingFailure) }
   }
   session.subscribe((state) => {
     publish(compose(state))

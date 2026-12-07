@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ReportingFailureKind } from '../../features/result-reporting/contracts.ts'
 import type { SpeedUnit } from '../../features/speed-units'
 import { computed, onHide, onResize, onShow, onUnload, ref, shallowRef } from 'wevu'
 import ActionOverlay from '../../components/ActionOverlay.vue'
@@ -20,7 +21,17 @@ import { readWindowLayout } from '../../platform/wechat/window-layout'
 definePageJson({ navigationBarTitleText: '精准测速', disableScroll: true })
 
 // 登录后仍无保存回执时的引导文案。放在这里是因为它是页面的话（结果区说明），不是身份动作描述。
+// 有原因分类时按分类给出下一步：只留「没有保存回执」，用户不知道是没登录、凭证过期还是网络失败。
 const PUBLIC_SCORE_NEEDS_SAVE = '这轮成绩还没有远端保存回执，暂时无法公开。读数仍在本机测速历史里，可以到「测速历史」公开已保存的成绩。'
+const REPORTING_FAILURE_NOTES: Record<ReportingFailureKind, string> = {
+  'no-community': '这轮成绩没有保存到远端：当前版本没有开启远端成绩保存。读数仍在本机测速历史里。',
+  'unavailable': '这轮成绩没有保存到远端：远端成绩保存暂时不可用。稍后可以到「测速历史」重试。',
+  'signed-out': '这轮成绩没有保存到远端：测速时没有登录。登录后可以到「测速历史」公开已保存的成绩。',
+  'credential-expired': '这轮成绩没有保存到远端：测速时的登录状态已过期。重新登录后可以到「测速历史」公开已保存的成绩。',
+  'scope-mismatch': '这轮成绩没有保存到远端：当前账号与这轮成绩的保存账号不一致。切换回原账号后可以到「测速历史」公开。',
+  'guest-pending': '这轮成绩没有保存到远端：游客凭证还在签发中，这一轮没能上报。下一轮起会正常上报。',
+  'network': '这轮成绩没有保存到远端：上传时请求失败。网络恢复后可以到「测速历史」重试。',
+}
 
 const units: readonly SpeedUnit[] = ['Mbps', 'MB/s']
 const unitDescriptions: Record<SpeedUnit, string> = { 'Mbps': '兆比特每秒', 'MB/s': '兆字节每秒' }
@@ -163,7 +174,9 @@ async function openPublicPreview(resultId?: string) {
       return
     }
     if (entry.status === 'needs-save') {
-      publicScoreNote.value = PUBLIC_SCORE_NEEDS_SAVE
+      // 有原因分类时给出具体下一步；没有分类（未接入上报）时保留原来的通用说明。
+      const failure = resultFeedback.value?.reportingFailure
+      publicScoreNote.value = failure ? REPORTING_FAILURE_NOTES[failure] : PUBLIC_SCORE_NEEDS_SAVE
       return
     }
     publicScoreNote.value = ''

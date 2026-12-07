@@ -201,7 +201,7 @@ test('话题绑定在受信装配后处于游客可读状态，未知路径仍�
   const unbind = assembly.bindTopics()
   const community = assembly.session.community!
   assert.equal(community.current().kind, 'unavailable')
-  assert.equal(assembly.session.confirmGuest(community.current()), true)
+  assert.equal(assembly.session.confirmGuest().ok, true)
   const guest = community.current()
   assert.equal(guest.kind, 'guest')
   await assert.rejects(community.requestOnce(guest, {

@@ -406,8 +406,10 @@ test('启动闭锁；只有明确的无会话决策才允许 R7 游客，与失�
   assert.equal((await f.r7.list().result).ok, false)
   assert.equal(f.calls.length, 0)
   assert.equal(f.codes.length, 0)
-  assert.equal(f.client.confirmGuest({ ...initial }), false)
-  assert.equal(f.client.confirmGuest(initial), true)
+  // 快照引用不再参与判定：调用方刚读过快照，二次校验只会让确认静默失败。
+  assert.deepEqual(f.client.confirmGuest(), { ok: true })
+  // 已经是目标状态：不重复确认，并给出可区分的原因而不是一句 false。
+  assert.deepEqual(f.client.confirmGuest(), { ok: false, reason: 'already-set' })
   const guest = f.port.current()
   assert.equal(guest.kind, 'guest')
   const task = f.r7.list()
@@ -417,7 +419,6 @@ test('启动闭锁；只有明确的无会话决策才允许 R7 游客，与失�
   await assert.rejects(f.port.requestOnce(guest, { ...readRequest, url: `${root}/me/context` }).result)
   assert.equal(f.calls.length, 1)
   f.client.invalidate()
-  assert.equal(f.client.confirmGuest(initial), false)
   assert.equal(f.port.current().kind, 'unavailable')
   await assert.rejects(f.port.requestOnce(guest, readRequest).result)
 })
@@ -509,7 +510,7 @@ test('配置、异实例代次、路径、方法、查询、正文和敏感头�
   assert.equal(createHubSessionClient(target, f.host, f.now, { ...binding, environment: ' ' }).community, undefined)
   const noHost = createHubSessionClient(target, undefined, f.now, binding)
   assert.ok(noHost.community)
-  assert.equal(noHost.confirmGuest(noHost.community.current()), false)
+  assert.deepEqual(noHost.confirmGuest(), { ok: false, reason: 'unavailable' })
 })
 
 test('登录、待确认、换号、退出、宿主未知与过期等号同步隔离在途和迟到回应', async () => {
@@ -536,13 +537,11 @@ test('登录、待确认、换号、退出、宿主未知与过期等号同步�
   await assert.rejects(old.result)
   assert.equal(late404.cancelled, 1)
   assert.deepEqual(await old404.result, { ok: false, error: { code: 'SESSION_CHANGED', retryable: false } })
-  assert.equal(f.client.confirmGuest(f.port.current()), false)
   await startCode(f)
   last(f.calls).response.resolve(issued(secondUser, otherToken))
   const changed = success(await swap.result)
   assert.equal(changed.kind, 'confirm-identity')
   assert.equal(f.port.current().kind, 'unavailable')
-  assert.equal(f.client.confirmGuest(f.port.current()), false)
   success(f.client.confirmIdentity(changed.confirmation))
   const fresh = f.port.current()
   assert.deepEqual(fresh, { kind: 'member', generation: fresh.generation, userId: secondUser })
@@ -555,7 +554,6 @@ test('登录、待确认、换号、退出、宿主未知与过期等号同步�
   const revoke = f.client.revokeCurrent()
   assert.equal(f.port.current().kind, 'unavailable')
   assert.equal(last(f.calls).request.url, `${base}/sessions/current`)
-  assert.equal(f.client.confirmGuest(f.port.current()), false)
   last(f.calls).response.resolve(response(204))
   success(await revoke.result)
   await login(f, issued(secondUser, otherToken))
@@ -603,7 +601,7 @@ test('当前 401 才清成员代，404 和依赖故障不重试、不转游客�
   const count = f.calls.length
   assert.equal((await f.r7.list().result).ok, false)
   assert.equal(f.calls.length, count)
-  assert.equal(f.client.confirmGuest(f.port.current()), true)
+  assert.equal(f.client.confirmGuest().ok, true)
   const guest = f.port.current()
   await assert.rejects(f.port.requestOnce(member, readRequest).result)
   assert.equal(f.port.current(), guest)
@@ -618,11 +616,11 @@ test('当前 401 才清成员代，404 和依赖故障不重试、不转游客�
     }),
   }, f.now, binding)
   assert.ok(closed.community)
-  assert.equal(closed.confirmGuest(closed.community.current()), true)
+  assert.equal(closed.confirmGuest().ok, true)
   const request = closed.community.requestOnce(closed.community.current(), readRequest)
   request.cancel()
   assert.equal(closed.community.current().kind, 'unavailable')
-  assert.equal(closed.confirmGuest(closed.community.current()), false)
+  assert.deepEqual(closed.confirmGuest(), { ok: false, reason: 'unavailable' })
   hung.reject(new Error(token))
   await assert.rejects(request.result, { message: 'Hub community request unavailable' })
 })
@@ -669,7 +667,7 @@ test('写请求的合法 401 保留原动作待查，不补发或泄露服务正
 
 test('B2 同形 GET 终止回调仅收脱敏归因；先关授权再回调，通知和后续请求不可绕过', async () => {
   const f = composition()
-  assert.equal(f.client.confirmGuest(f.port.current()), true)
+  assert.equal(f.client.confirmGuest().ok, true)
   const guest = f.port.current()
   const events: unknown[] = []
   f.port.onChange(() => {
@@ -677,13 +675,18 @@ test('B2 同形 GET 终止回调仅收脱敏归因；先关授权再回调，通
   })
   let blocked: Promise<HubHttpResponse> | undefined
   const topic = f.port.requestOnce(guest, { ...readRequest, url: `${root}/topics/t-a/posts` }, (reason) => {
-    events.push(reason, f.port.current().kind, f.client.confirmGuest(f.port.current()))
+    events.push(reason, f.port.current().kind, f.client.confirmGuest())
     blocked = f.port.requestOnce(guest, readRequest).result
   })
   assert.equal('Authorization' in last(f.calls).request.headers, false)
   last(f.calls).response.resolve(response(401, { code: 'unauthorized', message: token, details: null }, { 'WWW-Authenticate': 'Bearer' }))
   await assert.rejects(topic.result, { message: 'Hub community request unavailable' })
-  assert.deepEqual(events, ['unauthorized', 'unavailable', false, 'change'])
+  // 删掉 `transitioning` 门禁后，从转换回调里重入 `confirmGuest` 会被接受并当场改写快照：
+  // 回调拿到的 `unavailable` 是本次转换产出的那一份，随后的游客确认又把它换成了 `guest`。
+  // 本仓库没有任何 onChange/onTermination 订阅方重入 `confirmGuest`（唯一两处调用都在页面与上报的同步链上），
+  // 所以这个重入是测试探针，不是生产路径；保留这条断言是为了把这个不变量写下来。
+  assert.deepEqual(events, ['unauthorized', 'unavailable', { ok: true }, 'change'])
+  assert.equal(f.port.current().kind, 'guest')
   assert.ok(blocked)
   await assert.rejects(blocked)
   assert.equal(f.calls.length, 1)
@@ -701,7 +704,7 @@ test('范围回调改变会话时不出站；宿主启动中失效仍对原任�
   const port = f.client.community
   assert.ok(port)
   invalidate = f.client.invalidate
-  assert.equal(f.client.confirmGuest(port.current()), true)
+  assert.equal(f.client.confirmGuest().ok, true)
   await assert.rejects(port.requestOnce(port.current(), readRequest).result)
   assert.equal(f.calls.length, 0)
   assert.equal(port.current().kind, 'unavailable')
@@ -715,11 +718,47 @@ test('范围回调改变会话时不出站；宿主启动中失效仍对原任�
     },
   }, f.now, binding)
   assert.ok(client.community)
-  assert.equal(client.confirmGuest(client.community.current()), true)
+  assert.equal(client.confirmGuest().ok, true)
   const request = client.community.requestOnce(client.community.current(), readRequest)
   request.cancel()
   request.cancel()
   assert.equal(late.cancelled, 1)
   late.resolve(response(200))
   await assert.rejects(request.result)
+})
+
+test('有其它请求在途时游客确认仍成功：时序状态不构成拒绝理由', async () => {
+  const f = composition()
+  const swap = f.client.loginFromIntent()
+  assert.equal(f.port.current().kind, 'unavailable')
+  // 删掉的 `active.size` / `transitioning` 门禁曾让这一句返回 false，本轮成绩因此静默只存本机。
+  assert.deepEqual(f.client.confirmGuest(), { ok: true })
+  assert.equal(f.port.current().kind, 'guest')
+  // 在途登录按 `transition` 的既有语义被取消；这是确认成功的代价，不是确认被拒。
+  assert.deepEqual(await swap.result, { ok: false, error: { kind: 'cancelled' } })
+})
+
+test('登录确认在途时游客确认仍成功，代价是清掉待确认的换号会话', async () => {
+  const f = composition()
+  await login(f)
+  const swap = f.client.loginFromIntent()
+  await startCode(f)
+  last(f.calls).response.resolve(issued(secondUser, otherToken))
+  const changed = success(await swap.result)
+  assert.equal(changed.kind, 'confirm-identity')
+  assert.equal(f.port.current().kind, 'unavailable')
+
+  // 删掉的 `pending` 门禁曾让这一句返回 false；现在确认成功，换号待确认随之作废。
+  assert.deepEqual(f.client.confirmGuest(), { ok: true })
+  assert.equal(f.port.current().kind, 'guest')
+  assert.deepEqual(f.client.confirmIdentity(changed.confirmation), { ok: false, error: { kind: 'cancelled' } })
+})
+
+test('功能不可用时游客确认给出可分类的原因，而不是一句 false', () => {
+  const f = fixture(binding)
+  const noHost = createHubSessionClient(target, undefined, f.now, binding)
+  assert.deepEqual(noHost.confirmGuest(), { ok: false, reason: 'unavailable' })
+  // 没有社区装配：上报功能不存在。
+  const noCommunity = createHubSessionClient(target, f.host, f.now)
+  assert.deepEqual(noCommunity.confirmGuest(), { ok: false, reason: 'no-community' })
 })

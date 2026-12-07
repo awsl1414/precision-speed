@@ -4,18 +4,26 @@
 
 ### Requirement: 网络字段失败的诊断在开发构建中默认可见
 
-网络字段的宿主回执失败 SHALL 在开发者工具与体验版中默认输出，正式版默认关闭。诊断 MUST 包含能力名、失败分类与宿主原始错误文本，有错误码时一并输出。
+网络字段的宿主回执失败 SHALL 在开发构建（`wv dev` / 开发者工具）中默认输出，正式构建默认关闭。
+显式设置 `VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS=1` 或 `=0` MUST 能覆盖默认值。
+诊断 MUST 包含能力名、失败分类与宿主原始错误文本，有错误码时一并输出。
 
 #### Scenario: 开发构建下的宿主失败
 
-- **WHEN** 在开发者工具或体验版中读取 Wi-Fi 或局域网地址失败
+- **WHEN** 在开发者工具里读取 Wi-Fi 或局域网地址失败
 - **THEN** 控制台输出一条包含能力名、失败分类、`errCode` 与 `errMsg` 的记录。
 - **AND** 不需要额外设置构建期开关。
+
+#### Scenario: 体验版需要显式打开
+
+- **WHEN** 构建体验版（正式构建）且未设置 `VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS`
+- **THEN** 不输出诊断。
+- **AND** 要在体验版上排障时，用 `VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS=1` 重新构建再上传。
 
 #### Scenario: 正式版不留调试输出
 
 - **WHEN** 构建正式版
-- **THEN** 上述诊断被静态移除，用户设备上不产生任何调试输出。
+- **THEN** 上述诊断被静态移除，产物里搜不到 `[network]`，用户设备上不产生任何调试输出。
 
 ### Requirement: Wi-Fi 读取前请求所需权限
 

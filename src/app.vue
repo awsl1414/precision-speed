@@ -30,6 +30,14 @@ defineAppJson({
   },
   style: 'v2',
   componentFramework: 'glass-easel',
+  // 读 Wi-Fi 信号强度与局域网地址在 Android/iOS 上都归在位置权限之下：没有这份声明，
+  // `wx.authorize({ scope: 'scope.userLocation' })` 会被直接拒绝，用户看不到任何授权弹窗。
+  // 只声明权限与用途说明，不声明 `requiredPrivateInfos`：本项目不调用 `wx.getLocation`。
+  permission: {
+    'scope.userLocation': {
+      desc: '用于读取当前 Wi-Fi 的信号强度与局域网地址',
+    },
+  },
   // 每页 json 的 usingComponents 已按实际使用生成，组件按需注入不会漏载。
   // 开启后微信「代码质量」的「组件按需注入」检查通过，冷启动也不会预载其它页的组件。
   lazyCodeLoading: 'requiredComponents',

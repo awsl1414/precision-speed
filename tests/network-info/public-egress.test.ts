@@ -148,7 +148,7 @@ test('进页面自动请求一次，测速全程不改地址，切网与主动�
   const network = createNetworkInformation({
     ...connection,
     readLocalIp: async () => ({ status: 'available', address: '192.168.1.4' }),
-    readSignal: async () => ({ value: 70, unit: '%' }),
+    readSignal: async () => ({ status: 'available', strength: { value: 70, unit: '%' } }),
     copyText: async (text) => { copied.push(text) },
   })
   const { home } = composeV1SpeedTest({

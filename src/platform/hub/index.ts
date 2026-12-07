@@ -33,8 +33,22 @@ export interface HubSessionClient {
   readonly invalidate: () => void
   readonly community: HubCommunityPort | undefined
   readonly results: HubResultsPort | undefined
-  readonly confirmGuest: (expected: HubSessionSnapshot) => boolean
+  readonly confirmGuest: () => GuestConfirmation
 }
+
+/**
+ * 游客确认失败的原因。只覆盖「功能不可用」与「已经是目标状态」两类：
+ * 拒绝的原因必须能到达用户，否则成绩会静默只存本机，页面只剩一句「没有保存回执」。
+ */
+export type GuestConfirmationFailure = 'no-community' | 'unavailable' | 'already-set'
+
+/**
+ * 游客确认结果。`already-set` 不是错误：快照已经是成员或游客，调用方按当前状态继续即可，
+ * 因此它与「功能不可用」分开，调用方不需要再读一次快照才知道发生了什么。
+ */
+export type GuestConfirmation
+  = | { readonly ok: true }
+    | { readonly ok: false, readonly reason: GuestConfirmationFailure }
 
 /** 游客令牌只允许无结构的不透明串：无空白、无控制符、无头注入字符。 */
 const GUEST_TOKEN = /^[\w-]{1,1024}$/
@@ -481,14 +495,28 @@ export function createHubSessionClient(
 
   const results = bindResults()
 
-  function confirmGuest(expected: HubSessionSnapshot): boolean {
+  /**
+   * 组合方给出「本轮/本页按无会话游客处理」的显式本地决定。
+   *
+   * 只拒绝无法实现的情况：社区出口没装配、请求出口不可用、快照已经是目标状态。
+   * 时序状态（有其它请求在途、登录确认在途、状态切换中）与快照引用变化都不再拒绝：
+   * `transition` 是同步的，JS 单线程下确认过程不会被别的转换插进来；拒绝只会让成绩静默只存本机。
+   * 代价是这次确认会按 `transition` 的既有语义取消在途任务并清掉待确认的换号会话，
+   * 用户需要重新发起登录——这是删掉时序门禁后接受的后果，不是漏判。
+   */
+  function confirmGuest(): GuestConfirmation {
     snapshotNow()
-    if (!community || !available || transitioning || pending || active.size
-      || expected !== snapshot || snapshot.kind !== 'unavailable') {
-      return false
+    if (!community) {
+      return { ok: false, reason: 'no-community' }
+    }
+    if (!available) {
+      return { ok: false, reason: 'unavailable' }
+    }
+    if (snapshot.kind !== 'unavailable') {
+      return { ok: false, reason: 'already-set' }
     }
     transition('guest')
-    return snapshotNow().kind === 'guest'
+    return snapshotNow().kind === 'guest' ? { ok: true } : { ok: false, reason: 'unavailable' }
   }
 
   return { loginFromIntent, confirmIdentity, getMe, revokeCurrent, invalidate: () => invalidateExcept(), community, results, confirmGuest }

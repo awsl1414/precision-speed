@@ -1,3 +1,26 @@
+/**
+ * 上报未发出或未完成的原因分类。
+ *
+ * 成绩上报被拒绝时若只剩「没有保存回执」，用户和排查者都无法区分「没登录」「出口不可用」
+ * 与「请求失败」；每个分类都必须能对应一个可执行的下一步，否则分类本身没有意义。
+ * 分类只描述**授权与出站**阶段，读数不合格（`REPORTING_READING_LIMITS`）不在这里。
+ */
+export type ReportingFailureKind
+  /** 受信装配里没有社区出口：上报功能不存在。 */
+  = | 'no-community'
+  /** 请求出口不可用（宿主传输缺失、内核关停）。 */
+    | 'unavailable'
+    /** 没有可用的成员会话，也不是游客。 */
+    | 'signed-out'
+    /** 成员凭证已过期。 */
+    | 'credential-expired'
+    /** 会话主体与本端装配的作用域不一致。 */
+    | 'scope-mismatch'
+    /** 游客凭证还在签发，本轮来不及上报。 */
+    | 'guest-pending'
+    /** 已授权但出站请求失败（网络、超时、服务端拒绝）。 */
+    | 'network'
+
 export interface ReportingScope {
   readonly deployment: string
   readonly apiTarget: string

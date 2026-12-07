@@ -1,3 +1,5 @@
+import type { ReportingFailureKind } from '../../result-reporting/contracts.ts'
+
 export type SpeedTestComparisonFeedback
   = | { readonly status: 'loading' }
     | { readonly status: 'failed', readonly canRetry?: boolean }
@@ -26,6 +28,11 @@ export interface SpeedTestResultFeedback {
    * `roundId` 还被「重试对比」使用，语义保持本机轮次不变。
    */
   readonly resultId?: string
+  /**
+   * 本轮没有远端保存回执时的原因分类。只有真的缺少回执才下发；有回执或未接入上报时不下发。
+   * 页面据此给出可执行的下一步，而不是一律说「没有保存回执」。
+   */
+  readonly reportingFailure?: ReportingFailureKind
   readonly publicationAction?: 'publish' | 'withdraw'
 }
 

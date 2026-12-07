@@ -1,4 +1,4 @@
-import type { ReportingPorts, ReportingScope } from '../../features/result-reporting/contracts.ts'
+import type { ReportingFailureKind, ReportingPorts, ReportingScope } from '../../features/result-reporting/contracts.ts'
 import type { V1Completion } from '../../features/speed-test/home/v1-round.ts'
 
 // 首页组合层要求的可信上报端口：测量组合（`startMeasurement`）由启动该轮的组合层自己完成，
@@ -8,6 +8,11 @@ export interface TrustedReporting extends Omit<ReportingPorts, 'startMeasurement
   readonly deployment: string
   readonly resolveApprovedMethod: (scope: ReportingScope, completion: V1Completion) => string | undefined
   readonly subscribeInvalidation: (invalidate: () => void) => () => void
+  /**
+   * 最近一次上报未完成的分类（授权被拒或出站失败）。结果区据此说明为什么这轮没有保存回执：
+   * 只有「没有回执」而没有原因，用户无法判断该登录、该重试还是该换网络。
+   */
+  readonly lastReportingFailure: () => ReportingFailureKind | undefined
 }
 
 export interface ReportingPolicy {
