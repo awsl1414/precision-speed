@@ -4,11 +4,15 @@
  * 成绩上报被拒绝时若只剩「没有保存回执」，用户和排查者都无法区分「没登录」「出口不可用」
  * 与「请求失败」；每个分类都必须能对应一个可执行的下一步，否则分类本身没有意义。
  * 分类只描述**授权与出站**阶段，读数不合格（`REPORTING_READING_LIMITS`）不在这里。
+ *
+ * 这里没有「游客凭证签发中」：凭证在提交时才解析，签发中只是提交的中间态，不是本轮结果。
+ * 签发失败、限流与超时归入 `guest-credential`：它们是「凭证没拿到」，与「远端整体不可用」
+ * 不是同一件事，给用户的下一步也不同。
  */
 export type ReportingFailureKind
   /** 受信装配里没有社区出口：上报功能不存在。 */
   = | 'no-community'
-  /** 请求出口不可用（宿主传输缺失、内核关停）。 */
+  /** 请求出口不可用（宿主传输缺失、内核关停、游客确认被拒）。 */
     | 'unavailable'
     /** 没有可用的成员会话，也不是游客。 */
     | 'signed-out'
@@ -16,8 +20,8 @@ export type ReportingFailureKind
     | 'credential-expired'
     /** 会话主体与本端装配的作用域不一致。 */
     | 'scope-mismatch'
-    /** 游客凭证还在签发，本轮来不及上报。 */
-    | 'guest-pending'
+    /** 游客凭证没能签发（端点未交付、限流、超时）。 */
+    | 'guest-credential'
     /** 已授权但出站请求失败（网络、超时、服务端拒绝）。 */
     | 'network'
 
@@ -32,14 +36,38 @@ export interface ReportingScope {
 }
 
 // 是否保存成绩由 Hub 部署配置决定，客户端不提供逐轮同意或用户开关；这里只固定原轮作用域与政策时限。
-export interface ReportingAuthorization {
+
+/** 一轮的提交窗与查证窗：部署装配给出的静态政策，不含任何凭证。 */
+export interface ReportingPolicy {
+  readonly maxSubmitAgeMs: number
+  readonly receiptWindowMs: number
+}
+
+/**
+ * 一轮的身份绑定：测速开始时捕获，此后不可变，中途换号必须作废。
+ *
+ * 它只回答「这轮属于谁」，不回答「手上有没有凭证」——后者在提交时按绑定解析。
+ * 把两者压进同一个捕获点的后果是：游客凭证还没签到时本轮被判为不可上报，
+ * 而签发其实在几百毫秒后就完成了。
+ */
+export interface ReportingBinding {
+  readonly deployment: string
+  readonly apiTarget: string
+  readonly appId: string
+  readonly subjectKind: 'guest' | 'member'
+  readonly subjectId: string
+  readonly policy: ReportingPolicy
+}
+
+/**
+ * 提交时按绑定解析出的凭证：只在出站那一刻有效。
+ *
+ * `credentialInstance` / `continuity` 属于凭证而非身份：换凭证不换身份，
+ * 所以它们不出现在绑定里，也不会让已经在测的轮次作废。
+ */
+export interface ReportingCredential {
   readonly scope: ReportingScope
   readonly credentialExpiresAtMs: number
-  readonly policy: {
-    readonly expiresAtMs: number
-    readonly maxSubmitAgeMs: number
-    readonly receiptWindowMs: number
-  }
 }
 
 export interface Summary {
@@ -138,9 +166,19 @@ export interface MeasurementRun {
 }
 
 export interface SaveOperation {
-  readonly scope: ReportingScope
+  /** 本轮测速开始时捕获的身份绑定；出站前再核一次，变了就作废。 */
+  readonly binding: ReportingBinding
   readonly roundId: string
-  readonly authorizeSend: (exactScope: ReportingScope) => boolean
+  /**
+   * 本轮窗口的截止时刻。端口等待游客凭证签发时不得越过它，
+   * 否则「等到凭证」就变成「超出提交窗仍要上报」。
+   */
+  readonly deadlineMs: number
+  /**
+   * 出站前的最后一道自检：端口解析出凭证后、出站前的**同一同步段**调用它。
+   * 返回 false 表示本轮不得出站（身份已变、窗口已过或凭证已过期）。
+   */
+  readonly authorizeSend: (credential: ReportingCredential) => boolean
 }
 
 export interface ScopedResponse {
@@ -152,9 +190,18 @@ export interface ScopedResponse {
 export interface ReportingPorts {
   readonly now: () => number
   readonly createSecureUuidV4: () => string | undefined
-  readonly readAuthorization: () => ReportingAuthorization | undefined
-  readonly readSaveRegistration: (scope: ReportingScope, nodeId: string, methodId: string) => SaveRegistration | undefined
-  readonly startMeasurement: (generation: MeasurementGeneration, readOriginalScope: () => ReportingScope | undefined) => MeasurementRun
+  /**
+   * 起测时捕获身份绑定：只需要身份，不需要凭证。
+   * 因此它不会因为「凭证还没到手」返回 undefined——测速不会等签发。
+   */
+  readonly readBinding: () => ReportingBinding | undefined
+  /**
+   * 提交时按绑定解析凭证。游客没有令牌时在这里等待签发，上限是 `deadlineMs`；
+   * 成员走同步读取，出站前的 `authorizeSend → requestOnce` 之间仍然不得有 await。
+   */
+  readonly resolveCredential: (binding: ReportingBinding, deadlineMs: number) => Promise<ReportingCredential | undefined>
+  readonly readSaveRegistration: (binding: ReportingBinding, nodeId: string, methodId: string) => SaveRegistration | undefined
+  readonly startMeasurement: (generation: MeasurementGeneration, readOriginalBinding: () => ReportingBinding | undefined) => MeasurementRun
   readonly save: (operation: SaveOperation, body: SaveBody) => Promise<ScopedResponse>
   readonly readSaveReceipt: (operation: SaveOperation) => Promise<ScopedResponse>
 }
@@ -162,7 +209,7 @@ export interface ReportingPorts {
 export type ReportingStatus
   = | { readonly kind: 'local-only' | 'ready' | 'sending' | 'pending' | 'checking' }
     | { readonly kind: 'disabled' }
-    | { readonly kind: 'confirmed', readonly scope: ReportingScope, readonly roundId: string, readonly receipt: SaveReceipt }
+    | { readonly kind: 'confirmed', readonly binding: ReportingBinding, readonly roundId: string, readonly receipt: SaveReceipt }
 
 export interface ReportingRound {
   readonly localResult: Promise<Summary | undefined>

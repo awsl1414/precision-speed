@@ -89,19 +89,21 @@ export function composeV1SpeedTest(input: HomeInputs) {
     now: () => port.now(),
     createSecureUuidV4: () => port.createSecureUuidV4(),
     readSaveRegistration: (...args) => port.readSaveRegistration(...args),
+    resolveCredential: (binding, deadlineMs) => port.resolveCredential(binding, deadlineMs),
     save: (...args) => port.save(...args),
     readSaveReceipt: operation => port.readSaveReceipt(operation),
-    readAuthorization() {
-      const authorization = port.readAuthorization()
-      const scope = authorization?.scope
-      return scope && scope.apiTarget === origin && scope.appId === port.appId && scope.deployment === port.deployment ? authorization : undefined
+    readBinding() {
+      const binding = port.readBinding()
+      return binding && binding.apiTarget === origin && binding.appId === port.appId && binding.deployment === port.deployment
+        ? binding
+        : undefined
     },
-    startMeasurement(generation, readOriginalScope) {
+    startMeasurement(generation, readOriginalBinding) {
       const handle = started = session.startRound()
       const result = (async () => {
         const fact = await handle?.completion
-        const scope = fact && readOriginalScope()
-        const methodId = fact && scope && port.resolveApprovedMethod(scope, fact)
+        const binding = fact && readOriginalBinding()
+        const methodId = fact && binding && port.resolveApprovedMethod(binding, fact)
         return fact && methodId
           ? { kind: 'qualified' as const, generation, nodeId: fact.nodeId, methodId, completedAtMs: fact.completedAtMs, latencyMs: fact.latencyMs, download: fact.download, upload: fact.upload }
           : { kind: 'not-qualified' as const }
@@ -146,6 +148,9 @@ export function composeV1SpeedTest(input: HomeInputs) {
         }
         // 只有确认保存的回执才能绑定：disabled、待确认、失败与超时都不写，也不补造占位值。
         if (status.kind !== 'confirmed' || !summary || !id || !localHistory) {
+          // 提交阶段才解析凭证，所以「为什么没上报」在这里才最终确定（签发失败、超时、网络失败）：
+          // 不重算一次，结果区会停在起测时的旧结论上。
+          refreshResultFeedback?.()
           return
         }
         const provenance: ResultProvenance = {
@@ -154,7 +159,7 @@ export function composeV1SpeedTest(input: HomeInputs) {
           comparisonKey: status.receipt.comparisonKey,
           retainedUntilMs: status.receipt.retainedUntilMs,
           summary,
-          scope: provenanceScopeKey(status.scope),
+          scope: provenanceScopeKey(status.binding),
         }
         // 附加失败只是这条记录此后不可比较、不可公开，不影响本机读数，也不重试。
         if (localHistory.attachProvenance(id, provenance) === 'attached') {
