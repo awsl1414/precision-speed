@@ -9,6 +9,7 @@ interface ImportMetaEnv {
   readonly VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS?: string
   readonly VITE_PRECISION_SPEED_PUBLICATION_DIAGNOSTICS?: string
   readonly VITE_PRECISION_SPEED_WARMUP_MS?: string
+  readonly VITE_PRECISION_SPEED_READING_INTERVAL_MS?: string
 }
 
 interface ImportMeta {
