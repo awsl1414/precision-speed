@@ -6,6 +6,16 @@ Precision Speed 是一个微信网络测速小程序，提供下载、上传和�
 
 首版功能、字段和流程图统一见[精准测速产品文档](docs/product/precision-speed.md)。界面与交互见 [Figma 正式设计](https://www.figma.com/design/h5kEfXMxmHn6mYVNgOKEPl/precision-speed?node-id=12-2749)。
 
+## 预览
+
+| 测速 | 测速进行中 |
+| --- | --- |
+| ![测速首页：开始测速](docs/images/首页.png) | ![本次测速：正在测上传](docs/images/首页-测速中.png) |
+
+| 排行 | 社区 | 说明 |
+| --- | --- | --- |
+| ![公开排行与近期测速记录](docs/images/排行.png) | ![社区帖子列表](docs/images/社区.png) | ![说明页的常见问题](docs/images/说明.png) |
+
 ## 分支约定
 
 - `dev` 用于日常开发，功能和修复从此分支开始。
