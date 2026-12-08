@@ -1,4 +1,6 @@
 import type { TestContext } from 'node:test'
+import type { OwnPrivateResult } from '../../src/features/history/hub-results-contract.ts'
+import type { HistoryOwnResultView } from '../../src/features/history/publication.ts'
 import type { HubHttpResponse } from '../../src/platform/hub/transport.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -9,12 +11,20 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createContext, runInContext } from 'node:vm'
 import { buildTestArtifact } from 'weapp-vite/test'
+import { publicationStateLabels } from '../../src/features/history/format.ts'
+import { PUBLICATION_WINDOW_MS, readPrivateResult } from '../../src/features/history/hub-results-contract.ts'
+import { publicationActions } from '../../src/features/history/publication.ts'
 import { withoutPrecisionEnv } from '../support/clean-env.ts'
 
 // 编译真实历史页入口，只在测试配置里注入合成绑定；固定发行装配保持闭锁。
 const paths = { list: 'history/pages/index', detail: 'history/pages/detail' }
-const COMPLETED_AT = 1796083199000
-const NOW = 1796083200000
+// 公开窗与撤回审阅的截止都按 `Date.now()` 判定（`detail.vue` 传 `now: Date.now()`，
+// `publication.ts` 的 `consume`/`publicationActions` 用同一时刻）。夹具若写死绝对时刻，
+// 窗口到期后这组用例会凭空失败，所以锚定在相对真实时刻：1 小时前完成，仍在窗口内。
+// `summary.completedAtMs` 与 `expiresAtMs` 的等式不能动，客户端回包校验要求
+// `expiresAtMs === completedAtMs + PUBLICATION_WINDOW_MS`（`hub-results-contract.ts`）。
+const COMPLETED_AT = Date.now() - 60 * 60 * 1000
+const NOW = Date.now()
 const RESULT_ID = 'd0000000-0000-4000-8000-000000000003'
 const ACTION_KEY = 'd0000000-0000-4000-8000-000000000002'
 const SECOND_RESULT_ID = 'd0000000-0000-4000-8000-000000000005'
@@ -46,9 +56,10 @@ function page(items: unknown[], nextCursor: string | null = null) {
   return { items, nextCursor, asOfMs: NOW }
 }
 
-function publishedResult() {
+function publishedResult(completedAtMs = COMPLETED_AT) {
   return privateResult(RESULT_ID, {
-    publication: { state: 'published', publicationId: PUBLICATION_ID, publicationRevision: 'fixture-publication-rev-9', expiresAtMs: COMPLETED_AT + WINDOW },
+    summary: summary({ completedAtMs }),
+    publication: { state: 'published', publicationId: PUBLICATION_ID, publicationRevision: 'fixture-publication-rev-9', expiresAtMs: completedAtMs + WINDOW },
   })
 }
 
@@ -484,6 +495,63 @@ test('公开状态待核对：未决动作显示「待核对」，核对后删�
   assert.equal(detail.state('remoteStatus'), 'deleted')
   assert.equal((f.storage.get('precision-speed:speed-history:v1') as unknown[]).length, 1)
   assert.deepEqual(f.forbiddenCalls, [])
+})
+
+// 窗口语义本身必须正确：夹具改锚在相对时刻，不等于放宽断言。这条用例直接断言纯函数，
+// 两侧覆盖「完成后 1 小时内」与「完成后 169 小时」，不依赖任何绝对时刻。
+// 断言对应到页面上：`publicationActions(...).publish` 决定是否渲染「预览并上榜」，
+// `publicationStateLabels[publication.state]` 就是 `remoteLabel`（`detail.vue`）。
+test('公开窗按真实时间判定：完成后 1 小时内开放预览上榜，169 小时后按过期态不再开放', () => {
+  const now = Date.now()
+  const hour = 60 * 60 * 1000
+  const view = (record: OwnPrivateResult, claimable = false): HistoryOwnResultView => ({
+    resultId: record.resultId,
+    resultRevision: record.resultRevision,
+    summary: record.summary,
+    completedAtMs: record.summary.completedAtMs,
+    retainedUntilMs: record.retainedUntilMs,
+    publication: record.publication,
+    expiresAtMs: record.summary.completedAtMs + PUBLICATION_WINDOW_MS,
+    claimable,
+    asOfMs: now,
+  })
+  // 夹具的窗口常量必须与客户端合同同源，否则回包校验会先失败。
+  assert.equal(WINDOW, PUBLICATION_WINDOW_MS)
+
+  // 窗口内：私存回包可读，标签「未上榜」，详情页因此出现「预览并上榜」。
+  const fresh = readPrivateResult(privateResult(RESULT_ID, {
+    summary: summary({ completedAtMs: now - hour }),
+    savedAtMs: now - hour + 500,
+    retainedUntilMs: now - hour + 1209600000,
+  }), now)
+  assert.ok(fresh)
+  assert.equal(publicationStateLabels[fresh.publication.state], '未上榜')
+  const freshView = view(fresh)
+  assert.equal(publicationActions(freshView, { pending: false, now }).publish, true)
+  assert.equal(publicationActions(freshView, { pending: false, now }).withdraw, false)
+
+  // 边界严格按 `now < expiresAtMs`：到期前一毫秒仍可发布，到期时刻起关闭。
+  assert.equal(publicationActions(freshView, { pending: false, now: freshView.expiresAtMs - 1 }).publish, true)
+  assert.equal(publicationActions(freshView, { pending: false, now: freshView.expiresAtMs }).publish, false)
+
+  // 窗口内已公开的记录同样可读，标签「已上榜」——这是原「公开状态待核对」用例依赖的事实。
+  const published = readPrivateResult(publishedResult(), now)
+  assert.ok(published)
+  assert.equal(publicationStateLabels[published.publication.state], '已上榜')
+
+  // 窗口外（完成后 169 小时，仍在 14 天保留期内）：已公开记录不再可读，
+  // 详情页按读失败显示「暂未读取」而不是「已上榜」；未上榜记录也不再出现发布入口。
+  const staleAt = now - 169 * hour
+  assert.equal(readPrivateResult(publishedResult(staleAt), now), undefined)
+  const stale = readPrivateResult(privateResult(RESULT_ID, {
+    summary: summary({ completedAtMs: staleAt }),
+    savedAtMs: staleAt + 500,
+    retainedUntilMs: staleAt + 1209600000,
+  }), now)
+  assert.ok(stale)
+  const staleActions = publicationActions(view(stale), { pending: false, now })
+  assert.equal(staleActions.publish, false)
+  assert.equal(staleActions.withdraw, false)
 })
 
 test('待核对时的核对未决：不放弃待核对状态，也不开放新的写动作', async (t) => {
