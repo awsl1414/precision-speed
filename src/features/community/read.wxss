@@ -1,0 +1,110 @@
+.community-page {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  color: var(--ps-color-text);
+  background: var(--ps-color-canvas);
+}
+
+.community-page__scroll {
+  flex: 1;
+  height: 0;
+  min-height: 0;
+}
+
+.community-page__content {
+  padding: 0 var(--ps-page-gutter);
+}
+
+/*
+ * 社区基础按钮。居中不再靠逐条 `text-align: center`：`theme.wxss` 的元素级 `button`
+ * 规则已给全部按钮一个居中基线。这里要解决的是垂直方向：原生 button 的内容框
+ * 不随 min-height 居中，上下 padding 恰好补齐 44px 只是巧合，文案换行后就会贴顶。
+ *
+ * `width: fit-content` + `max-width: 100%` 是「文字按钮」的尺寸意图，不是对齐补丁：
+ * 它们让按钮框跟文字走，下列位置依赖它（改成通栏会让按钮框铺满所在容器）：
+ * - `community/pages/mine.vue` 的 `.author-action`（卡片内的「查看公开帖子」「修改草稿」）；
+ * - `community/pages/topic.vue` 的 `.topic-overview__compose`；
+ * - `pages/community/index.vue` 的 `.community-compose`（81px 定宽）；
+ * - 头部队动作 `.compose-mine` / `.community-mine` / `.author-list-link`：容器按内容撑宽。
+ * `.community-more` 的 `margin: 8px auto` 同样是「窄文字按钮在整列中居中」的布局，
+ * 头部里由各自的 `.compose-mine` / `.community-mine` / `.author-list-link` 置回 `margin: 0`。
+ */
+.community-primary {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 24px;
+  color: var(--ps-color-on-primary);
+  background: var(--ps-color-primary);
+  border-radius: 10px;
+}
+
+.community-primary::after {
+  border: 0;
+}
+
+.community-more {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 8px 16px;
+  margin: 8px auto;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 28px;
+  color: var(--ps-color-accent);
+  background: transparent;
+}
+
+.community-more::after {
+  border: 0;
+}
+
+.community-author-state {
+  box-sizing: border-box;
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 12px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 19px;
+  color: var(--ps-color-accent);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  background: var(--ps-color-accent-soft);
+  border-radius: 10px;
+}
+
+.community-author-state[data-state='published'] {
+  color: var(--ps-color-positive);
+  background: var(--ps-color-positive-soft);
+}
+
+.community-author-state[data-state='rejected'] {
+  color: var(--ps-color-alert);
+  background: var(--ps-color-alert-soft);
+}
+
+.community-author-state[data-state='reviewUnavailable'] {
+  color: var(--ps-color-warning);
+  background: var(--ps-color-warning-soft);
+}
+
+.community-author-state[data-state='takenDown'] {
+  color: var(--ps-color-muted);
+  background: var(--ps-color-neutral);
+}

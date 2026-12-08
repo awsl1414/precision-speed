@@ -1,5 +1,25 @@
 packages: []
 
+# miniprogram-ci 的 hackrequire 用 `path.resolve` 而不做 `realpath`，于是它内部的
+# Babel 从符号链接路径加载，`Module._nodeModulePaths` 向上爬到 pnpm 公共提升层
+# `node_modules/.pnpm/node_modules`，那里只有 `lru-cache@11`。Babel 7 的
+# `@babel/helper-compilation-targets` 调 `require('lru-cache')` 并 `new` 它的默认导出——
+# 11 只导出 `{ LRUCache }`，构造失败，表现为 `TypeError: _lruCache is not a constructor`，
+# `wv upload` 整体不可用。
+#
+# 只锁这一条链：全量降级会破坏 jsdom / weapp-tailwindcss / @wevu/compiler，
+# 它们需要 `lru-cache@11` 的具名导出。
+overrides:
+  '@babel/helper-compilation-targets@7.22.10>lru-cache': 5.1.1
+
+# 符号链接路径向上爬的第一站是 `miniprogram-ci` 自己的 `node_modules`。
+# 给它追加一条 `lru-cache@5` 直接依赖，pnpm 会在那里建 5.1.1 的链接，
+# 优先级高于只能放一个版本的公共提升层。
+packageExtensions:
+  miniprogram-ci:
+    dependencies:
+      lru-cache: 5.1.1
+
 # 仅允许模板依赖中需要的安装脚本，新增依赖仍需单独审批。
 allowBuilds:
   '@swc/core': true
@@ -13,9 +33,18 @@ allowBuilds:
   weapp-tailwindcss: false
 
 # 项目技能通过 RuleSync sources 安装。
+# 带 build 的条目由 `pnpm approve-builds` 生成：pnpm 12 不再静默跳过未声明的
+# 构建脚本，而是让整个 install 以 ERR_PNPM_IGNORED_BUILDS 失败，全新 worktree
+# 因此装不上依赖。这三者是传递依赖，脚本只打印提示或生成 CLI 包装。
 permissions:
+  core-js:
+    build: true
   figma-console-mcp:
     skills: false
+  less:
+    build: true
+  protobufjs:
+    build: true
   weapp-vite:
     skills: false
   wevu:

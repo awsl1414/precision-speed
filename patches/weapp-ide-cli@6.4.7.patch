@@ -1,3 +1,197 @@
+diff --git a/dist/automator-B4EicvLt.js b/dist/automator-B4EicvLt.js
+index b83abb8dbd20131cfaac1e65c47d2265b7d25857..282daaac8dc8634d34b9be7920ea6d9f5c8780fc 100644
+--- a/dist/automator-B4EicvLt.js
++++ b/dist/automator-B4EicvLt.js
+@@ -1,4 +1,4 @@
+-import { B as readCustomConfig, M as colors, a as persistAutomatorSession, d as resolveWechatDevtoolsTarget, h as assertWechatDevtoolsPort, i as readAutomatorProjectConfig, m as assertWechatDevtoolsHost, o as readPersistedAutomatorSession, r as resolveAutomatorProjectPath } from "./automatorProject-BRzwoez0.js";
++import { B as readCustomConfig, M as colors, a as persistAutomatorSession, d as resolveWechatDevtoolsTarget, h as assertWechatDevtoolsPort, i as readAutomatorProjectConfig, m as assertWechatDevtoolsHost, o as readPersistedAutomatorSession, r as resolveAutomatorProjectPath, l as getActiveWechatDevtoolsTarget, usesLinuxCommunityProfile } from "./automatorProject-BRzwoez0.js";
+ import path from "node:path";
+ import { withMachineE2ELease } from "@weapp-vite/devtools-runtime";
+ import fs from "node:fs/promises";
+@@ -548,8 +548,9 @@ function normalizeWechatDevtoolsSecuritySettings(value) {
+ }
+ async function resolveSelectedProfile(options) {
+ 	const platform = options.platform ?? process.platform;
+-	if (!options.target && platform !== "darwin" && platform !== "win32") return;
+-	return (await resolveWechatDevtoolsTarget(options)).profileDir;
++	if (!options.target && platform !== "darwin" && platform !== "win32" && !usesLinuxCommunityProfile(getActiveWechatDevtoolsTarget(), platform)) return;
++	const target = await resolveWechatDevtoolsTarget(options);
++	return { profileDir: target.profileDir, linuxCommunity: usesLinuxCommunityProfile(target, platform) };
+ }
+ async function readJsonObject(filePath) {
+ 	try {
+@@ -590,8 +591,9 @@ async function trustWechatDevtoolsProject(localDataDir, projectPath) {
+ 	}
+ 	return trusted;
+ }
+-async function scanWechatDevtoolsServicePort(profileDir) {
+-	const localDataDir = profileDir && path.join(profileDir, "WeappLocalData");
++async function scanWechatDevtoolsServicePort(profile) {
++	// 社区版将应用设置放在 app/ 下；Electron 的 SingletonLock 仍在 profileDir。
++	const localDataDir = profile && path.join(profile.profileDir, ...(profile.linuxCommunity ? ["app", "WeappLocalData"] : ["WeappLocalData"]));
+ 	const exists = localDataDir && await fs.stat(localDataDir).then((stat) => stat.isDirectory(), (error) => {
+ 		if (error.code !== "ENOENT") throw error;
+ 		return false;
+@@ -614,9 +616,10 @@ async function detectWechatDevtoolsServicePort(options = {}) {
+ * @description 在启动微信开发者工具前，检测服务端口配置，并按需写入项目信任信息。
+ */
+ async function bootstrapWechatDevtoolsSettings(options = {}) {
+-	const profileDir = await resolveSelectedProfile(options);
+-	const result = await scanWechatDevtoolsServicePort(profileDir);
+-	const trusted = profileDir && result.touchedInstanceCount && options.projectPath && options.trustProject === true ? await trustWechatDevtoolsProject(path.join(profileDir, "WeappLocalData"), options.projectPath) : false;
++	const profile = await resolveSelectedProfile(options);
++	const result = await scanWechatDevtoolsServicePort(profile);
++	// 社区版新增的设置路径只用于读取；不扩大启动时写入项目信任的范围。
++	const trusted = profile && !profile.linuxCommunity && result.touchedInstanceCount && options.projectPath && options.trustProject === true ? await trustWechatDevtoolsProject(path.join(profile.profileDir, "WeappLocalData"), options.projectPath) : false;
+ 	return {
+ 		...result,
+ 		updatedSecurityCount: 0,
+diff --git a/dist/automatorProject-BRzwoez0.js b/dist/automatorProject-BRzwoez0.js
+index 2ec07dbc98fcc1b4cc105f3af9641490d83338ca..2cb4ca50580240084c3124c44476fc2c9f9bb48a 100644
+--- a/dist/automatorProject-BRzwoez0.js
++++ b/dist/automatorProject-BRzwoez0.js
+@@ -237,7 +237,7 @@ async function readPackageFile(filePath) {
+ 	return JSON.parse(await fs.readFile(filePath, "utf8"));
+ }
+ /** 只读取归档目录和根 package.json，不执行宿主代码或解包其他文件。 */
+-async function readAsarPackage(asarPath) {
++async function readAsarPackage(asarPath, requireUnpacked = false) {
+ 	const file = await fs.open(asarPath, "r");
+ 	try {
+ 		const stat = await file.stat();
+@@ -252,6 +252,7 @@ async function readAsarPackage(asarPath) {
+ 		const entry = record(parsed) && record(parsed.files) ? parsed.files["package.json"] : void 0;
+ 		if (!record(entry) || entry.link !== void 0) throw new Error("DevTools ASAR has no direct package metadata.");
+ 		if (entry.unpacked === true) return await readPackageFile(path.join(`${asarPath}.unpacked`, "package.json"));
++		if (requireUnpacked) throw new Error("The Linux WeChat DevTools CLI requires unpacked package metadata.");
+ 		const size = entry.size;
+ 		const offset = typeof entry.offset === "string" && /^\d+$/.test(entry.offset) ? Number(entry.offset) : NaN;
+ 		const position = 8 + headerSize + offset;
+@@ -264,28 +265,74 @@ async function readAsarPackage(asarPath) {
+ 	}
+ }
+ /** 产品版本来自应用 package.json，不能使用外层 Electron 的版本。 */
+-async function readWechatDevtoolsMetadata(appPath) {
+-	const value = appPath.endsWith(".asar") ? await readAsarPackage(appPath) : await readPackageFile(path.join(appPath, "package.json"));
++async function readWechatDevtoolsMetadata(appPath, linuxCommunity) {
++	const value = appPath.endsWith(".asar") ? await readAsarPackage(appPath, linuxCommunity) : await readPackageFile(path.join(appPath, "package.json"));
+ 	if (!record(value)) throw new Error("Invalid DevTools package metadata.");
+-	if (![value.name, value.productName].filter((name) => typeof name === "string").some((name) => name === "微信开发者工具" || /wechat(?:web)?devtools/i.test(name))) throw Object.assign(/* @__PURE__ */ new Error("The selected application metadata does not identify WeChat DevTools."), { code: "WECHAT_DEVTOOLS_UNRELATED_APPLICATION" });
++	// Arch 社区版包名包含连字符，仅在确认是该安装布局时接受此名字。
++	if (!(linuxCommunity && value.name === "wechat-devtools") && ![value.name, value.productName].filter((name) => typeof name === "string").some((name) => name === "微信开发者工具" || /wechat(?:web)?devtools/i.test(name))) throw Object.assign(/* @__PURE__ */ new Error("The selected application metadata does not identify WeChat DevTools."), { code: "WECHAT_DEVTOOLS_UNRELATED_APPLICATION" });
+ 	return {
++		packageName: value.name,
+ 		version: typeof value.version === "string" && /^\d+(?:\.\d+){2,}$/.test(value.version) ? value.version : void 0,
+ 		channel: String(value.versionType) === "0" ? "stable" : String(value.versionType) === "1" ? "rc" : String(value.versionType) === "2" ? "nightly" : "unknown"
+ 	};
+ }
+ // src/devtoolsTarget/profile.ts
+ /** 按所选宿主的存储布局定位配置，不扫描其他安装的目录。 */
+-function resolveWechatDevtoolsProfileDir(appPath, options = {}) {
++function resolveWechatDevtoolsProfileDir(appPath, options = {}, linuxCommunity, packageName) {
+ 	const platform = options.platform ?? process.platform;
+ 	const homeDir = options.homeDir ?? os.homedir();
++	if (linuxCommunity) {
++		if (typeof packageName !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(packageName)) throw new Error("Invalid Linux WeChat DevTools package name.");
++		// 社区版的 SingletonLock 位于 Electron 用户目录，不在 CLI 的 app/Default 状态目录。
++		return path.join(process.env.XDG_CONFIG_HOME || path.join(homeDir, ".config"), packageName);
++	}
+ 	const baseDir = platform === "darwin" ? path.join(homeDir, "Library", "Application Support", "微信开发者工具") : platform === "win32" ? path.join(options.localAppDataDir ?? process.env.LOCALAPPDATA ?? path.join(homeDir, "AppData", "Local"), "微信开发者工具", "User Data") : path.join(process.env.XDG_CONFIG_HOME ?? path.join(homeDir, ".config"), "微信开发者工具");
+ 	if (platform === "win32" && path.basename(appPath) === "package.nw") return baseDir;
+ 	return path.join(baseDir, createHash("md5").update(appPath).digest("hex"));
+ }
+ // src/devtoolsTarget/installation.ts
++const ARCH_WECHAT_CLI = "/usr/bin/wechat-devtools-cli";
++function linuxCommunityRoot(cliPath) {
++	const binDir = path.dirname(cliPath);
++	if (cliPath === ARCH_WECHAT_CLI) return "/opt/wechat-devtools-linux";
++	if (path.basename(cliPath) === "wechat-devtools-cli" && path.basename(binDir) === "bin") return path.dirname(binDir);
++}
++export function usesLinuxCommunityProfile(target, platform) {
++	if (!target || platform !== "linux") return false;
++	const root = linuxCommunityRoot(target.cliPath);
++	// 系统入口只会解析社区版；直接入口仍可能匹配原有的相邻布局。
++	return target.cliPath === ARCH_WECHAT_CLI || !!root && target.appPath === path.join(root, "resources", "app.asar");
++}
++async function resolveLinuxCommunityAppPath(cliPath) {
++	const root = linuxCommunityRoot(cliPath);
++	if (!root) return;
++	try {
++		// 系统入口是普通脚本，realpath 无法定位安装；静态校验启动脚本依赖的文件。
++		const installDir = await fs.realpath(root);
++		const appPath = path.join(installDir, "resources", "app.asar");
++		// 2.02.2609250_2-2 起 bin/wechat-devtools 是指向 /usr/bin/wechat-devtools 的软链接，
++		// 因此启动依赖只校验存在且可执行；应用本体与 Electron 仍必须落在所选安装内。
++		const launchers = ["bin/wechat-devtools-cli", "bin/node", "bin/wechat-devtools", "electron/electron"];
++		for (const file of launchers) {
++			await fs.access(path.join(installDir, file), fs.constants.X_OK);
++		}
++		for (const file of ["resources/app.asar", "resources/app.asar.unpacked/package.json", "resources/app.asar.unpacked/js/common/cli/index.js"]) {
++			const resolved = await fs.realpath(path.join(installDir, file));
++			if (!resolved.startsWith(`${installDir}${path.sep}`) || !(await fs.stat(resolved)).isFile()) return;
++		}
++		// 宿主归属按 Electron 可执行文件推导，链接到其他安装会误判当前安装。
++		const electron = await fs.realpath(path.join(installDir, "electron/electron"));
++		if (!electron.startsWith(`${installDir}${path.sep}`)) return;
++		await fs.access(cliPath, fs.constants.X_OK);
++		// 宿主校验从 appPath 推导安装根，归档必须保留在该布局对应的位置。
++		if (await fs.realpath(appPath) === appPath) return appPath;
++	} catch (error) {
++		if (error.code !== "ENOENT" && error.code !== "ENOTDIR" && error.code !== "EACCES") throw error;
++	}
++}
+ async function resolveApplicationPath(cliPath, platform) {
+ 	const root = platform === "darwin" && path.basename(path.dirname(cliPath)) === "MacOS" ? path.join(path.dirname(path.dirname(cliPath)), "Resources") : path.dirname(cliPath);
+-	const candidates = platform === "darwin" ? [
++	const candidates = platform === "linux" && cliPath === ARCH_WECHAT_CLI ? [] : platform === "darwin" ? [
+ 		path.join(root, "app.asar"),
+ 		path.join(root, "app"),
+ 		path.join(root, "package.nw")
+@@ -297,23 +344,29 @@ async function resolveApplicationPath(cliPath, platform) {
+ 	];
+ 	for (const candidate of candidates) try {
+ 		const stat = await fs.stat(candidate);
+-		if (candidate.endsWith(".asar") ? stat.isFile() : stat.isDirectory()) return await fs.realpath(candidate);
++		if (candidate.endsWith(".asar") ? stat.isFile() : stat.isDirectory()) return { appPath: await fs.realpath(candidate) };
+ 	} catch (error) {
+ 		if (error.code !== "ENOENT") throw error;
+ 	}
++	if (platform === "linux") {
++		const appPath = await resolveLinuxCommunityAppPath(cliPath);
++		if (appPath) return { appPath, linuxCommunity: true };
++	}
+ 	throw new Error("Cannot identify the selected WeChat DevTools installation. Select its official CLI path.");
+ }
+ /** 只读取明确路径的安装元数据，不读取配置或启动宿主。 */
+ async function inspectWechatDevtoolsInstallation(selected, options = {}) {
+ 	const cliPath = await fs.realpath(selected);
+ 	if (!(await fs.stat(cliPath)).isFile()) throw new Error("The selected WeChat DevTools CLI is not a file.");
+-	const appPath = await resolveApplicationPath(cliPath, options.platform ?? process.platform);
++	const { appPath, linuxCommunity } = await resolveApplicationPath(cliPath, options.platform ?? process.platform);
++	const { packageName, version, channel } = await readWechatDevtoolsMetadata(appPath, linuxCommunity);
+ 	return {
+ 		cliPath,
+ 		appPath,
+ 		installationId: createHash("sha256").update(appPath).digest("hex"),
+-		profileDir: resolveWechatDevtoolsProfileDir(appPath, options),
+-		...await readWechatDevtoolsMetadata(appPath)
++		profileDir: resolveWechatDevtoolsProfileDir(appPath, options, linuxCommunity, packageName),
++		version,
++		channel
+ 	};
+ }
+ // src/devtoolsTarget/registry.ts
+@@ -570,7 +623,9 @@ async function assertWechatDevtoolsHost(target, options = {}) {
+ 		for (const entry of entries) assertExecutable(target, entry.executable, platform);
+ 		return;
+ 	}
+-	for (const directory of /* @__PURE__ */ new Set([path.dirname(target.profileDir), target.profileDir])) {
++	// 社区版 profile 的父目录是共享 XDG 配置根，不是微信开发者工具目录。
++	const lockDirectories = usesLinuxCommunityProfile(target, platform) ? [target.profileDir] : [path.dirname(target.profileDir), target.profileDir];
++	for (const directory of new Set(lockDirectories)) {
+ 		let link;
+ 		try {
+ 			link = await fs.readlink(path.join(directory, "SingletonLock"));
 diff --git a/dist/cli-CklNvV9c.js b/dist/cli-CklNvV9c.js
 index 3d655106daf10281aaf62984fc2b7c176312f8d2..d95bef6e96a613dc33283f977309fd70e1e9613a 100644
 --- a/dist/cli-CklNvV9c.js

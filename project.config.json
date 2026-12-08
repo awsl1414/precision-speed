@@ -10,8 +10,8 @@
     },
     "coverView": false,
     "postcss": false,
-    "minified": false,
-    "enhance": false,
+    "minified": true,
+    "enhance": true,
     "showShadowRootInWxmlPanel": false,
     "packNpmRelationList": [
       {
@@ -24,7 +24,15 @@
     "skylineRenderEnable": false,
     "packNpmManually": true,
     "es6": true,
-    "minifyWXML": true
+    "minifyWXML": true,
+    "compileWorklet": false,
+    "uglifyFileName": false,
+    "uploadWithSourceMap": true,
+    "minifyWXSS": true,
+    "localPlugins": false,
+    "disableUseStrict": false,
+    "useCompilerPlugins": false,
+    "condition": false
   },
   "simulatorType": "wechat",
   "simulatorPluginLibVersion": {},
@@ -39,5 +47,5 @@
     "ignore": [],
     "include": []
   },
-  "appid": "wxf7983a4032152fbb"
+  "appid": "wx51890f0481353268"
 }

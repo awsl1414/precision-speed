@@ -26,6 +26,12 @@
       "skills": ["weapp-vite-best-practices", "weapp-vite-vue-sfc-best-practices", "wevu-best-practices"]
     },
     {
+      "source": "https://github.com/alibaba/open-code-review.git",
+      "transport": "git",
+      "path": "skills",
+      "skills": ["open-code-review", "open-code-review-delegate"]
+    },
+    {
       "source": "https://github.com/Fission-AI/OpenSpec.git",
       "transport": "git",
       "ref": "v2.2.0",
@@ -51,6 +57,12 @@
       "skills": ["rulesync"]
     },
     {
+      "source": "https://github.com/mblode/agent-skills.git",
+      "transport": "git",
+      "path": "skills",
+      "skills": ["agents-md"]
+    },
+    {
       "source": "https://github.com/blader/humanizer.git",
       "transport": "git",
       "path": ".",
@@ -63,10 +75,10 @@
       "skills": ["ui-ux-pro-max"]
     },
     {
-      "source": "https://github.com/product-on-purpose/pm-skills.git",
+      "source": "https://github.com/chituai/prd-writer.git",
       "transport": "git",
-      "path": "skills",
-      "skills": ["*"]
+      "path": ".",
+      "skills": ["prd-writer"]
     },
     {
       "source": "https://github.com/better-auth/better-icons.git",
@@ -79,6 +91,12 @@
       "transport": "git",
       "path": "skills",
       "skills": ["motion-design"]
+    },
+    {
+      "source": "https://github.com/pbakaus/impeccable.git",
+      "transport": "git",
+      "path": ".agents/skills",
+      "skills": ["impeccable"]
     },
     {
       "source": "https://github.com/southleft/figma-console-mcp-skills.git",
