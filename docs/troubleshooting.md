@@ -8,18 +8,23 @@
 面向排查的详细输出都由构建期开关控制。**开发构建默认开启，正式构建默认关闭**：
 判断是 `import.meta.env` 的静态比较，正式包里的整段诊断会被构建工具移除，用户设备上不留输出。
 
-| 开关                                             | 默认                                            | 覆盖范围                                            | 输出前缀                                                  |
-| ------------------------------------------------ | ----------------------------------------------- | --------------------------------------------------- | --------------------------------------------------------- |
-| `VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS`       | 开发构建开（`import.meta.env.DEV`），正式构建关 | 宿主回执：制式、Wi-Fi、局域网地址、剪贴板、权限查询 | `[network] <能力> <状态>[ errCode=<码>][: <宿主 errMsg>]` |
-| `VITE_PRECISION_SPEED_PUBLICATION_DIAGNOSTICS=1` | 关                                              | 历史页审阅与确认的本地拒绝条件                      | `[history] INVALID <条件> kind=<类型> resultId=<id>`      |
+| 开关                                             | 默认                                            | 覆盖范围                                            | 输出前缀                                                         |
+| ------------------------------------------------ | ----------------------------------------------- | --------------------------------------------------- | ---------------------------------------------------------------- |
+| `VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS`       | 开发构建开（`import.meta.env.DEV`），正式构建关 | 宿主回执：制式、Wi-Fi、局域网地址、剪贴板、权限查询 | `[network] <能力> <状态>[ errCode=<码>][: <宿主 errMsg>]`        |
+| `VITE_PRECISION_SPEED_PUBLICATION_DIAGNOSTICS=1` | 关                                              | 历史页审阅与确认的本地拒绝条件                      | `[history] INVALID <条件> kind=<类型> resultId=<id>`             |
+| `VITE_PRECISION_SPEED_MEDIA_DIAGNOSTICS=1`       | 关                                              | 社区配图写入：预留、直传、完成、取消、回包解析      | `[media] <阶段> status=<码>[ code=<码>][ issues=[位] 字段/原因]` |
 
-显式写 `=1` 打开、`=0` 关闭，两种取值都覆盖默认值。因此：
+网络开关显式写 `=1` 打开、`=0` 关闭，两种取值都覆盖默认值；另外两个开关只认 `=1`，不写与写 `=0`
+同为关闭。因此：
 
 - **体验版**是正式构建，默认不含诊断。要在体验版上排障，用 `VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS=1`
   重新构建再上传。「正式包不含诊断代码」与「体验版默认可见」在同一个包里不可能同时成立，这里选前者。
 - 本机可写进 `.env.local`，再 `pnpm dev:open`；真机用真机调试或 vConsole 读 console。
-- 开关形状有约束：两个分支在正式构建里都必须能算成字面 `false`，否则整段诊断摇不掉。
+- 开关形状有约束：网络与历史两个分支在正式构建里都必须能算成字面 `false`，否则整段诊断摇不掉。
   不要在条件里单独加 `typeof import.meta.env !== 'undefined' &&`，那会把整句变成运行时判断。
+
+`[media]` 的行还可能带 `expected=`（期望状态码）、`local=` / `image=`（哪张图）和 `issues=[<位>] <字段>/<原因>`；
+回包状态码对但本地解析不认时，输出的是 `[media] <阶段> shape body=[键] slots=<数> slot=[键]`（只记键名，不记值）。
 
 宿主测试以纯 Node 加载这些模块时没有 `import.meta.env`，因此开关在测试里始终为关；
 诊断相关的用例按构建期取值编译同一份源码再加载产物，验证的是正式包真实运行的那份代码。
@@ -114,7 +119,28 @@ Wi-Fi 类接口（`startWifi`、`getConnectedWifi`）的 `fail` 参数声明为 
 2. 若响应有数据，看 `src/features/community/hub-r7-contract.ts` 是否登记了这些键。未登记字段落在 `shape()` 上会让整条条目判违约，再被 `decode` 映成 `PROTOCOL`，页面只看到「暂时无法加载帖子」。
 3. 服务端响应该用 `responseShape`（只校验登记字段），客户端请求体才用严格 `shape`。新增字段先补类型与可选 guard，再在 `hub-read.ts` 投影。
 
-已知实例：`attachment` 快照未登记导致「全部」与「网络体验」失败而「宽带套餐」正常（该分类条目不带附件）。修复见 [`tolerate-hub-optional-fields`](../../openspec/changes/tolerate-hub-optional-fields/proposal.md)。
+已知实例：`attachment` 快照未登记导致「全部」与「网络体验」失败而「宽带套餐」正常（该分类条目不带附件）。修复见 [`tolerate-hub-optional-fields`](../openspec/changes/tolerate-hub-optional-fields/proposal.md)。
+
+## 社区配图
+
+发帖页的图行显示「上传失败」时，先看失败分类：分类由平台层在抛错时定下
+（`src/platform/wechat/community-media-cause.ts`），只回答「用户能不能自己解决」。
+同一个可见症状背后可能是不同原因，按分类定位比按提示文案猜更准。
+
+| 页面提示                                           | 分类（`MediaUploadCause`） | 平台原因                                                 | 下一步                                                                                                                 |
+| -------------------------------------------------- | -------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| 请先登录后再上传图片。                             | `not-signed-in`            | `auth-required`                                          | 会话没有成员也没拿到游客凭证；先看登录流程，不是配图接口的问题                                                         |
+| 可以重试失败的图片，或在预览中移除。               | `retryable`                | `transport`、`conflict`、`expired`、`upload-unconfirmed` | 开 `MEDIA_DIAGNOSTICS` 看 `[media] <阶段> status=`：`conflict`/`expired` 是草稿版本或槽位过期，重试前先对齐草稿        |
+| 这张图无法上传（格式或大小不合适），可更换或移除。 | `rejected`                 | `invalid-request`                                        | 本地校验或 Hub `422` 字段级拒绝；有 `issues=[<位>] <字段>/<原因>` 时按位次和字段修图或改客户端校验                     |
+| 当前版本未开启配图功能。                           | `unavailable`              | `not-configured`                                         | 受信装配里没有社区配图出口，查 `VITE_PRECISION_SPEED_HUB_TRUSTED` 与 Hub 侧配图路由是否注册                            |
+| 上传失败，请反馈。                                 | `fault`                    | `invalid-response`、`unexpected-status`                  | 我方缺陷：`invalid-response` 看 `[media] <阶段> shape body=[键]` 比对契约，`unexpected-status` 看 `expected=` 与实际码 |
+
+直传（`upload`）走 `wx.uploadFile`，回执只有状态码没有正文，因此该阶段只可能打出
+`[media] upload status=<码>`；只认 `204` 为成功。其余阶段的行都带 Hub 的 `code` 与
+`details.issues`，逐项照抄不加工。诊断不写请求体：预留正文里的 `uploadGrant` 是出站凭据。
+
+图行显示「未通过」且带 `issue` 是另一类结果：上传成功但 Hub 在完成阶段拒绝了这张图，
+按行上的字段修图，不是重试能解决的问题。
 
 ## 验收入口
 

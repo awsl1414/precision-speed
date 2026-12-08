@@ -1,8 +1,8 @@
 # Precision Speed · 微信网络测速小程序
 
-Precision Speed 是一个微信网络测速小程序，首版规划包括测速、历史记录、当前网络信息、公开排行和社区讨论。
+Precision Speed 是一个微信网络测速小程序，提供下载、上传和延迟测量，本机测速历史，当前网络信息，公开排行，社区讨论与配图，以及内容广告。
 
-项目使用 `weapp-vite`、`wevu` 和 Vue SFC。开发版已接入测速、历史、身份、排行和社区的主要流程。开发版可通过 Hub 选择测速节点，测速流量由设备直连节点，Hub 模式默认关闭。发布前须取得节点运营方许可，并按[微信测速发布与真机验收](src/platform/speed-test/README.md)及[测速 OpenSpec](openspec/changes/add-network-speed-test/)对至少两个符合条件的节点完成微信真机签收。
+项目使用 `weapp-vite`、`wevu` 和 Vue SFC。测速、历史、身份、排行、社区和广告的主要流程已接入开发版。开发版可通过 Hub 选择测速节点，测速流量由设备直连节点，Hub 模式默认关闭。发布前须取得节点运营方许可，并按[微信测速发布与真机验收](src/platform/speed-test/README.md)及[测速行为规格](openspec/specs/network-speed-test/spec.md)对至少两个符合条件的节点完成微信真机签收。
 
 首版功能、字段和流程图统一见[精准测速产品文档](docs/product/precision-speed.md)。界面与交互见 [Figma 正式设计](https://www.figma.com/design/h5kEfXMxmHn6mYVNgOKEPl/precision-speed?node-id=12-2749)。
 
@@ -28,6 +28,7 @@ pnpm open
 | `pnpm build` | 构建微信小程序 |
 | `pnpm typecheck` | 检查小程序类型 |
 | `pnpm lint` | 检查代码风格 |
+| `pnpm stylelint` | 检查样式文件，加 `:fix` 自动修复 |
 | `pnpm test` | 运行 `tests/` 下的全部 Node 测试 |
 | `pnpm dev:web` / `pnpm build:web` | Web 预览与构建 |
 
@@ -47,7 +48,7 @@ pnpm open
 | `src/components/`、`src/styles/` | 跨页面复用的组件、样式和设计变量。功能专用组件留在对应模块。 |
 | `src/platform/` | 微信 API、Hub 端口与契约（`src/platform/hub/*`）、测速节点接入适配。 |
 
-页面结构与 Hub 业务边界见[小程序配套技术设计](openspec/changes/add-mini-program-experience/design.md)（其中的[旧云业务决策](openspec/changes/add-mini-program-experience/cloud-delivery.md)仅记录历史），现行后端约定见[项目规则](.rulesync/rules/overview.md)。测速模块与接入边界见[单轮测速技术设计](openspec/changes/add-network-speed-test/design.md)及其[测速节点调研](openspec/changes/add-network-speed-test/research.md)。
+页面结构与 Hub 业务边界见[小程序配套技术设计](openspec/changes/archive/2026-12-07-add-mini-program-experience/design.md)（其中的[旧云业务决策](openspec/changes/archive/2026-12-07-add-mini-program-experience/cloud-delivery.md)仅记录历史），现行后端约定见[项目规则](.rulesync/rules/overview.md)。测速模块与接入边界见[单轮测速技术设计](openspec/changes/archive/2026-12-07-add-network-speed-test/design.md)及其[测速节点调研](openspec/changes/archive/2026-12-07-add-network-speed-test/research.md)。两者均已归档，现行行为以 `openspec/specs/` 为准。
 
 ## 项目规则与规格
 
@@ -60,7 +61,7 @@ pnpm open
 
 ## 项目调试工具
 
-现场排障入口见[排障指南](docs/troubleshooting.md)：诊断开关、`[network]` / `[history]` 输出与责任层判定。
+现场排障入口见[排障指南](docs/troubleshooting.md)：诊断开关、`[network]` / `[history]` / `[media]` 输出与责任层判定。
 
 MCP 源配置在 `.rulesync/mcp.jsonc`。`pnpm rulesync` 为 Codex、Claude Code 和 Pi 生成项目级配置。先安装项目依赖，再重启客户端加载 MCP。 [MCP 源配置](.rulesync/mcp.jsonc)
 

@@ -44,7 +44,7 @@ Precision Speed 是使用 weapp-vite、wevu 和 Vue SFC 的微信网络测速小
 - **错误跨层保留三类上下文。** 跨模块、进程或设备边界时携带「发生了什么（失败类别）、在哪里（接口、模块或阶段）、涉及哪个对象（记录键、地址、轮次）」。不带上下文的单元变体只允许承载无需排查的失败。需要人工介入的失败不得只有一个 `INVALID`、`FAILED` 之类的结论码。
 - **宿主回执在适配层不降级。** 包装微信回调式 API 用 `src/platform/wechat/host-call.ts` 的 `callHost`，区分「能力不存在 / 调用失败 / 返回空值 / 成功」四态，不在包装处塌成 `null`。调用失败逐字保留宿主 `errMsg`，不加工、不截断、不换成自定义文案；是否展示、展示成什么由调用方决定。新增或改造的包装要为每种可达状态留用例。
 - **批量读取按行隔离。** 单行记录损坏只跳过该行并留一条带键与原因的 warn，不把整批判为不可用；同一模块内的读取器采用一致策略，不允许「一个读取器行级隔离、相邻读取器整表失败」的分歧。
-- **诊断输出由构建期开关控制，默认关闭。** 现有开关：`VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS`（宿主回执）与 `VITE_PRECISION_SPEED_PUBLICATION_DIAGNOSTICS`（历史页审阅与确认的 `INVALID` 条件），只认精确值 `1`。新增诊断点照 `src/platform/wechat/network-diagnostics.ts` 与 `src/features/history/publication-diagnostics.ts` 的写法，通过 `import.meta.env.X === '1'` 做静态判断，让构建工具能整体摇掉，正式包不得在用户设备上留调试输出；宿主测试以纯 Node 加载时没有 `import.meta.env`，先探测再读。
+- **诊断输出由构建期开关控制，默认关闭。** 现有开关：`VITE_PRECISION_SPEED_NETWORK_DIAGNOSTICS`（宿主回执，开发构建默认开启，写 `=0` 关闭）、`VITE_PRECISION_SPEED_PUBLICATION_DIAGNOSTICS`（历史页审阅与确认的 `INVALID` 条件）与 `VITE_PRECISION_SPEED_MEDIA_DIAGNOSTICS`（社区配图写入），后两个只认精确值 `1`。新增诊断点照 `src/platform/wechat/network-diagnostics.ts`、`src/features/history/publication-diagnostics.ts` 与 `src/features/community-media/media-diagnostics.ts` 的写法，通过 `import.meta.env.X === '1'`（默认跟随构建类型时再加 `import.meta.env.DEV`）做静态判断，让构建工具能整体摇掉，正式包不得在用户设备上留调试输出；宿主测试以纯 Node 加载时没有 `import.meta.env`，先探测再读。
 - **诊断要能定位责任层。** 记录至少包含能力名或阶段、失败分类与原始错误文本；只写「失败」而没有位置信息的记录等同于没留线索。定位步骤维护在 `docs/troubleshooting.md` 与对应模块的 `README.md`。
 
 ## 后端接入与迁移
